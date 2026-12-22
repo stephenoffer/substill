@@ -14,6 +14,8 @@
 #   protect     robot follow-ups (plan items 1 and 2)
 #   language    language follow-ups (plan item 3)
 #   latency     batch-one CPU timing of the action-expert variants (plan item 5)
+#   vlaenv      CUDA venv with the VLA dependency set
+#   vla         SmolVLA width compression and recovery, validated offline (plan item 5, GPU)
 #   gpuenv      CUDA venv for permanence
 #   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU);
 #               permanence:<seeds>:<parts> runs a subset, e.g. permanence:1:a or permanence:0:a,b
@@ -110,6 +112,29 @@ gpu_run() {
     )
 }
 
+vlaenv() {  # CUDA PyTorch with the lab's VLA dependency set
+    cd "$WORK"
+    [[ -e .vla ]] && return
+    python3.12 -m venv .vla
+    local py=.vla/bin/python
+    $py -m pip install --quiet --upgrade pip
+    $py -m pip install --quiet torch==2.11.0 torchvision==0.26.0
+    $py -m pip install --quiet -r "$KIT/ideas/requirements.txt"
+    $py -m pip install --quiet draccus==0.11.6 einops==0.8.2 gymnasium==1.4.0 \
+        opencv-python-headless==4.14.0.94 termcolor==3.4.0 toml==0.10.2 \
+        requests==2.34.2 psutil==7.2.2 num2words==0.5.14
+    $py -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name())"
+}
+
+vla_run() {
+    (
+        cd "$WORK"
+        export HF_HUB_OFFLINE=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+        export PYTHONPATH="$WORK/vla_deps:$WORK/lerobot/src:$WORK/repo:$KIT/ideas:$KIT/lab:$KIT/recover:$KIT/capacity:$HERE"
+        .vla/bin/python "$@"
+    )
+}
+
 save() {
     need_aws
     log "uploading $WORK to $STORE/$TAG/work.tar"
@@ -155,6 +180,8 @@ for stage in "$@"; do
         language) venv_run text "$HERE/language_next.py" ;;
         latency) need_ffmpeg && venv_run robot "$HERE/latency.py" ;;
         gpuenv) gpuenv ;;
+        vlaenv) vlaenv ;;
+        vla) need_ffmpeg && vla_run "$HERE/vla_compress.py" ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
             # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager
