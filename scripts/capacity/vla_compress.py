@@ -306,15 +306,42 @@ def kv_loss(student_kv, teacher_kv, pad):
     return total / (2 * len(student_kv.layers))
 
 
-def recover(student, teacher, obs, targets, draws, seed, dev_obs, dev_ref):
-    student.requires_grad_(True)
+def recover(
+    student,
+    teacher,
+    obs,
+    targets,
+    draws,
+    seed,
+    dev_obs,
+    dev_ref,
+    steps=STEPS,
+    peak=PEAK,
+    kv_weight=KV_WEIGHT,
+    scope="all",
+    every=200,
+):
+    """Velocity matching at the teacher's denoising states plus a prefix key/value match."""
+    student.requires_grad_(False)
+    if scope == "all":
+        student.requires_grad_(True)
+    else:  # only the narrowed MLPs
+        for _, mod, _ in mlps(student):
+            mod.requires_grad_(True)
     params = [p for p in student.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(params, lr=PEAK, weight_decay=0.0, fused=True)
+    opt = torch.optim.AdamW(params, lr=peak, weight_decay=0.0, fused=True)
     x_all, v_all = targets
     gen = torch.Generator().manual_seed(4000 + seed)
     trace, dev_curve = [], []
-    for i in range(STEPS):
-        lr = PEAK * min(1.0, (i + 1) / 40) * 0.5 * (1 + math.cos(math.pi * i / STEPS))
+    torch.backends.cuda.matmul.allow_tf32 = True
+
+    def dev_mse():
+        return mean(errors(actions(student, dev_obs, OFFSETS["pilot"]), dev_ref)["mse"])
+
+    if every:
+        dev_curve.append([0, dev_mse()])
+    for i in range(steps):
+        lr = peak * min(1.0, (i + 1) / 40) * 0.5 * (1 + math.cos(math.pi * i / steps))
         opt.param_groups[0]["lr"] = lr
         j = torch.randint(len(obs), (BATCH,), generator=gen)
         d = torch.randint(draws, (BATCH,), generator=gen)
@@ -329,29 +356,33 @@ def recover(student, teacher, obs, targets, draws, seed, dev_obs, dev_ref):
         t = (1 - k.double() * 0.1).float().to(DEV)
         err = (student.denoise_step(pad, kv_s, x, t) - v).square()
         velocity = err[..., :6].mean() + 0.1 * err[..., 6:].mean()
-        loss = velocity + KV_WEIGHT * feature
+        loss = velocity + kv_weight * feature
         opt.zero_grad(set_to_none=True)
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
         opt.step()
         trace.append([i, lr, float(velocity), float(feature), float(norm)])
-        if (i + 1) % 200 == 0:
-            student.requires_grad_(False)
-            dev = errors(actions(student, dev_obs, OFFSETS["pilot"]), dev_ref)["mse"]
-            dev_curve.append([i + 1, sum(dev) / len(dev)])
+        if every and (i + 1) % every == 0:
+            dev_curve.append([i + 1, dev_mse()])
             print(
                 "step",
                 i + 1,
                 "velocity",
                 round(float(velocity), 5),
+                "feature",
+                round(float(feature), 5),
                 "dev mse",
                 dev_curve[-1][1],
                 flush=True,
             )
-            student.requires_grad_(True)
+    torch.backends.cuda.matmul.allow_tf32 = False
     student.requires_grad_(False)
     opt.zero_grad(set_to_none=True)
     return trace, dev_curve
+
+
+def mean(x):
+    return sum(x) / len(x)
 
 
 # -- evaluation ----------------------------------------------------------------------------
@@ -532,5 +563,44 @@ def main():
     save(NEXT / "vla.json", record)
 
 
+def diagnose():
+    """Short recoveries from one refitted start, varying one thing at a time."""
+    NEXT.mkdir(exist_ok=True)
+    data = Observations()
+    observations = json.loads(Path("trials/observations.json").read_text())["examples"]
+
+    def take(pairs):
+        out = [data.get(e, r) for e, r in pairs]
+        for o in out:
+            o["prompt"] = data.prompt
+        return out
+
+    train = take([(e, r) for e in TRAIN for r in data.rows(e, FRAMES_PER_EPISODE)])
+    dev = take([(e, observations[e]["row"]) for e in PILOT + GATE])
+    teacher = load_policy()
+    dev_ref = actions(teacher, dev, OFFSETS["pilot"])
+    keep, fits = calibrate(remove_dead(load_policy()), train[::2])
+    targets = teacher_targets(teacher, train)
+    out = {}
+    for name, kw in (
+        ("all_lr2e-5_kv1", {}),
+        ("all_lr2e-6_kv1", {"peak": 2e-6}),
+        ("mlp_lr2e-5_kv1", {"scope": "mlp"}),
+        ("all_lr2e-5_kv0", {"kv_weight": 0.0}),
+    ):
+        m = narrow(remove_dead(load_policy()), keep, fits)
+        tic = time.monotonic()
+        trace, curve = recover(
+            m, teacher, train, targets, DRAWS, 0, dev, dev_ref, steps=100, every=25, **kw
+        )
+        out[name] = {"dev_curve": curve, "trace": trace, "seconds": time.monotonic() - tic}
+        print(name, curve, round(out[name]["seconds"]), flush=True)
+        save(NEXT / "vla_diagnose.json", out)
+        del m
+        torch.cuda.empty_cache()
+
+
 if __name__ == "__main__":
-    main()
+    import sys
+
+    diagnose() if sys.argv[1:] == ["diagnose"] else main()

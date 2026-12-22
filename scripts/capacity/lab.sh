@@ -185,6 +185,7 @@ for stage in "$@"; do
         gpuenv) gpuenv ;;
         vlaenv) vlaenv ;;
         vla) need_ffmpeg && vla_run "$HERE/vla_compress.py" ;;
+        vla-diagnose) need_ffmpeg && vla_run "$HERE/vla_compress.py" diagnose ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
             # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager
