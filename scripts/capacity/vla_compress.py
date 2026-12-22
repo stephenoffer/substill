@@ -28,14 +28,19 @@ from pathlib import Path
 import pyarrow.parquet as pq
 import torch
 from action_fit import GATE, PILOT, TEST, TRAIN
-from analyze import paired
 from lerobot.policies.common.vla_utils import make_att_2d_masks, resize_with_pad
 from policy import trajectory
 from robot_data import frame
 from smolvla_probe import load
 from text_kd import save
 from torch import nn
-from torch.nn import functional as F
+
+from substill.compression.mlp_width import (
+    GramRecorder,
+    energy_units,
+    narrow_mlp,
+    refit_writer,
+)
 
 NEXT = Path("next")
 DEV = torch.device("cuda")
@@ -181,99 +186,43 @@ def remove_dead(m):
 
 @torch.no_grad()
 def calibrate(m, obs, keep_fraction=0.5, ridge=0.01):
-    """Energy-ranked units and a ridge-refitted writer for every MLP, from teacher activations."""
+    """Energy-ranked units and refitted writers for every MLP, from one pass of teacher activations.
+
+    Text-layer statistics count only real (unpadded) prefix positions.
+    """
     sites = mlps(m)
-    energy = {n: None for n, _, _ in sites}
-    stats = {}
+    writers = [getattr(mod, attr) for _, mod, attr in sites]
+    text = {id(w) for (n, _, _), w in zip(sites, writers, strict=True) if n.startswith("text.")}
     mask = {"pad": None}
 
-    def gather(name, mod, attr, record):
-        writer = getattr(mod, attr)
+    def select(module, a):
+        return a[mask["pad"]] if id(module) in text and mask["pad"] is not None else a
 
-        def hook(_module, args):
-            a = args[0]
-            if name.startswith("text.") and mask["pad"] is not None:
-                a = a[mask["pad"]]
-            record(name, a.reshape(-1, a.shape[-1]).float(), writer)
-
-        return writer.register_forward_pre_hook(hook)
-
-    def run(record):
-        handles = [gather(n, mod, attr, record) for n, mod, attr in sites]
-        try:
-            for i in range(0, len(obs), 8):
-                part = obs[i : i + 8]
-                inp = inputs(m, part)
-                out, pad, support = m.embed_prefix(*inp)
-                mask["pad"] = pad
-                _, kv = m.vlm_with_expert.forward(
-                    attention_mask=make_att_2d_masks(pad, support),
-                    position_ids=pad.cumsum(1) - 1,
-                    past_key_values=None,
-                    inputs_embeds=[out, None],
-                    use_cache=True,
-                )
-                mask["pad"] = None
-                trajectory(m, (pad, kv, noise_for(part, 7)))
-        finally:
-            for h in handles:
-                h.remove()
-
-    def first(name, a, writer):
-        e = a.square().sum(0).double()
-        energy[name] = e if energy[name] is None else energy[name] + e
-
-    run(first)
-    keep = {}
-    for name, mod, attr in sites:
-        W = getattr(mod, attr).weight
-        score = energy[name] * W.double().square().sum(0)
-        k = int(round(keep_fraction * W.shape[1]))
-        keep[name] = score.topk(k).indices.sort().values
-        stats[name] = [0.0, 0.0, 0]
-
-    def second(name, a, writer):
-        ix = keep[name]
-        z = a[:, ix]
-        y = F.linear(a, writer.weight.float())  # the full writer's output, bias excluded
-        g, c, n = stats[name]
-        stats[name] = [g + (z.T @ z).double(), c + (z.T @ y).double(), n + len(a)]
-
-    run(second)
-    fits = {}
-    for name, mod, attr in sites:
-        G, C, _ = stats[name]
-        prior = getattr(mod, attr).weight.double()[:, keep[name]].T
-        lam = ridge * G.diagonal().mean()
-        fits[name] = torch.linalg.solve(
-            G + lam * torch.eye(len(G), device=G.device, dtype=G.dtype), C + lam * prior
-        ).T.float()
+    with GramRecorder(writers, select) as rec:
+        for i in range(0, len(obs), 8):
+            part = obs[i : i + 8]
+            out, pad, support = m.embed_prefix(*inputs(m, part))
+            mask["pad"] = pad
+            _, kv = m.vlm_with_expert.forward(
+                attention_mask=make_att_2d_masks(pad, support),
+                position_ids=pad.cumsum(1) - 1,
+                past_key_values=None,
+                inputs_embeds=[out, None],
+                use_cache=True,
+            )
+            mask["pad"] = None
+            trajectory(m, (pad, kv, noise_for(part, 7)))
+    keep, fits = {}, {}
+    for (name, _, _), w, g in zip(sites, writers, rec.gram, strict=True):
+        units = energy_units(g, w.weight, round(keep_fraction * w.in_features))
+        keep[name], fits[name] = units, refit_writer(g, w.weight, units, ridge)
     return keep, fits
 
 
-@torch.no_grad()
 def narrow(m, keep, fits=None):
     """Keep the given units of every MLP; refitted writers if given, else the kept columns."""
-    for name, mod, attr in mlps(m):
-        ix = keep[name].to(DEV)
-
-        def rows(lin, ix=ix):
-            new = nn.Linear(lin.in_features, len(ix), bias=lin.bias is not None).to(DEV)
-            new.weight.copy_(lin.weight[ix])
-            if lin.bias is not None:
-                new.bias.copy_(lin.bias[ix])
-            return new
-
-        writer = getattr(mod, attr)
-        out = nn.Linear(len(ix), writer.out_features, bias=writer.bias is not None).to(DEV)
-        out.weight.copy_(fits[name] if fits is not None else writer.weight[:, ix])
-        if writer.bias is not None:
-            out.bias.copy_(writer.bias)
-        if attr == "down_proj":
-            mod.gate_proj, mod.up_proj = rows(mod.gate_proj), rows(mod.up_proj)
-        else:
-            mod.fc1 = rows(mod.fc1)
-        setattr(mod, attr, out)
+    for name, mod, _ in mlps(m):
+        narrow_mlp(mod, keep[name], None if fits is None else fits[name])
     return m
 
 
@@ -431,10 +380,10 @@ def latency(m, obs, device, runs):
     return {"median": times[len(times) // 2], "all": times}
 
 
-def main():
-    NEXT.mkdir(exist_ok=True)
-    tic = time.monotonic()
-    data = Observations()
+STAGES = (("vlm", 600, 5e-6, 1.0, 0.0), ("expert", 1000, 5e-6, 0.0, 1.0))
+
+
+def frame_sets(data):
     observations = json.loads(Path("trials/observations.json").read_text())["examples"]
     late = {
         r["episode"]: r["row"]
@@ -447,127 +396,121 @@ def main():
             o["prompt"] = data.prompt
         return out
 
-    train = take([(e, r) for e in TRAIN for r in data.rows(e, FRAMES_PER_EPISODE)])
-    dev = take([(e, observations[e]["row"]) for e in PILOT + GATE])
-    test = take([(e, observations[e]["row"]) for e in TEST])
-    test_late = take([(e, late[e]) for e in TEST])
-    print(
-        "frames",
-        len(train),
-        len(dev),
-        len(test),
-        len(test_late),
-        round(time.monotonic() - tic),
-        flush=True,
-    )
+    return {
+        "train": take([(e, r) for e in TRAIN for r in data.rows(e, 4 * FRAMES_PER_EPISODE)]),
+        "dev": take([(e, r) for e in PILOT + GATE for r in data.rows(e, 4)]),
+        "test": take([(e, observations[e]["row"]) for e in TEST]),
+        "late": take([(e, late[e]) for e in TEST]),
+    }
 
+
+def main(arms):
+    """arms: any of base (dead weight, halved before training, latency), multi, single, random."""
+    NEXT.mkdir(exist_ok=True)
+    tic = time.monotonic()
+    frames = frame_sets(Observations())
+    train, dev = frames["train"], frames["dev"]
+    print(
+        "frames", {k: len(v) for k, v in frames.items()}, round(time.monotonic() - tic), flush=True
+    )
     teacher = load_policy()
-    ref = {
-        "dev": actions(teacher, dev, OFFSETS["pilot"]),
-        "test": actions(teacher, test, OFFSETS["test"]),
-        "late": actions(teacher, test_late, OFFSETS["late"]),
-    }
-    demo = {
-        "test": torch.stack([o["demo"] for o in test]),
-        "late": torch.stack([o["demo"] for o in test_late]),
-    }
-    sets = {"test": (test, OFFSETS["test"]), "late": (test_late, OFFSETS["late"])}
+    sets = {"test": OFFSETS["test"], "late": OFFSETS["late"]}
+    ref = {s: actions(teacher, frames[s], off) for s, off in sets.items()}
+    ref["dev"] = actions(teacher, dev, OFFSETS["pilot"])
+    demo = {s: torch.stack([o["demo"] for o in frames[s]]) for s in sets}
     record = {
         "teacher_parameters": count(teacher),
+        "stages": STAGES,
         "arms": {},
-        "frames": {"train": [[o["episode"], o["row"]] for o in train]},
+        "frames": {k: [[o["episode"], o["row"]] for o in v] for k, v in frames.items()},
+        "teacher_vs_demo": {s: errors(ref[s], demo[s]) for s in sets},
     }
-    record["teacher_vs_demo"] = {s: errors(ref[s], demo[s]) for s in demo}
 
     def score(name, m, extra=None):
         out = {"parameters": count(m), **(extra or {})}
-        for s, (obs, off) in sets.items():
-            pred = actions(m, obs, off)
+        for s, off in sets.items():
+            pred = actions(m, frames[s], off)
             out[s] = {"teacher": errors(pred, ref[s]), "demo": errors(pred, demo[s])}
         record["arms"][name] = out
         print(
             name,
             out["parameters"],
             "test mse",
-            sum(out["test"]["teacher"]["mse"]) / len(test),
+            mean(out["test"]["teacher"]["mse"]),
             "late mse",
-            sum(out["late"]["teacher"]["mse"]) / len(test_late),
+            mean(out["late"]["teacher"]["mse"]),
             flush=True,
         )
         save(NEXT / "vla.json", record)
 
-    # 1. Dead weight: actions must be unchanged.
-    dead = remove_dead(load_policy())
-    diff = max(float((actions(dead, o, off) - ref[s]).abs().max()) for s, (o, off) in sets.items())
-    record["dead_weight_max_action_change"] = diff
-    score("dead_weight_removed", dead, {"removed": count(teacher) - count(dead)})
-    assert diff < 1e-5, diff
-
-    # 2. Width: calibrate on half the training frames, then build the halved students.
-    keep, fits = calibrate(dead, train[::2])
-    targets = teacher_targets(teacher, train)
-    torch.cuda.empty_cache()
+    keep, fits = calibrate(remove_dead(load_policy()), train[::2])
 
     def student(kind):
         m = remove_dead(load_policy())
         if kind == "random":
             g = torch.Generator().manual_seed(5)
             rand = {
-                n: torch.randperm(len(e) * 2, generator=g)[: len(e)].sort().values
-                for n, e in keep.items()
+                n: torch.randperm(2 * len(u), generator=g)[: len(u)].sort().values
+                for n, u in keep.items()
             }
             return narrow(m, rand)
         return narrow(m, keep, fits if kind == "refit" else None)
 
-    score("halved_energy_no_refit", student("plain"))
-    score("halved_energy_refit", student("refit"))
+    if "base" in arms:
+        dead = remove_dead(load_policy())
+        diff = max(
+            float((actions(dead, frames[s], off) - ref[s]).abs().max()) for s, off in sets.items()
+        )
+        record["dead_weight_max_action_change"] = diff
+        score("dead_weight_removed", dead, {"removed": count(teacher) - count(dead)})
+        assert diff < 1e-5, diff
+        del dead
+        score("halved_energy_no_refit", student("plain"))
+        halved = student("refit")
+        score("halved_energy_refit", halved)
+        # Latency depends on the architecture, not the weights: the refitted model stands in
+        # for every halved arm.
+        record["latency"] = {}
+        for label, m in (("teacher", teacher), ("halved", halved)):
+            record["latency"][label] = {"gpu": latency(m, frames["test"], DEV, 20)}
+        save(NEXT / "vla.json", record)
 
-    # 3. Recovery arms.
-    for name, kind, draws in (
-        ("recovered_multi_draw", "refit", DRAWS),
-        ("recovered_single_draw", "refit", 1),
-        ("recovered_random_selection", "random", DRAWS),
-    ):
+    recovery = {"multi": ("refit", DRAWS), "single": ("refit", 1), "random": ("random", DRAWS)}
+    chosen = [a for a in arms if a in recovery]
+    if chosen:
+        targets = teacher_targets(teacher, train)
+        torch.cuda.empty_cache()
+    for arm in chosen:
+        kind, draws = recovery[arm]
         m = student(kind)
         t0 = time.monotonic()
-        trace, curve = recover(m, teacher, train, targets, draws, 0, dev, ref["dev"])
-        score(
-            name,
-            m,
-            {"train_seconds": time.monotonic() - t0, "dev_curve": curve, "trace": trace[::10]},
-        )
-        if name == "recovered_multi_draw":
-            best = m
-        else:
-            del m
+        curves = []
+        for scope, steps, peak, kv_w, vel_w in STAGES:
+            _, curve = recover(
+                m,
+                teacher,
+                train,
+                targets,
+                draws,
+                0,
+                dev,
+                ref["dev"],
+                steps=steps,
+                peak=peak,
+                kv_weight=kv_w,
+                scope=scope,
+                every=200,
+                velocity_weight=vel_w,
+            )
+            curves.append(curve)
+        score(f"recovered_{arm}", m, {"train_seconds": time.monotonic() - t0, "dev_curves": curves})
+        del m
         torch.cuda.empty_cache()
 
-    # 4. Latency at batch one: GPU, then CPU with 8 threads.
-    record["latency"] = {}
-    for label, m in (("teacher", teacher), ("compressed", best)):
-        record["latency"][label] = {"gpu": latency(m, test, DEV, 20)}
-    torch.set_num_threads(8)
-    for label, m in (("teacher", teacher), ("compressed", best)):
-        record["latency"][label]["cpu"] = latency(m, test, torch.device("cpu"), 5)
-
-    # 5. Paired comparisons over the 30 held-out episodes.
-    comp = {}
-    arms = record["arms"]
-    for cand, ctrl in (
-        ("recovered_multi_draw", "halved_energy_refit"),
-        ("recovered_multi_draw", "recovered_single_draw"),
-        ("recovered_multi_draw", "recovered_random_selection"),
-        ("halved_energy_refit", "halved_energy_no_refit"),
-    ):
-        for s in sets:
-            for metric in ("mse", "first", "prefix10"):
-                comp[f"{cand}_over_{ctrl}/{s}/{metric}"] = paired(
-                    arms[ctrl][s]["teacher"][metric], arms[cand][s]["teacher"][metric]
-                )
-            comp[f"{cand}_over_{ctrl}/{s}/demo_mse"] = paired(
-                arms[ctrl][s]["demo"]["mse"], arms[cand][s]["demo"]["mse"]
-            )
-    record["comparisons"] = comp
+    if "base" in arms:  # CPU latency last: it moves both models off the GPU
+        torch.set_num_threads(8)
+        for label, m in (("teacher", teacher), ("halved", halved)):
+            record["latency"][label]["cpu"] = latency(m, frames["test"], torch.device("cpu"), 5)
     record["seconds"] = time.monotonic() - tic
     save(NEXT / "vla.json", record)
 
@@ -636,4 +579,4 @@ def diagnose():
 if __name__ == "__main__":
     import sys
 
-    diagnose() if sys.argv[1:] == ["diagnose"] else main()
+    diagnose() if sys.argv[1:] == ["diagnose"] else main(sys.argv[1:] or ["base", "multi"])
