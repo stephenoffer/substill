@@ -92,10 +92,42 @@ def diagnose(m, x, t):
     out = {"device": grad_norms(m)}
     cpu = copy.deepcopy(m).cpu()
     cpu.zero_grad(set_to_none=True)
+    inputs = []
+
+    def keep(_module, _args, y):  # returns None, so the output is unchanged
+        y.retain_grad()
+        inputs.append(y)
+
+    handle = cpu.model.embed_tokens.register_forward_hook(keep)
     loss = forward_kl(cpu(x.cpu(), use_cache=False).logits[:, :-1], t[:, :-1].cpu())
+    handle.remove()
     loss.backward()
     out["cpu_loss"] = finite_or_none(loss)
     out["cpu"] = grad_norms(cpu)
+    # Which vocabulary rows carry the gradient, and what reaches the embedding output.
+    emb = cpu.model.embed_tokens.weight
+    rows = emb.grad.double().norm(dim=1)
+    top = rows.topk(3).indices
+    ids = x.cpu()
+    out["embedding_rows"] = [
+        {
+            "token": int(v),
+            "grad_norm": float(rows[v]),
+            "weight_norm": float(emb[v].double().norm()),
+            "count_in_batch": int((ids == v).sum()),
+        }
+        for v in top
+    ]
+    per_position = inputs[0].grad.double().norm(dim=-1)
+    worst = per_position.flatten().topk(3).indices
+    out["input_gradient_positions"] = [
+        {
+            "position": int(i),
+            "token": int(ids.flatten()[i]),
+            "grad_norm": float(per_position.flatten()[i]),
+        }
+        for i in worst
+    ]
     out["cpu_float32_norm"] = finite_or_none(
         torch.nn.utils.get_total_norm([p.grad for p in cpu.parameters() if p.grad is not None])
     )
