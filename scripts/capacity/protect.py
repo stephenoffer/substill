@@ -350,6 +350,19 @@ def mean(x):
     return sum(x) / len(x)
 
 
+def difference(a, b, draws=20000):
+    """Mean of b - a over paired units with a percentile bootstrap interval."""
+    d = torch.tensor(b, dtype=torch.double) - torch.tensor(a, dtype=torch.double)
+    ids = torch.randint(len(d), (draws, len(d)), generator=torch.Generator().manual_seed(14319))
+    boot = d[ids].mean(1)
+    return {
+        "difference": float(d.mean()),
+        "ci": torch.quantile(boot, torch.tensor([0.025, 0.975], dtype=torch.double)).tolist(),
+        "wins": int((d < 0).sum()),
+        "units": len(d),
+    }
+
+
 def report():
     runs = {
         (a, s): json.loads((NEXT / f"protect_{a}_{s}.json").read_text())["scores"]
@@ -384,17 +397,21 @@ def report():
         "dev_teacher_mse": ("dev", "teacher", "mse"),
     }
     pairs = [(a, "adjoint") for a in ARMS if a != "adjoint"] + [("front_multi", "front")]
+    # Energy distance can be negative, so it is compared by paired difference, not by ratio.
+    compare = {name: difference if name == "draws_energy" else paired for name in endpoints}
     comparisons = {}
     for cand, ctrl in pairs:
         for name, path in endpoints.items():
             for s in SEEDS:
                 key = f"{cand}_over_{ctrl}/{name}/order{s}"
-                comparisons[key] = paired(pick(runs[ctrl, s], path), pick(runs[cand, s], path))
+                comparisons[key] = compare[name](
+                    pick(runs[ctrl, s], path), pick(runs[cand, s], path)
+                )
             both = [
                 [mean(v) for v in zip(*(pick(runs[arm, s], path) for s in SEEDS), strict=True)]
                 for arm in (ctrl, cand)
             ]
-            comparisons[f"{cand}_over_{ctrl}/{name}/orders_mean"] = paired(*both)
+            comparisons[f"{cand}_over_{ctrl}/{name}/orders_mean"] = compare[name](*both)
     summary = {
         arm: {
             name: mean([mean(pick(runs[arm, s], path)) for s in SEEDS])

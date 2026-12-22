@@ -205,7 +205,8 @@ def live_stats(student, teacher, x):
     hidden = student.model(ids, use_cache=False).last_hidden_state
     logits = student.lm_head(hidden).float()
     design = prefix_design(ids, hidden.float(), logits)
-    log_t = teacher(ids, use_cache=False).logits.float().log_softmax(-1)
+    # Qwen2.5-7B pads its head to 152,064 rows and 1.5B to 151,936; no token uses the extra rows.
+    log_t = teacher(ids, use_cache=False).logits[..., : logits.size(-1)].float().log_softmax(-1)
     log_s = logits.log_softmax(-1)
     del logits
     return {

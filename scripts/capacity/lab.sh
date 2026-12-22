@@ -101,6 +101,7 @@ gpu_run() {
     (
         cd "$WORK"
         export PYTHONPATH="$WORK/repo:$KIT/ideas:$KIT/lab:$KIT/recover:$KIT/capacity:$HERE"
+        if [[ -d /mnt/local_storage ]]; then export HF_HOME=/mnt/local_storage/hf; fi
         .gpu/bin/python "$@"
     )
 }
@@ -120,7 +121,10 @@ load() {
 emit() {
     cd "$WORK"
     local files=()
-    for f in measurements next results.json; do [[ -e $f ]] && files+=("$f"); done
+    # Follow-up jobs restore the baseline's measurements; send only their own results.
+    if [[ -d next ]]; then files=(next); else
+        for f in measurements results.json; do [[ -e $f ]] && files+=("$f"); done
+    fi
     tar -czf "$WORK/emit.tar.gz" "${files[@]}"
     echo "=====BEGIN-CAPACITY-$TAG====="
     base64 -w 76 "$WORK/emit.tar.gz"
