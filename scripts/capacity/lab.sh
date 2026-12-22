@@ -15,7 +15,8 @@
 #   language    language follow-ups (plan item 3)
 #   latency     batch-one CPU timing of the action-expert variants (plan item 5)
 #   gpuenv      CUDA venv for permanence
-#   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU)
+#   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU);
+#               permanence:<seeds>:<parts> runs a subset, e.g. permanence:1:a or permanence:0:a,b
 #   save        upload the work directory to artifact storage under <tag>
 #   load=<t>    restore the work directory saved under tag <t>
 #   emit        print new measurements to the log as base64 between markers
@@ -154,6 +155,10 @@ for stage in "$@"; do
         latency) need_ffmpeg && venv_run robot "$HERE/latency.py" ;;
         gpuenv) gpuenv ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
+        permanence:*)  # permanence:<seeds, comma-separated>:<parts a,b>, e.g. permanence:1:a
+            IFS=: read -r _ seeds parts <<< "$stage"
+            # shellcheck disable=SC2086
+            gpu_run "$HERE/permanence.py" --seeds ${seeds//,/ } --parts ${parts//,/ } ;;
         save) save ;;
         load=*) load "${stage#load=}" ;;
         emit) emit ;;

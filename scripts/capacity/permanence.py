@@ -17,6 +17,7 @@ Run on one GPU from the lab work directory (lab.sh gpuenv permanence).
 Writes next/permanence.json after every run, so partial results survive a failure.
 """
 
+import argparse
 import copy
 import json
 import math
@@ -214,7 +215,7 @@ def headline(result):
     return {s: {k: round(v["ppl"], 3) for k, v in result[s]["arms"].items()} for s in result}
 
 
-def part_a(record):
+def part_a(record, seeds):
     x, y, W = inputs()
     W = W.to(DEV)
     evals = {
@@ -223,7 +224,7 @@ def part_a(record):
     }
     folded = gamma_fold_llama(read(Path("data/llama"))).to(DEV)
     hf_teacher = read(Path("data/llama")).to(DEV)
-    for seed in SEEDS:
+    for seed in seeds:
         rows = training_rows(seed, 2 * max(BUDGETS))
         for steps in BUDGETS:
             for recipe in ("energy", "lrd"):
@@ -329,11 +330,17 @@ def part_b(record):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
+    parser.add_argument("--parts", nargs="+", choices=["a", "b"], default=["a", "b"])
+    args = parser.parse_args()
     NEXT.mkdir(exist_ok=True)
     record = json.loads(OUT.read_text()) if OUT.exists() else {"runs": {}}
-    record.update(seeds=SEEDS, budgets=BUDGETS, batch=2, width=128)
-    part_a(record)
-    part_b(record)
+    record.update(seeds=args.seeds, budgets=BUDGETS, batch=2, width=128)
+    if "a" in args.parts:
+        part_a(record, args.seeds)
+    if "b" in args.parts:
+        part_b(record)
 
 
 if __name__ == "__main__":
