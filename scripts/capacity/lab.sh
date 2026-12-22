@@ -145,6 +145,9 @@ load() {
     need_aws
     log "restoring $STORE/$1/work.tar"
     aws s3 cp --only-show-errors "$STORE/$1/work.tar" - | tar -C "$WORK" -xf -
+    # Run this upload's library, not the copy saved with the work directory. Files the
+    # recovery-v2 patch added stay in place.
+    tar -C "$REPO" --exclude=./kit -cf - . | tar -C "$WORK/repo" -xf -
 }
 
 emit() {
