@@ -75,29 +75,30 @@ def finite_or_none(x):
     return x if math.isfinite(x) else None
 
 
+def grad_norms(model):
+    """Float64 gradient norms per parameter (largest five) and in total."""
+    norms = {
+        n: float(p.grad.double().norm()) for n, p in model.named_parameters() if p.grad is not None
+    }
+    top = sorted(norms.items(), key=lambda kv: -kv[1])[:5]
+    return {"total": math.sqrt(sum(v * v for v in norms.values())), "largest": top}
+
+
 def diagnose(m, x, t):
-    """Where a non-finite gradient comes from: which parameters, CPU replay, anomaly mode."""
-    bad = [
-        n
-        for n, p in m.named_parameters()
-        if p.grad is not None and not torch.isfinite(p.grad).all()
-    ]
-    out = {"nonfinite_parameters": bad[:12], "nonfinite_count": len(bad)}
+    """Size and location of the gradient that overflowed, on this device and replayed on CPU.
+
+    Called before clipping, so the gradients are the ones the failing step produced.
+    """
+    out = {"device": grad_norms(m)}
     cpu = copy.deepcopy(m).cpu()
     cpu.zero_grad(set_to_none=True)
     loss = forward_kl(cpu(x.cpu(), use_cache=False).logits[:, :-1], t[:, :-1].cpu())
     loss.backward()
     out["cpu_loss"] = finite_or_none(loss)
-    out["cpu_gradients_finite"] = all(
-        bool(torch.isfinite(p.grad).all()) for p in cpu.parameters() if p.grad is not None
+    out["cpu"] = grad_norms(cpu)
+    out["cpu_float32_norm"] = finite_or_none(
+        torch.nn.utils.get_total_norm([p.grad for p in cpu.parameters() if p.grad is not None])
     )
-    m.zero_grad(set_to_none=True)
-    try:
-        with torch.autograd.detect_anomaly():
-            forward_kl(m(x, use_cache=False).logits[:, :-1], t[:, :-1]).backward()
-        out["anomaly"] = "none raised"
-    except RuntimeError as err:
-        out["anomaly"] = str(err)[:400]
     return out
 
 
@@ -117,7 +118,9 @@ def recover_energy(rows, steps, teacher, head, attention=None):
         logits = m(x, use_cache=False).logits[:, :-1]
         loss = forward_kl(logits, t[:, :-1])
         loss.backward()
-        norm = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+        # clip_grad_norm_(..., 1.0) split in two, so a failing step is examined before clipping.
+        params = [q for q in m.parameters() if q.grad is not None]
+        norm = torch.nn.utils.get_total_norm([q.grad for q in params])
         point = [i, finite_or_none(loss), finite_or_none(norm), finite_or_none(logits.abs().max())]
         recent = [*recent[-15:], point]
         if not (torch.isfinite(loss) and torch.isfinite(norm)):
@@ -132,6 +135,7 @@ def recover_energy(rows, steps, teacher, head, attention=None):
                     "diagnosis": diagnose(m, x, t),
                 }
             )
+        torch.nn.utils.clip_grads_with_norm_(params, 1.0, norm)
         opt.step()
         if i % 64 == 0:
             trace.append(recent[-1])
