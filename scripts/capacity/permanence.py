@@ -43,6 +43,7 @@ from substill.compression.prefix import (
     sparse_gain,
 )
 from substill.losses.generative_kd import forward_kl
+from substill.util.zero_rows import freeze_zero_embedding_rows
 
 NEXT = Path("next")
 OUT = NEXT / "permanence.json"
@@ -142,8 +143,10 @@ def diagnose(m, x, t):
     return out
 
 
-def recover_energy(rows, steps, teacher, head, attention=None):
+def recover_energy(rows, steps, teacher, head, attention=None, guard=False):
     m = read(CACHE / "inherit").to(DEV).train().requires_grad_(True)
+    if guard:
+        freeze_zero_embedding_rows(m)
     if attention:
         m.set_attn_implementation(attention)
     opt = torch.optim.AdamW(m.parameters(), lr=2e-4, weight_decay=0.01, fused=True)
@@ -182,9 +185,16 @@ def recover_energy(rows, steps, teacher, head, attention=None):
     return m.eval().requires_grad_(False), float(loss), trace
 
 
-def recover_lrd(rows, steps, seed, hf_teacher):
+def recover_lrd(rows, steps, seed, hf_teacher, lr=None):
+    extra = {} if lr is None else {"lr": lr}
     cfg = substill.LRDConfig.for_ratio(
-        hf_teacher, width_ratio=0.5, steps=steps, seed=seed, device=DEV.type, shuffle=False
+        hf_teacher,
+        width_ratio=0.5,
+        steps=steps,
+        seed=seed,
+        device=DEV.type,
+        shuffle=False,
+        **extra,
     )
     loader = [{"input_ids": rows[2 * i : 2 * i + 2]} for i in range(steps)]
     result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
@@ -262,7 +272,14 @@ def headline(result):
 
 
 def part_a(
-    record, seeds, budgets=BUDGETS, recipes=("energy", "lrd"), attention=None, drop_bos=False
+    record,
+    seeds,
+    budgets=BUDGETS,
+    recipes=("energy", "lrd"),
+    attention=None,
+    drop_bos=False,
+    guard=False,
+    lrd_lr=None,
 ):
     x, y, W = inputs()
     W = W.to(DEV)
@@ -278,15 +295,17 @@ def part_a(
             for recipe in recipes:
                 key = f"{recipe}/seed{seed}/steps{steps}" + (f"/{attention}" if attention else "")
                 key += "/no-bos-row" if drop_bos else ""
+                key += "/guard" if guard and recipe == "energy" else ""
+                key += f"/lr{lrd_lr:g}" if lrd_lr is not None and recipe == "lrd" else ""
                 if key in record["runs"]:
                     continue
                 torch.manual_seed(seed)
                 tic = time.monotonic()
                 try:
                     if recipe == "energy":
-                        m, last, trace = recover_energy(rows, steps, folded, W, attention)
+                        m, last, trace = recover_energy(rows, steps, folded, W, attention, guard)
                     else:
-                        m, last, trace = recover_lrd(rows, steps, seed, hf_teacher)
+                        m, last, trace = recover_lrd(rows, steps, seed, hf_teacher, lrd_lr)
                 except Diverged as err:  # a recorded outcome of this recipe, not a crash
                     record["runs"][key] = {"diverged": err.info}
                     print(key, "diverged", json.dumps(err.info)[:400], flush=True)
@@ -406,7 +425,9 @@ def part_c(record, budgets, seed):
     # LRD's documented path for large teachers: bf16 storage, each weight slice upcast to fp32
     # inside the restriction. An fp32 4B teacher does not fit beside training on a 44 GB card.
     teacher = AutoModelForCausalLM.from_pretrained(name, revision=revision, dtype=torch.bfloat16)
-    teacher = teacher.to(DEV).eval().requires_grad_(False)
+    # LRD folds its own copy onto the GPU; keeping this one on the CPU until scoring avoids
+    # holding the 4B teacher twice.
+    teacher = teacher.eval().requires_grad_(False)
     train = wiki_rows(tok, "train", 128)
     order = train[torch.randperm(len(train), generator=torch.Generator().manual_seed(1000 + seed))]
     calib, rows = order[:64], order[64:]
@@ -422,11 +443,15 @@ def part_c(record, budgets, seed):
         tic = time.monotonic()
         student, last, trace = recover_lrd(rows, steps, seed, teacher)
         seconds = time.monotonic() - tic
-        slices, _ = live_route(student, teacher, calib, evals)
+        peak = torch.cuda.max_memory_allocated() / 2**30 if DEV.type == "cuda" else None
+        torch.cuda.empty_cache()
+        slices, _ = live_route(student, teacher.to(DEV), calib, evals)
+        teacher.cpu()
         runs[key] = {
             "parameters": sum(p.numel() for p in student.parameters()),
             "teacher_parameters": sum(p.numel() for p in teacher.parameters()),
             "teacher_dtype": "bfloat16",
+            "peak_training_gib": peak,
             "kv_heads": student.config.num_key_value_heads,
             "train_seconds": seconds,
             "final_kd": last,
@@ -450,12 +475,23 @@ def main():
     )
     parser.add_argument("--attn", help="attention kernel for the energy student, e.g. eager")
     parser.add_argument("--drop-bos-row", action="store_true")
+    parser.add_argument("--guard-zero-rows", action="store_true")
+    parser.add_argument("--lrd-lr", type=float)
     args = parser.parse_args()
     NEXT.mkdir(exist_ok=True)
     record = json.loads(OUT.read_text()) if OUT.exists() else {"runs": {}}
     record.update(seeds=args.seeds, budgets=BUDGETS, batch=2, width=128)
     if "a" in args.parts:
-        part_a(record, args.seeds, args.budgets, args.recipes, args.attn, args.drop_bos_row)
+        part_a(
+            record,
+            args.seeds,
+            args.budgets,
+            args.recipes,
+            args.attn,
+            args.drop_bos_row,
+            args.guard_zero_rows,
+            args.lrd_lr,
+        )
     if "b" in args.parts:
         part_b(record)
     if "c" in args.parts:
