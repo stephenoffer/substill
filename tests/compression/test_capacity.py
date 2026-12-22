@@ -235,23 +235,64 @@ def test_two_sided_optimum_and_budget_allocation():
         allocate_ranks([s, t], 5, floor=3)
 
 
-def test_rollout_adjoint_matches_full_autograd():
+def test_rollout_adjoint_metric_matches_full_autograd():
+    from substill.compression.capacity import euler_adjoint_metric
+
     g = torch.Generator().manual_seed(347)
-    A = torch.randn(4, 4, generator=g, dtype=torch.double)
-    x = torch.randn(4, generator=g, dtype=torch.double, requires_grad=True)
-    u = torch.randn(4, generator=g, dtype=torch.double)
-    states = [x]
+    lin = torch.nn.Linear(4, 4, bias=False).double()
+    with torch.no_grad():
+        lin.weight.copy_(torch.randn(4, 4, generator=g, dtype=torch.double))
+    x0 = torch.randn(3, 4, generator=g, dtype=torch.double, requires_grad=True)
+    u = torch.randn(3, 4, generator=g, dtype=torch.double)
     qs = []
+    lin.register_forward_hook(lambda _m, _a, y: qs.append(y))
+    states = [x0]
     for _ in range(10):
-        q = A @ states[-1]
-        qs.append(q)
-        states.append(states[-1] - 0.1 * q.tanh())
-    expected = torch.autograd.grad(states[-1], [x, *qs], u)
-    adj = u
-    for i in reversed(range(10)):
-        x = states[i].detach().requires_grad_()
-        q = A @ x
-        dx, dq = torch.autograd.grad(q.tanh(), (x, q), -0.1 * adj)
-        torch.testing.assert_close(dq, expected[i + 1])
-        adj = adj + dx
-    torch.testing.assert_close(adj, expected[0])
+        states.append(states[-1] - 0.1 * lin(states[-1]).tanh())
+    *dq, dx0 = torch.autograd.grad(states[-1], [*qs, x0], u)
+    lin._forward_hooks.clear()
+    expected = sum(d.T @ d for d in dq)
+    (metric,), adj = euler_adjoint_metric(
+        lambda k, x: lin(x).tanh(), [s.detach() for s in states[:-1]], u, [lin], dt=-0.1
+    )
+    torch.testing.assert_close(metric, expected)
+    torch.testing.assert_close(adj, dx0)
+    with pytest.raises(ValueError):
+        euler_adjoint_metric(lambda k, x: lin(lin(x)), states[:1], u, [lin], dt=-0.1)
+
+
+def test_set_prefix_mass_controls_total_and_keeps_both_conditionals():
+    from substill.compression.prefix import preserve_prefix_mass, set_prefix_mass
+
+    ids, h, z, _ = sample()
+    d = prefix_design(ids, h, z)
+    shift = d.correction(torch.linspace(-0.4, 0.6, d.features.size(-1), dtype=z.dtype))
+    goal = torch.linspace(-2.0, 1.5, ids.numel(), dtype=z.dtype).view(ids.shape)
+    b = set_prefix_mass(d.log_base, d.mask, shift, goal)
+    out = z.scatter_add(-1, d.ids, b).softmax(-1)
+    base = z.softmax(-1)
+    active = torch.zeros_like(z).scatter_add(-1, d.ids, d.mask.double()).bool()
+    torch.testing.assert_close((out * active).sum(-1), goal.sigmoid())
+    inside = (d.log_base + shift).masked_fill(~d.mask, -torch.inf).softmax(-1)
+    torch.testing.assert_close(out.gather(-1, d.ids) * d.mask / goal.sigmoid()[..., None],
+                               inside * d.mask)
+    outside = base * ~active
+    torch.testing.assert_close(out * ~active, outside / outside.sum(-1, keepdim=True)
+                               * (1 - goal.sigmoid())[..., None])
+    m = (base * active).sum(-1)
+    torch.testing.assert_close(set_prefix_mass(d.log_base, d.mask, shift, (m / (1 - m)).log()),
+                               preserve_prefix_mass(d.log_base, d.mask, shift))
+
+
+def test_fit_prefix_warns_when_steps_run_out():
+    ids, h, z, t = sample()
+    d = prefix_design(ids, h, z)
+    q = z.softmax(-1).gather(-1, d.ids) * d.mask
+    p = t.softmax(-1).gather(-1, d.ids) * d.mask
+    with pytest.warns(RuntimeWarning, match="stopped after 1 Newton steps"):
+        fit_prefix(d.features, q, p, steps=1)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        fit_prefix(d.features, q, p, ridge=0.002, tol=1e-10)

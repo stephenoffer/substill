@@ -42,6 +42,8 @@ $$
 
 The design is frozen for the convex fit. A strictly positive ridge makes its minimizer unique. The Newton iteration is capped and backtracked. With `preserve_mass=True` the method subtracts the change in the subset log normalizer from all shifts on A. Only the conditional distribution within A can change. The conditional objective is weighted by p(A) for each row. Reuse the same flag at inference. For other uses `sparse_gain` expects probabilities on distinct active coordinates with zero padding.
 
+`set_prefix_mass(log_base, mask, shift, logit_mass)` generalizes the protected mode. It keeps the within-prefix redistribution `q * exp(shift)` and sets the prefix's total probability to `sigmoid(logit_mass)` per row, scaling every outside probability by one common factor. By the chain rule for KL, the total-mass choice and the within-prefix choice contribute separately to the loss, so the two can be fitted to different targets, for example the mass from observed labels and the redistribution from the teacher.
+
 The reference batch implementation allocates O(B T² F) auxiliary memory for F features and still uses the base vocabulary projection. The single-step implementation uses one sort per row plus a scan of cached states and base log probabilities. It does not implement beam reordering, document packing, KV eviction or a fused sampling kernel. A custom generator must keep those states aligned.
 
 ## Attention and action experts
@@ -59,6 +61,8 @@ attention.q_proj = synthesize_routes(attention.q_proj.weight, moment, plan.rank)
 
 Call this on the full 15-head teacher block. The 10-head count sets the reference budget. Keep K, V and O at their original shapes. Refit O if desired using the actual post-softmax design Z, original output Y and prior W = Oᵀ. Solve `(Z.T @ Z + λI) W_new = Z.T @ Y + λW` in FP64. Use a fresh optimizer after changing modules. Save the two query factors and recreate the module before loading a state dict. `SharedQuery.weight` is the first factor, not an expanded linear map. Code that accesses raw weights for a fused projection requires an adapter.
 
+To weight query errors by their effect on a sampler's final output, accumulate `G` with `euler_adjoint_metric(step, states, probe, modules, dt=-0.1)`. Record the Euler states of one rollout without gradients, pass a probe shaped like the final state and the query modules. The function replays the steps in reverse one at a time and returns `sum g gᵀ` per module, where `g` is the probe's sensitivity at that module's output. Rademacher probes give an unbiased estimate of `JᵀJ`. Scaling a probe by `W^(1/2)` estimates `JᵀWJ`, for example to weight the first executed actions more heavily.
+
 `route_spectrum(W,C,output_metric=G)` also supports a positive definite metric on query coordinates. The retained energies are the squared singular values of G^(1/2) W C^(1/2), with a relative ridge added to C. The unweighted metric is identity. The spectrum can produce factors at any rank with `.factor(rank)`. For equally priced ranks across layers, `allocate_ranks(spectra, budget, floor=...)` is exact for the sum of these separable losses. Capacity retained at one layer does not automatically imply better final actions. A finite-step denoiser still needs evaluation using the complete sampler.
 
 The budget counts Q, O, QK and AV multiply-accumulates. It excludes unchanged K/V, softmax, normalization, rotary operations, activation traffic and launch overhead. It is not a latency bound. Always re-evaluate at deployment context lengths. The solver rejects an infeasible budget.
@@ -69,4 +73,4 @@ The budget counts Q, O, QK and AV multiply-accumulates. It excludes unchanged K/
 python -m pytest tests/compression/test_capacity.py
 ```
 
-The tests cover prefix causality, duplicate IDs, full vs sparse probabilities, protected mass, Newton stationarity, incremental decoding, local capacity witnesses, spectra, rank allocation and reverse Euler differentiation. The separate experiment kit exercises the actual Llama and SmolVLA checkpoints.
+The tests cover prefix causality, mass control, duplicate IDs, full vs sparse probabilities, protected mass, Newton stationarity, incremental decoding, local capacity witnesses, spectra, rank allocation and reverse Euler metric accumulation against full autograd. The separate experiment kit exercises the actual Llama and SmolVLA checkpoints.

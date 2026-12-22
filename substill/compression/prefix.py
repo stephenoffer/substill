@@ -8,6 +8,7 @@ Intended as a short-context reference. Inputs are unpadded single documents.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 
 import torch
@@ -36,6 +37,25 @@ def preserve_prefix_mass(log_base: Tensor, mask: Tensor, shift: Tensor) -> Tenso
     b = shift.masked_fill(~mask, 0)
     norm = torch.logsumexp(q + b, -1, keepdim=True) - torch.logsumexp(q, -1, keepdim=True)
     return (b - norm).masked_fill(~mask, 0)
+
+
+def set_prefix_mass(log_base: Tensor, mask: Tensor, shift: Tensor, logit_mass: Tensor) -> Tensor:
+    """Redistribute within the active IDs by ``shift`` and set their total mass.
+
+    The active set receives probability ``sigmoid(logit_mass)`` per row and, within it,
+    the distribution proportional to ``q * exp(shift)``. Every outside probability is
+    scaled by the same factor, so the outside conditional is unchanged. The result is a
+    sparse logit shift on the active IDs, like ``preserve_prefix_mass``, which is the
+    special case that keeps the current mass. Each row's active base mass must be below one.
+    """
+    if logit_mass.shape != log_base.shape[:-1] or not torch.isfinite(logit_mass).all():
+        raise ValueError("expected one finite target logit per row")
+    b = preserve_prefix_mass(log_base, mask, shift)
+    log_m = torch.logsumexp(log_base.masked_fill(~mask, -torch.inf), -1)
+    if not (log_m < 0).all():
+        raise ValueError("the active set already holds all probability in some row")
+    current = log_m - torch.log(-torch.expm1(log_m))
+    return (b + (logit_mass - current)[..., None]).masked_fill(~mask, 0)
 
 
 @dataclass(frozen=True)
@@ -234,13 +254,21 @@ def fit_prefix(
         lz = torch.logaddexp(log_other, torch.logsumexp(log_q + delta, 1))
         return (mass * lz - (p * delta).sum(1)).mean() + 0.5 * ridge * t.square().sum()
 
-    for _ in range(steps):
+    for done in range(steps + 1):
         z = log_q + X @ theta
         lz = torch.logaddexp(log_other, torch.logsumexp(z, 1))
         r = (z - lz[:, None]).exp()
         weighted = r * mass[:, None]
         g = ((weighted - p).flatten() @ X.flatten(0, 1)) / n + ridge * theta
         if g.abs().max() <= tol:
+            break
+        if done == steps:
+            warnings.warn(
+                f"fit_prefix stopped after {steps} Newton steps with gradient "
+                f"{float(g.abs().max()):.3g} above tol={tol:g}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             break
         mean = (r[:, None, :] @ X).squeeze(1) * mass.sqrt()[:, None]
         A = (weighted.sqrt()[..., None] * X).flatten(0, 1)

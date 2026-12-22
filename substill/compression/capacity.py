@@ -7,6 +7,7 @@ This opt-in primitive assumes bias-free linear projections.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import torch
@@ -148,7 +149,7 @@ def route_spectrum(
         or not 0 <= ridge < float("inf")
         or not all(t.is_floating_point() and torch.isfinite(t).all() for t in (weight, moment))
     ):
-        raise ValueError("invalid weight, moment, rank or ridge")
+        raise ValueError("invalid weight, moment or ridge")
     w, C = weight.double(), moment.double()
     if not torch.allclose(C, C.T, atol=1e-8, rtol=1e-5):
         raise ValueError("asymmetric moment")
@@ -191,3 +192,56 @@ def synthesize_routes(
 ) -> SharedQuery:
     """Fit a shared query with input activation and optional output weighting."""
     return route_spectrum(weight, moment, ridge=ridge, output_metric=output_metric).factor(rank)
+
+
+def _keep(outs: list[Tensor | None], i: int):
+    def hook(_module, _args, y):
+        if outs[i] is not None:
+            raise ValueError("a module ran more than once in one step")
+        outs[i] = y
+
+    return hook
+
+
+def euler_adjoint_metric(
+    step: Callable[[int, Tensor], Tensor],
+    states: Sequence[Tensor],
+    probe: Tensor,
+    modules: Sequence[nn.Module],
+    *,
+    dt: float,
+) -> tuple[list[Tensor], Tensor]:
+    """Sum g g^T at each module output, for g the probe's sensitivity through an Euler rollout.
+
+    The rollout is ``x[k+1] = x[k] + dt * step(k, x[k])`` and ``states[k]`` holds ``x[k]``
+    for every step, recorded without gradients. Steps are replayed one at a time in reverse,
+    so no multi-step graph is kept. With adjoint ``a = probe`` at the final state,
+    ``a <- a + dt * J_x^T a`` and each output ``y`` of ``modules`` receives
+    ``g = dt * J_y^T a``. For probes with identity covariance the expected sum is the
+    Gauss-Newton metric ``J^T J`` of the final state; probes scaled by ``W^(1/2)`` give
+    ``J^T W J``. Each module must run exactly once per step. Rows over all leading axes
+    count separately. Returns one FP64 ``[out, out]`` matrix per module and the adjoint at
+    ``states[0]``, which equals the gradient of ``<probe, x_final>`` there.
+    """
+    if not states or probe.shape != states[-1].shape:
+        raise ValueError("need states and a probe shaped like the final state")
+    sums: list[Tensor | None] = [None] * len(modules)
+    adj = probe
+    for k in reversed(range(len(states))):
+        outs: list[Tensor | None] = [None] * len(modules)
+        x = states[k].detach().requires_grad_()
+        handles = [mod.register_forward_hook(_keep(outs, i)) for i, mod in enumerate(modules)]
+        try:
+            with torch.enable_grad():
+                v = step(k, x)
+        finally:
+            for h in handles:
+                h.remove()
+        if any(y is None for y in outs):
+            raise ValueError("every module must run once per step")
+        dx, *grads = torch.autograd.grad(v, [x, *outs], grad_outputs=dt * adj)
+        adj = adj + dx
+        for i, g in enumerate(grads):
+            g = g.flatten(0, -2).double()
+            sums[i] = g.T @ g if sums[i] is None else sums[i].addmm_(g.T, g)
+    return sums, adj
