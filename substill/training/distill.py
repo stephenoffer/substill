@@ -38,6 +38,7 @@ from ..losses.generative_kd import (
     skew_kl,
 )
 from ..losses.subspace import F_ASDLoss, Schedule, default_schedule
+from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
 from .reabsorb import reabsorb_gpt2
 from .teacher_correction import correct_teacher
@@ -167,6 +168,8 @@ def distill(
             device = torch.device("cpu")
     teacher.to(device).eval()
     student.to(device)
+    # All-zero embedding rows (e.g. llama-160m's BOS) stay zero; see substill.util.zero_rows.
+    freeze_zero_embedding_rows(student)
 
     history: list[dict] = []
 

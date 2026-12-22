@@ -287,3 +287,60 @@ def test_qr_retract_returns_to_the_manifold_and_fixes_signs():
     # sign convention: R's diagonal is positive, so Q's columns point "with" A's
     assert (torch.linalg.qr(A)[1].diagonal().sign()
             * (Q * torch.linalg.qr(A)[0]).sum(0).sign() > 0).all()
+
+
+def test_bf16_restriction_saves_no_fp32_teacher_copies_and_keeps_its_gradient():
+    """The restriction's backward pass must not hold fp32 copies of the bf16 teacher.
+
+    Plain autograd keeps every upcast slice alive until backward, about twice the student's
+    parameter count in fp32 -- the difference between a 1B student of a 4B teacher fitting
+    on a 48 GB card or not. The gradient in ``V`` must be the one plain autograd gives.
+    """
+    rm, calib = _restricted()
+    teacher = rm.teacher[0].to(torch.bfloat16)
+    owned = {p.untyped_storage().data_ptr() for p in teacher.parameters()}
+
+    def reference():  # the plain-autograd formula the library used before
+        V = rm.V
+        out = []
+        for i, tl in enumerate(teacher.model.layers):
+            a, m, ix = tl.self_attn, tl.mlp, rm.idx[i]
+            out += [a.q_proj.weight[: rm.q_rows].float() @ V,
+                    a.k_proj.weight[: rm.kv_rows].float() @ V,
+                    a.v_proj.weight[: rm.kv_rows].float() @ V,
+                    V.T @ a.o_proj.weight[:, : rm.q_rows].float(),
+                    m.gate_proj.weight[ix].float() @ V, m.up_proj.weight[ix].float() @ V,
+                    V.T @ m.down_proj.weight[:, ix].float()]
+        return out
+
+    def library():
+        p = rm._restriction()
+        return [p[f"layers.{i}.{n}.weight"] for i in range(len(teacher.model.layers))
+                for n in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
+                          "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")]
+
+    def run(build):
+        saved = []
+
+        def pack(t):
+            if t.untyped_storage().data_ptr() not in owned and t.dtype == torch.float32:
+                saved.append(t.numel() * t.element_size())
+            return t
+
+        rm.V.grad = None
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda t: t):
+            ws = build()
+        torch.manual_seed(3)
+        # randn, not randn_like: some restrictions are transposed views, and randn_like
+        # would follow their strides and fill different logical positions.
+        sum((w * torch.randn(w.shape)).sum() for w in ws).backward()
+        return [w.detach() for w in ws], rm.V.grad.clone(), sum(saved)
+
+    ref_w, ref_g, ref_bytes = run(reference)
+    new_w, new_g, new_bytes = run(library)
+    for a, b in zip(ref_w, new_w, strict=True):
+        torch.testing.assert_close(a, b)
+    torch.testing.assert_close(new_g, ref_g)
+    # The fp32 copies of every teacher slice are gone; what remains is V-sized (the gains).
+    copies = sum(w.numel() // rm.k * rm.d * 4 for w in ref_w)  # each slice is rows x d
+    assert ref_bytes - new_bytes >= copies, (ref_bytes, new_bytes, copies)

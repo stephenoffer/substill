@@ -378,6 +378,34 @@ class _Out:
         self.logits = logits
 
 
+class _Restrict(torch.autograd.Function):
+    """``W[rows].float() @ V`` that keeps the frozen ``W`` at its stored precision for backward.
+
+    Plain autograd saves the fp32 copy of every selected teacher slice -- about twice the
+    student's parameter count in fp32, 8 GB for a 1B student of a bf16 4B teacher. This
+    saves a reference to ``W`` and redoes the cheap gather and upcast in the backward pass.
+    Only ``V`` receives a gradient; the teacher is frozen.
+    """
+
+    @staticmethod
+    def forward(ctx, W: Tensor, rows: Tensor, V: Tensor) -> Tensor:  # noqa: D102
+        ctx.save_for_backward(W, rows)
+        return W.index_select(0, rows).float() @ V
+
+    @staticmethod
+    def backward(ctx, grad: Tensor):  # noqa: D102
+        W, rows = ctx.saved_tensors
+        return None, None, W.index_select(0, rows).float().T @ grad
+
+
+def _restrict_rows(W: Tensor, rows: Tensor, V: Tensor, detach: bool) -> Tensor:
+    """``W[rows] @ V`` in fp32, differentiable in ``V`` unless ``detach``."""
+    rows = rows.to(W.device)
+    if detach:
+        return W.index_select(0, rows).float() @ V
+    return _Restrict.apply(W, rows, V)
+
+
 class RestrictedLlama(nn.Module):
     """A narrow Llama whose every weight is ``V^T W_T V``, with ``V`` the only parameter.
 
@@ -522,7 +550,8 @@ class RestrictedLlama(nn.Module):
         if not self.per_norm:
             return dict.fromkeys(self.norm_names, self.gain())
         P = self.V @ self.V.T                                     # (d, d), rank-k projector
-        rho = (self.norm_S * P).sum((-2, -1)) / self.norm_trS.clamp_min(1e-12)
+        # <S_l, P> for every l as one matrix-vector product: no (2L+1, d, d) temporary.
+        rho = (self.norm_S.flatten(1) @ P.flatten()) / self.norm_trS.clamp_min(1e-12)
         g = ((self.d / self.k) ** 0.5) * rho.clamp_min(1e-12).sqrt()
         return dict(zip(self.norm_names, g.unbind(0), strict=True))
 
@@ -535,6 +564,8 @@ class RestrictedLlama(nn.Module):
             gs = {n: g.detach() for n, g in gs.items()}
         ones = torch.ones(self.k, device=V.device, dtype=V.dtype)
         p: dict[str, Tensor] = {"norm.weight": gs["norm.weight"] * ones}
+        q = torch.arange(self.q_rows, device=V.device)
+        kv = q[: self.kv_rows]
         for i, tl in enumerate(t.model.layers):
             a, m = tl.self_attn, tl.mlp
             ix = self.idx[i]
@@ -542,17 +573,18 @@ class RestrictedLlama(nn.Module):
             p[pre + "input_layernorm.weight"] = gs[pre + "input_layernorm.weight"] * ones
             p[pre + "post_attention_layernorm.weight"] = (
                 gs[pre + "post_attention_layernorm.weight"] * ones)
-            # `.float()` is a no-op when the teacher is already fp32 (verified path), and
-            # casts a single small weight slice up from bf16 when a huge teacher was loaded
-            # in half precision -- so the matmul stays fp32-accurate while the teacher's bulk
-            # storage is halved. Peak transient is one layer's weights, not the whole model.
-            p[pre + "self_attn.q_proj.weight"] = a.q_proj.weight[: self.q_rows].float() @ V
-            p[pre + "self_attn.k_proj.weight"] = a.k_proj.weight[: self.kv_rows].float() @ V
-            p[pre + "self_attn.v_proj.weight"] = a.v_proj.weight[: self.kv_rows].float() @ V
-            p[pre + "self_attn.o_proj.weight"] = V.T @ a.o_proj.weight[:, : self.q_rows].float()
-            p[pre + "mlp.gate_proj.weight"] = m.gate_proj.weight[ix].float() @ V
-            p[pre + "mlp.up_proj.weight"] = m.up_proj.weight[ix].float() @ V
-            p[pre + "mlp.down_proj.weight"] = V.T @ m.down_proj.weight[:, ix].float()
+            # Each slice is upcast to fp32 for the product, so a teacher loaded in bf16 halves
+            # its bulk storage while the matmul stays fp32-accurate. `_Restrict` keeps the
+            # backward pass from holding fp32 copies; the peak transient is one weight slice.
+            p[pre + "self_attn.q_proj.weight"] = _restrict_rows(a.q_proj.weight, q, V, detach)
+            p[pre + "self_attn.k_proj.weight"] = _restrict_rows(a.k_proj.weight, kv, V, detach)
+            p[pre + "self_attn.v_proj.weight"] = _restrict_rows(a.v_proj.weight, kv, V, detach)
+            p[pre + "self_attn.o_proj.weight"] = _restrict_rows(
+                a.o_proj.weight.T, q, V, detach).T
+            p[pre + "mlp.gate_proj.weight"] = _restrict_rows(m.gate_proj.weight, ix, V, detach)
+            p[pre + "mlp.up_proj.weight"] = _restrict_rows(m.up_proj.weight, ix, V, detach)
+            p[pre + "mlp.down_proj.weight"] = _restrict_rows(
+                m.down_proj.weight.T, ix, V, detach).T
         return p
 
     def restricted_params(self) -> dict[str, Tensor]:

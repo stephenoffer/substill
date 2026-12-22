@@ -86,6 +86,7 @@ from .compression.llama_absorb import (
 from .compression.restricted import RestrictedLlama, StiefelAdamV, ffn_energy_indices
 from .compression.seq_absorb import residual_basis
 from .losses.generative_kd import forward_kl, reverse_kl, skew_kl
+from .util.zero_rows import freeze_rows, zero_rows
 
 __all__ = [
     "LRDConfig",
@@ -479,6 +480,15 @@ class LearnedRestriction:
         self.restricted = RestrictedLlama(
             folded, S, V0, idx, c.n_head, c.n_kv, free=c.free_core, norm_S=norm_S
         ).to(dev)
+        # A zero teacher embedding row restricts to a zero student row; keep its residual at
+        # zero too, or its gradient overflows the step (`substill.util.zero_rows`).
+        rows = zero_rows(folded.model.embed_tokens.weight)
+        if c.free_core and len(rows):
+            warnings.warn(
+                f"{len(rows)} teacher embedding row(s) are exactly zero (first: token "
+                f"{int(rows[0])}); their student rows are kept at zero", RuntimeWarning,
+                stacklevel=2)
+            freeze_rows(self.restricted.D_emb, rows)
         return self
 
     # -- phase 2 ------------------------------------------------------------
