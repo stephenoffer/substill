@@ -184,7 +184,7 @@ def recover_energy(rows, steps, teacher, head, attention=None):
 
 def recover_lrd(rows, steps, seed, hf_teacher):
     cfg = substill.LRDConfig.for_ratio(
-        hf_teacher, width_ratio=0.5, steps=steps, seed=seed, device="cuda", shuffle=False
+        hf_teacher, width_ratio=0.5, steps=steps, seed=seed, device=DEV.type, shuffle=False
     )
     loader = [{"input_ids": rows[2 * i : 2 * i + 2]} for i in range(steps)]
     result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
@@ -332,7 +332,30 @@ def live_stats(student, teacher, x):
         "label": design.ids.eq(truth[..., None]) & design.mask,
         "nll": -log_s.gather(-1, truth[..., None]).squeeze(-1),
         "kl": (log_t.exp() * (log_t - log_s)).sum(-1),
+        "teacher_nll": -log_t.gather(-1, truth[..., None]).squeeze(-1),
     }
+
+
+def live_route(student, teacher, calib, evals):
+    """Fit the route on calib rows and score each slice, with live teacher logits."""
+
+    def batches(x, size):
+        return [live_stats(student, teacher, b) for b in x.split(size)]
+
+    parts = batches(calib, 4)
+    theta = fit_routes({k: torch.cat([b[k] for b in parts]) for k in parts[0]})
+    del parts
+    out = {}
+    for name, (x, size, width) in evals.items():
+        found = batches(x, size)
+        rec = score(found, theta)
+        teacher_nll = torch.cat([b["teacher_nll"] for b in found]).double().mean()
+        out[name] = {
+            "arms": rec,
+            "comparisons": comparisons(rec, width),
+            "teacher_ppl": math.exp(float(teacher_nll)),
+        }
+    return out, theta
 
 
 def part_b(record):
@@ -349,25 +372,15 @@ def part_b(record):
     pick = torch.randperm(len(train), generator=torch.Generator().manual_seed(0))
     test = wiki_rows(tok, "test", 128)
     long = wiki_rows(tok, "test", 512)
-    text = Path("data/shakespeare.txt").read_text()
-    drama = tok(text, return_tensors="pt").input_ids[0][: 128 * 128].view(128, 128)
+    drama = shakespeare_rows(tok)
 
-    def batches(x, size):
-        return [live_stats(student, teacher, b) for b in x.split(size)]
-
-    calib = batches(train[pick[:64]], 4)
-    merged = {k: torch.cat([b[k] for b in calib]) for k in calib[0]}
-    theta = fit_routes(merged)
-    del calib, merged
-    out = {}
-    for name, (x, size, width) in {
+    evals = {
         "wiki": (test[1024:1280], 4, 8),
         "drama": (drama, 4, 8),
         "wiki_ctx512": (long[:32], 1, 2),
-    }.items():
-        rec = score(batches(x, size), theta)
-        out[name] = {"arms": rec, "comparisons": comparisons(rec, width)}
-        print("qwen", name, {k: round(v["ppl"], 3) for k, v in rec.items()}, flush=True)
+    }
+    out, theta = live_route(student, teacher, train[pick[:64]], evals)
+    print("qwen", headline(out), flush=True)
     record["qwen"] = {
         "models": names,
         "revisions": {k: getattr(m.config, "_commit_hash", None) for k, m in models.items()},
@@ -378,10 +391,56 @@ def part_b(record):
     save(OUT, record)
 
 
+DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
+
+
+def shakespeare_rows(tok):
+    text = Path("data/shakespeare.txt").read_text()
+    return tok(text, return_tensors="pt").input_ids[0][: 128 * 128].view(128, 128)
+
+
+def part_c(record, budgets, seed):
+    """A 1B+ grouped-query student compressed with LRD from h2o-danube3-4b (Apache-2.0)."""
+    name, revision = DANUBE
+    tok = AutoTokenizer.from_pretrained(name, revision=revision)
+    teacher = AutoModelForCausalLM.from_pretrained(name, revision=revision, dtype=torch.float32)
+    teacher = teacher.to(DEV).eval().requires_grad_(False)
+    train = wiki_rows(tok, "train", 128)
+    order = train[torch.randperm(len(train), generator=torch.Generator().manual_seed(1000 + seed))]
+    calib, rows = order[:64], order[64:]
+    evals = {
+        "wiki": (wiki_rows(tok, "test", 128)[1024:1280], 4, 8),
+        "drama": (shakespeare_rows(tok), 4, 8),
+    }
+    runs = record.setdefault("danube", {"teacher": name, "revision": revision, "runs": {}})["runs"]
+    for steps in budgets:
+        key = f"lrd/seed{seed}/steps{steps}"
+        if key in runs:
+            continue
+        tic = time.monotonic()
+        student, last, trace = recover_lrd(rows, steps, seed, teacher)
+        seconds = time.monotonic() - tic
+        slices, _ = live_route(student, teacher, calib, evals)
+        runs[key] = {
+            "parameters": sum(p.numel() for p in student.parameters()),
+            "teacher_parameters": sum(p.numel() for p in teacher.parameters()),
+            "kv_heads": student.config.num_key_value_heads,
+            "train_seconds": seconds,
+            "final_kd": last,
+            "trace": trace,
+            "tokens": 2 * 128 * steps,
+            "slices": slices,
+        }
+        print("danube", key, round(seconds, 1), headline(slices), flush=True)
+        save(OUT, record)
+        del student
+        torch.cuda.empty_cache()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=["a", "b"], default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=["a", "b", "c"], default=["a", "b"])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
         "--recipes", nargs="+", choices=["energy", "lrd"], default=["energy", "lrd"]
@@ -396,6 +455,8 @@ def main():
         part_a(record, args.seeds, args.budgets, args.recipes, args.attn, args.drop_bos_row)
     if "b" in args.parts:
         part_b(record)
+    if "c" in args.parts:
+        part_c(record, args.budgets, args.seeds[0])
 
 
 if __name__ == "__main__":
