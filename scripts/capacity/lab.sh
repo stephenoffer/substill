@@ -33,6 +33,8 @@ export PYTHONDONTWRITEBYTECODE=1 TOKENIZERS_PARALLELISM=false OPENBLAS_NUM_THREA
 export OMP_WAIT_POLICY=PASSIVE HF_HUB_DISABLE_PROGRESS_BARS=1 PYTHONUNBUFFERED=1
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 need_aws() { command -v aws >/dev/null || python3 -m pip install --quiet awscli; }
+# A system package, so a restored work directory does not carry it.
+need_ffmpeg() { command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }; }
 
 setup() {
     cd "$WORK"
@@ -43,7 +45,7 @@ setup() {
     git apply --directory=repo "$KIT/Substill-Recovery-v2.patch"
     git clone --quiet https://github.com/huggingface/lerobot.git lerobot
     git -C lerobot checkout --quiet --detach "$LEROBOT"
-    command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
+    need_ffmpeg
     python3.12 -m venv .venv
     local py=.venv/bin/python
     $py -m pip install --quiet --upgrade pip
@@ -143,9 +145,9 @@ for stage in "$@"; do
         base) base ;;
         report) bash "$KIT/run.sh" "$WORK" report ;;
         compare) venv_run text "$HERE/compare.py" "$WORK/results.json" "$KIT/results.json" ;;
-        protect) venv_run robot "$HERE/protect.py" ;;
+        protect) need_ffmpeg && venv_run robot "$HERE/protect.py" ;;
         language) venv_run text "$HERE/language_next.py" ;;
-        latency) venv_run robot "$HERE/latency.py" ;;
+        latency) need_ffmpeg && venv_run robot "$HERE/latency.py" ;;
         gpuenv) gpuenv ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         save) save ;;
