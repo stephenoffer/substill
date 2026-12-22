@@ -127,7 +127,14 @@ Every per-run interval excludes zero, and seeds agree within about a point.
 | Shakespeare | 43.55 | 0.0% [−0.1, 0.1] | −0.3% [−0.5, −0.1] |
 | WikiText-2, 512 tokens | 11.09 | 0.7% [0.4, 1.0] | 0.8% [0.3, 1.3] |
 
-**Reading.** The route's gain is real at every budget but shrinks as the student improves: roughly 23% → 17% → 14% of perplexity for the labels fit as the student goes from 133 to 64, and the teacher-KL benefit falls by half. It holds for both recipes; at matched updates the gain tracks the student's perplexity, not the recipe. On a pretrained 1.5B model it is under 1% and absent out of domain. The study's 22% headline measures a student far from convergence. The route is a repair for weak students, not a capacity gain that persists. Whether a 1B+ student *compressed with Substill* behaves like the weak or the strong case remains open; no such student was built here.
+**Reading.** The route's gain is real at every budget but shrinks as the student improves: roughly 23% → 17% → 14% of perplexity for the labels fit as the student goes from 133 to 64, and the teacher-KL benefit falls by half. It holds for both recipes; at matched updates the gain tracks the student's perplexity, not the recipe. On a pretrained 1.5B model it is under 1% and absent out of domain. The study's 22% headline measures a student far from convergence. The route is a repair for weak students, not a capacity gain that persists. Whether a 1B+ student *compressed with Substill* behaves like the weak or the strong case remains open.
+
+**C. A 1B+ grouped-query student compressed with LRD: blocked on GPU memory.** Part C of `permanence.py` compresses `h2oai/h2o-danube3-4b-base` (Llama architecture, 32 query and 8 KV heads, Apache-2.0) with LRD at width ratio 0.5. The result is a 1.05B-parameter student with 4 KV heads, followed by the same route fits. The path runs end to end on a small GQA teacher. On a 44.5 GB L40S it ran out of memory inside LRD's restriction step, with the teacher in fp32 and again in bf16 (LRD's documented large-teacher path). LRD keeps the upcast teacher slices and the materialized student weights for the backward pass beside the trainable residual and its Adam state, about 50–60 GB at this size. Jobs on `g6e.2xlarge` and on a single-H100 `p5.4xlarge` never received a node. Once an 80 GB GPU is available to the cloud, the run is one command:
+
+```bash
+IMAGE=anyscale/ray:2.61.0-py312-cu128 bash scripts/capacity/submit.sh perm-danube <80GB-GPU-instance> \
+  load=base gpuenv permanence:0:c:--budgets,256,2048 emit
+```
 
 At matched updates and tokens, the lab recipe beats LRD at every budget (132.7 vs 166.6, 86.5 vs 100.8, 63.6 vs 70.4) and takes 0.6× the wall time per update. LRD here runs at batch 2 × 128, not the protocol it was tuned on. Its 8,192-update perplexity of 70.4 matches the repository's published ~71.
 
