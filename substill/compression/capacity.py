@@ -1,0 +1,193 @@
+"""Change an attention block's attainable output space at a measured projection budget.
+
+Keep the original number of queries and KV groups. Share an input factor
+across the queries to pay for their extra routes and a full-width writer.
+This opt-in primitive assumes bias-free linear projections.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+from torch import Tensor, nn
+from torch.nn import functional as F
+
+
+@dataclass(frozen=True)
+class RouteBudget:
+    """Counts for Q and output projections plus QK and AV matmuls per query token.
+
+    Key/value projections are unchanged. The operation count omits softmax,
+    rotary position encoding, normalization, memory and kernel overheads.
+    """
+
+    rank: int
+    parameters: int
+    reference_parameters: int
+    macs: int
+    reference_macs: int
+
+
+def route_budget(
+    width: int,
+    head_dim: int,
+    retained_heads: int,
+    routes: int,
+    *,
+    key_length: int,
+    match_macs: bool = True,
+) -> RouteBudget:
+    """Choose the largest shared rank that meets the given dense projection budget."""
+    dims = width, head_dim, retained_heads, routes, key_length
+    if any(type(x) is not int or x < 1 for x in dims) or retained_heads >= routes:
+        raise ValueError("need positive dimensions and strictly more routes than retained heads")
+    a, b = retained_heads * head_dim, routes * head_dim
+    ref = 2 * width * a
+    allowance = ref - width * b
+    if match_macs:
+        allowance -= 2 * (b - a) * key_length
+    rank = min(width, b, allowance // (width + b))
+    if rank < 1:
+        raise ValueError("cannot fund a full writer and query factor within this budget")
+    count = width * b + (width + b) * rank
+    return RouteBudget(rank, count, ref, count + 2 * b * key_length, ref + 2 * a * key_length)
+
+
+class SharedQuery(nn.Module):
+    """Two bias-free multiplies sharing the first projection among all query heads.
+
+    The stored weight maps inputs to the shared features. The expansion maps
+    them to the original per-head coordinates before any positional encoding.
+    """
+
+    def __init__(self, first: Tensor, second: Tensor):
+        super().__init__()
+        if (
+            first.ndim != 2
+            or second.ndim != 2
+            or first.shape[0] != second.shape[1]
+            or not first.numel()
+            or not second.numel()
+            or first.dtype != second.dtype
+            or first.device != second.device
+            or not first.is_floating_point()
+            or not torch.isfinite(first).all()
+            or not torch.isfinite(second).all()
+        ):
+            raise ValueError("expected finite, compatible first and second factors")
+        self.in_features = first.size(1)
+        self.out_features = second.size(0)
+        self.weight = nn.Parameter(first.detach().clone().contiguous())
+        self.expand = nn.Parameter(second.detach().clone().contiguous())
+
+    def forward(self, x: Tensor) -> Tensor:
+        return F.linear(F.linear(x, self.weight), self.expand)
+
+
+@dataclass(frozen=True)
+class RouteSpectrum:
+    """Optimal nested projections for one separable input/output metric."""
+
+    energy: Tensor
+    left: Tensor
+    right: Tensor
+    dtype: torch.dtype
+    euclidean: bool
+
+    @torch.no_grad()
+    def factor(self, rank: int) -> SharedQuery:
+        if type(rank) is not int or not 1 <= rank <= len(self.energy):
+            raise ValueError("rank out of range")
+        # An economical SVD balances the two factors in ordinary weight space.
+        if self.euclidean:
+            A = self.left[:, :rank].flip(1)
+            compressed = self.right[:rank].flip(0)
+        else:
+            A, R = torch.linalg.qr(self.left[:, :rank], mode="reduced")
+            compressed = R @ self.right[:rank]
+        u, s, vh = torch.linalg.svd(compressed, full_matrices=False)
+        scale = s.sqrt()
+        return SharedQuery((scale[:, None] * vh).to(self.dtype), ((A @ u) * scale).to(self.dtype))
+
+
+def allocate_ranks(spectra: list[RouteSpectrum], budget: int, *, floor: int = 1) -> list[int]:
+    """Optimal total rank under an equal cost per retained component."""
+    if (
+        not spectra
+        or type(budget) is not int
+        or type(floor) is not int
+        or floor < 1
+        or any(len(s.energy) < floor for s in spectra)
+        or not len(spectra) * floor <= budget <= sum(len(s.energy) for s in spectra)
+    ):
+        raise ValueError("invalid total rank budget or floor")
+    # Ties favor earlier layers and lower indices.
+    candidates = [(float(e), i) for i, s in enumerate(spectra) for e in s.energy[floor:].tolist()]
+    ranks = [floor] * len(spectra)
+    for _, i in sorted(candidates, key=lambda x: -x[0])[: budget - sum(ranks)]:
+        ranks[i] += 1
+    return ranks
+
+
+@torch.no_grad()
+def route_spectrum(
+    weight: Tensor, moment: Tensor, *, ridge: float = 1e-4, output_metric: Tensor | None = None
+) -> RouteSpectrum:
+    """Minimize tr[G (W-Wr) C (W-Wr)^T] at every rank.
+
+    C is a PSD input moment with relative ridge. The optional G must be
+    strictly positive definite, e.g. a damped second moment of gradients
+    of the desired final output with respect to pre-rotation queries.
+    """
+    if (
+        weight.ndim != 2
+        or moment.shape != (weight.size(1), weight.size(1))
+        or weight.device != moment.device
+        or not weight.numel()
+        or not 0 <= ridge < float("inf")
+        or not all(t.is_floating_point() and torch.isfinite(t).all() for t in (weight, moment))
+    ):
+        raise ValueError("invalid weight, moment, rank or ridge")
+    w, C = weight.double(), moment.double()
+    if not torch.allclose(C, C.T, atol=1e-8, rtol=1e-5):
+        raise ValueError("asymmetric moment")
+    C = (C + C.T) / 2
+    if torch.linalg.eigvalsh(C)[0] < -1e-6 * C.abs().amax():
+        raise ValueError("indefinite moment")
+    C.diagonal().add_(C.diagonal().mean() * ridge)
+    root = None
+    if output_metric is not None:
+        g = output_metric
+        if (
+            g.shape != (w.size(0), w.size(0))
+            or g.device != w.device
+            or not g.is_floating_point()
+            or not torch.isfinite(g).all()
+            or not torch.allclose(g, g.T, rtol=1e-5, atol=1e-10)
+        ):
+            raise ValueError("invalid output metric")
+        root, info = torch.linalg.cholesky_ex((g.double() + g.T.double()) / 2)
+        if info.item():
+            raise ValueError("output metric must be positive definite")
+        root = root.T
+        w = root @ w
+    M = w @ C @ w.T
+    e, U = torch.linalg.eigh((M + M.T) / 2)
+    n = min(w.shape)
+    P = U.flip(1)[:, :n]
+    left = P if root is None else torch.linalg.solve_triangular(root, P, upper=True)
+    return RouteSpectrum(e.flip(0)[:n].clamp_min(0), left, P.T @ w, weight.dtype, root is None)
+
+
+@torch.no_grad()
+def synthesize_routes(
+    weight: Tensor,
+    moment: Tensor,
+    rank: int,
+    *,
+    ridge: float = 1e-4,
+    output_metric: Tensor | None = None,
+) -> SharedQuery:
+    """Fit a shared query with input activation and optional output weighting."""
+    return route_spectrum(weight, moment, ridge=ridge, output_metric=output_metric).factor(rank)
