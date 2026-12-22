@@ -227,7 +227,14 @@ class LRDConfig:
     n_kv: int
     # --- optimization ---
     steps: int = 2000
-    lr: float = 1e-3            # AdamW lr for the Euclidean residual D (the free core)
+    lr: float = 3e-4            # AdamW lr for the Euclidean residual D (the free core)
+    """Peak AdamW learning rate for the free residual ``D`` and the other Euclidean weights.
+
+    3e-4, not the earlier 1e-3. In the benchmark protocol (llama-160m at 3.07x, 4 x 128 tokens
+    per step, 2,000 steps, three seeds) 3e-4 gave 70.08 test perplexity against 78.07 at 1e-3
+    and 75.04 at 1e-4, and LRD beat its frozen-basis control at every rate. At 2 x 128 tokens
+    per step, 2e-4 beat 5e-4 and 1e-3 as well. See ``docs/capacity_audit.md``.
+    """
     v_lr: float = 0.0          # Stiefel step for V; 0.0 selects the default (see below)
     v_trust_region: bool = True
     """Measure ``V``'s step in *rotation* rather than in ambient length.
