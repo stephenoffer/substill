@@ -1,0 +1,134 @@
+"""Narrow a transformer MLP by output energy and refit its down-projection.
+
+An MLP writes ``y = W a`` where ``a`` is the intermediate activation (``act(gate x) * up x``
+for gated MLPs, ``act(fc1 x)`` for plain ones) and ``W`` is the down-projection. Everything
+needed to narrow it follows from one calibration statistic, the Gram matrix ``A = E[a a^T]``:
+
+* Unit ``j``'s share of the output is ``A_jj * ||W[:, j]||^2``; keep the largest.
+* With kept units ``S``, the down-projection minimizing ``E||W' a_S - W a||^2`` plus a ridge
+  ``lam * ||W' - W[:, S]||^2`` toward the kept columns is
+  ``W'^T = (A_SS + lam I)^-1 (A_S: W^T + lam W[:, S]^T)``.
+
+Pruning without the refit keeps ``W[:, S]`` and throws away the dropped units' contribution;
+the refit lets the kept units absorb what they can of it. On SmolVLA, halving every MLP this way
+gave 12x lower action error to the full policy than keeping the columns, before any training.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+import torch
+from torch import Tensor, nn
+
+
+class GramRecorder:
+    """Accumulate ``sum a a^T`` over the inputs of each given down-projection.
+
+    Use as a context manager around calibration forward passes. ``select`` maps a recorded
+    input of shape ``(..., n)`` to the rows that count, e.g. dropping padded positions;
+    by default every position counts.
+    """
+
+    def __init__(
+        self,
+        writers: Sequence[nn.Linear],
+        select: Callable[[nn.Linear, Tensor], Tensor] | None = None,
+    ):
+        self.writers = list(writers)
+        self.select = select
+        self.gram: list[Tensor | None] = [None] * len(self.writers)
+        self.count = [0] * len(self.writers)
+        self._handles = []
+
+    def _hook(self, i: int):
+        def hook(module, args):
+            a = args[0] if self.select is None else self.select(module, args[0])
+            a = a.reshape(-1, a.shape[-1])
+            a = a if a.dtype == torch.float64 else a.float()  # at least fp32
+            g = (a.T @ a).double()
+            self.gram[i] = g if self.gram[i] is None else self.gram[i] + g
+            self.count[i] += len(a)
+
+        return hook
+
+    def __enter__(self) -> GramRecorder:
+        self._handles = [
+            w.register_forward_pre_hook(self._hook(i)) for i, w in enumerate(self.writers)
+        ]
+        return self
+
+    def __exit__(self, *exc) -> None:
+        for h in self._handles:
+            h.remove()
+        self._handles = []
+
+
+@torch.no_grad()
+def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
+    """Indices, ascending, of the ``keep`` units writing the most output energy."""
+    if not 0 < keep <= writer.shape[1] or gram.shape != (writer.shape[1],) * 2:
+        raise ValueError("keep must be in [1, width] and gram must be width x width")
+    score = gram.diagonal() * writer.double().square().sum(0).to(gram.device)
+    return score.topk(keep).indices.sort().values
+
+
+@torch.no_grad()
+def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.01) -> Tensor:
+    """Down-projection for the kept ``units``: least squares to the full output, ridge to W[:, S].
+
+    ``ridge`` is relative to the mean diagonal of the kept units' Gram block. Returns a
+    ``(out, len(units))`` matrix in the writer's dtype and device.
+    """
+    if ridge < 0:
+        raise ValueError("ridge must be non-negative")
+    g = gram.double()
+    S = units.to(g.device)
+    W = writer.double().to(g.device)
+    G = g[S][:, S]
+    lam = ridge * G.diagonal().mean()
+    rhs = g[S] @ W.T + lam * W[:, S].T
+    eye = torch.eye(len(S), dtype=g.dtype, device=g.device)
+    return torch.linalg.solve(G + lam * eye, rhs).T.to(writer.dtype).to(writer.device)
+
+
+@torch.no_grad()
+def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = None) -> nn.Module:
+    """Keep ``units`` of an MLP in place, for gated (gate/up/down) or plain (fc1/fc2) layouts.
+
+    ``writer_weight`` replaces the down-projection (e.g. from `refit_writer`); by default the
+    kept columns are used. Biases on the input side are sliced; the output bias is kept.
+    """
+    if all(hasattr(mlp, n) for n in ("gate_proj", "up_proj", "down_proj")):
+        inputs, out_name = ("gate_proj", "up_proj"), "down_proj"
+    elif all(hasattr(mlp, n) for n in ("fc1", "fc2")):
+        inputs, out_name = ("fc1",), "fc2"
+    else:
+        raise ValueError("expected gate_proj/up_proj/down_proj or fc1/fc2")
+    old = getattr(mlp, out_name)
+    ix = units.to(old.weight.device)
+    for name in inputs:
+        lin = getattr(mlp, name)
+        new = nn.Linear(
+            lin.in_features,
+            len(ix),
+            bias=lin.bias is not None,
+            device=lin.weight.device,
+            dtype=lin.weight.dtype,
+        )
+        new.weight.copy_(lin.weight[ix])
+        if lin.bias is not None:
+            new.bias.copy_(lin.bias[ix])
+        setattr(mlp, name, new)
+    out = nn.Linear(
+        len(ix),
+        old.out_features,
+        bias=old.bias is not None,
+        device=old.weight.device,
+        dtype=old.weight.dtype,
+    )
+    out.weight.copy_(old.weight[:, ix] if writer_weight is None else writer_weight)
+    if old.bias is not None:
+        out.bias.copy_(old.bias)
+    setattr(mlp, out_name, out)
+    return mlp

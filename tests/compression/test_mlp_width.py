@@ -1,0 +1,80 @@
+"""Energy-ranked MLP narrowing with a refitted down-projection."""
+
+import pytest
+import torch
+from torch import nn
+
+from substill.compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
+
+
+class Gated(nn.Module):
+    def __init__(self, d=8, n=24):
+        super().__init__()
+        self.gate_proj = nn.Linear(d, n, bias=False)
+        self.up_proj = nn.Linear(d, n, bias=False)
+        self.down_proj = nn.Linear(n, d, bias=False)
+
+    def forward(self, x):
+        return self.down_proj(nn.functional.silu(self.gate_proj(x)) * self.up_proj(x))
+
+
+class Plain(nn.Module):
+    def __init__(self, d=8, n=24):
+        super().__init__()
+        self.fc1, self.fc2 = nn.Linear(d, n), nn.Linear(n, d)
+
+    def forward(self, x):
+        return self.fc2(nn.functional.gelu(self.fc1(x)))
+
+
+@pytest.mark.parametrize("cls", [Gated, Plain])
+def test_refit_is_the_least_squares_writer_and_beats_keeping_columns(cls):
+    torch.manual_seed(0)
+    mlp = cls().double()
+    x = torch.randn(4000, 8, dtype=torch.double)
+    writer = mlp.down_proj if cls is Gated else mlp.fc2
+    with GramRecorder([writer]) as rec:
+        y = mlp(x)
+    acts = []
+    h = writer.register_forward_pre_hook(lambda _m, a: acts.append(a[0]))
+    mlp(x)
+    h.remove()
+    a = acts[0]
+    torch.testing.assert_close(rec.gram[0], a.T @ a)
+    units = energy_units(rec.gram[0], writer.weight, 12)
+    W = writer.weight.detach()
+    # ridge 0 is ordinary least squares from the kept activations to the full writer output
+    want = torch.linalg.lstsq(a[:, units], a @ W.T).solution.T
+    torch.testing.assert_close(refit_writer(rec.gram[0], W, units, ridge=0.0), want)
+
+    plain = cls().double()
+    plain.load_state_dict(mlp.state_dict())
+    narrow_mlp(plain, units)
+    refit = cls().double()
+    refit.load_state_dict(mlp.state_dict())
+    narrow_mlp(refit, units, refit_writer(rec.gram[0], W, units))
+    err = {k: (m(x) - y).square().mean() for k, m in (("plain", plain), ("refit", refit))}
+    # W[:, S] is a feasible point of the ridge objective, so on the calibration data the refit
+    # can never do worse than keeping the columns.
+    assert err["refit"] < err["plain"], err
+    assert refit(x).shape == y.shape
+
+
+def test_energy_keeps_the_units_that_write_the_most():
+    gram = torch.diag(torch.tensor([1.0, 9.0, 4.0, 1.0], dtype=torch.double))
+    writer = torch.tensor([[1.0, 1.0, 1.0, 3.0]])
+    # energies 1, 9, 4, 9: units 1 and 3 tie for first
+    assert energy_units(gram, writer, 2).tolist() == [1, 3]
+    with pytest.raises(ValueError):
+        energy_units(gram, writer, 0)
+
+
+def test_keeping_every_unit_with_no_ridge_reproduces_the_mlp():
+    torch.manual_seed(1)
+    mlp = Gated().double()
+    x = torch.randn(500, 8, dtype=torch.double)
+    with GramRecorder([mlp.down_proj]) as rec:
+        y = mlp(x)
+    units = torch.arange(24)
+    narrow_mlp(mlp, units, refit_writer(rec.gram[0], mlp.down_proj.weight, units, ridge=0.0))
+    torch.testing.assert_close(mlp(x), y)
