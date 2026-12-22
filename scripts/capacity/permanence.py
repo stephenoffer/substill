@@ -51,13 +51,21 @@ BUDGETS = [256, 2048, 8192]
 DEV = torch.device("cuda")
 
 
-def training_rows(seed, count):
-    """Pack rows outside the lab's stream, in a seeded order shared by both recipes."""
+def training_rows(seed, count, drop_bos=False):
+    """Pack rows outside the lab's stream, in a seeded order shared by both recipes.
+
+    llama-160m's BOS embedding row is exactly zero, and so is every restricted student's.
+    A zero input sits where RMSNorm's Jacobian is 1/sqrt(eps), and over 12 layers the
+    gradient at that position reaches ~1e34. drop_bos removes the one row holding BOS
+    (the start of the stream) and keeps every other row in the same order.
+    """
     train = load_pack(CACHE)["train"]
     groups = json.loads((ROOT / "stream.json").read_text())["groups"]
     used = {4 * g + i for g in groups for i in range(4)}
     free = torch.tensor([i for i in range(len(train)) if i not in used])
     order = free[torch.randperm(len(free), generator=torch.Generator().manual_seed(1000 + seed))]
+    if drop_bos:
+        order = order[~(train[order] == 1).any(1)]
     assert len(order) >= count
     return train[order[:count]].clone()
 
@@ -253,7 +261,9 @@ def headline(result):
     return {s: {k: round(v["ppl"], 3) for k, v in result[s]["arms"].items()} for s in result}
 
 
-def part_a(record, seeds, budgets=BUDGETS, recipes=("energy", "lrd"), attention=None):
+def part_a(
+    record, seeds, budgets=BUDGETS, recipes=("energy", "lrd"), attention=None, drop_bos=False
+):
     x, y, W = inputs()
     W = W.to(DEV)
     evals = {
@@ -263,10 +273,11 @@ def part_a(record, seeds, budgets=BUDGETS, recipes=("energy", "lrd"), attention=
     folded = gamma_fold_llama(read(Path("data/llama"))).to(DEV)
     hf_teacher = read(Path("data/llama")).to(DEV)
     for seed in seeds:
-        rows = training_rows(seed, 2 * max(BUDGETS))
+        rows = training_rows(seed, 2 * max(BUDGETS), drop_bos)
         for steps in budgets:
             for recipe in recipes:
                 key = f"{recipe}/seed{seed}/steps{steps}" + (f"/{attention}" if attention else "")
+                key += "/no-bos-row" if drop_bos else ""
                 if key in record["runs"]:
                     continue
                 torch.manual_seed(seed)
@@ -376,12 +387,13 @@ def main():
         "--recipes", nargs="+", choices=["energy", "lrd"], default=["energy", "lrd"]
     )
     parser.add_argument("--attn", help="attention kernel for the energy student, e.g. eager")
+    parser.add_argument("--drop-bos-row", action="store_true")
     args = parser.parse_args()
     NEXT.mkdir(exist_ok=True)
     record = json.loads(OUT.read_text()) if OUT.exists() else {"runs": {}}
     record.update(seeds=args.seeds, budgets=BUDGETS, batch=2, width=128)
     if "a" in args.parts:
-        part_a(record, args.seeds, args.budgets, args.recipes, args.attn)
+        part_a(record, args.seeds, args.budgets, args.recipes, args.attn, args.drop_bos_row)
     if "b" in args.parts:
         part_b(record)
 
