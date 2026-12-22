@@ -274,14 +274,18 @@ def test_set_prefix_mass_controls_total_and_keeps_both_conditionals():
     active = torch.zeros_like(z).scatter_add(-1, d.ids, d.mask.double()).bool()
     torch.testing.assert_close((out * active).sum(-1), goal.sigmoid())
     inside = (d.log_base + shift).masked_fill(~d.mask, -torch.inf).softmax(-1)
-    torch.testing.assert_close(out.gather(-1, d.ids) * d.mask / goal.sigmoid()[..., None],
-                               inside * d.mask)
+    torch.testing.assert_close(
+        out.gather(-1, d.ids) * d.mask / goal.sigmoid()[..., None], inside * d.mask
+    )
     outside = base * ~active
-    torch.testing.assert_close(out * ~active, outside / outside.sum(-1, keepdim=True)
-                               * (1 - goal.sigmoid())[..., None])
+    torch.testing.assert_close(
+        out * ~active, outside / outside.sum(-1, keepdim=True) * (1 - goal.sigmoid())[..., None]
+    )
     m = (base * active).sum(-1)
-    torch.testing.assert_close(set_prefix_mass(d.log_base, d.mask, shift, (m / (1 - m)).log()),
-                               preserve_prefix_mass(d.log_base, d.mask, shift))
+    torch.testing.assert_close(
+        set_prefix_mass(d.log_base, d.mask, shift, (m / (1 - m)).log()),
+        preserve_prefix_mass(d.log_base, d.mask, shift),
+    )
 
 
 def test_fit_prefix_warns_when_steps_run_out():
