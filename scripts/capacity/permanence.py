@@ -101,8 +101,10 @@ def diagnose(m, x, t):
     return out
 
 
-def recover_energy(rows, steps, teacher, head):
+def recover_energy(rows, steps, teacher, head, attention=None):
     m = read(CACHE / "inherit").to(DEV).train().requires_grad_(True)
+    if attention:
+        m.set_attn_implementation(attention)
     opt = torch.optim.AdamW(m.parameters(), lr=2e-4, weight_decay=0.01, fused=True)
     loss = None
     trace, recent = [], []
@@ -215,7 +217,7 @@ def headline(result):
     return {s: {k: round(v["ppl"], 3) for k, v in result[s]["arms"].items()} for s in result}
 
 
-def part_a(record, seeds):
+def part_a(record, seeds, budgets=BUDGETS, recipes=("energy", "lrd"), attention=None):
     x, y, W = inputs()
     W = W.to(DEV)
     evals = {
@@ -226,16 +228,16 @@ def part_a(record, seeds):
     hf_teacher = read(Path("data/llama")).to(DEV)
     for seed in seeds:
         rows = training_rows(seed, 2 * max(BUDGETS))
-        for steps in BUDGETS:
-            for recipe in ("energy", "lrd"):
-                key = f"{recipe}/seed{seed}/steps{steps}"
+        for steps in budgets:
+            for recipe in recipes:
+                key = f"{recipe}/seed{seed}/steps{steps}" + (f"/{attention}" if attention else "")
                 if key in record["runs"]:
                     continue
                 torch.manual_seed(seed)
                 tic = time.monotonic()
                 try:
                     if recipe == "energy":
-                        m, last, trace = recover_energy(rows, steps, folded, W)
+                        m, last, trace = recover_energy(rows, steps, folded, W, attention)
                     else:
                         m, last, trace = recover_lrd(rows, steps, seed, hf_teacher)
                 except Diverged as err:  # a recorded outcome of this recipe, not a crash
@@ -333,12 +335,17 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
     parser.add_argument("--parts", nargs="+", choices=["a", "b"], default=["a", "b"])
+    parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
+    parser.add_argument(
+        "--recipes", nargs="+", choices=["energy", "lrd"], default=["energy", "lrd"]
+    )
+    parser.add_argument("--attn", help="attention kernel for the energy student, e.g. eager")
     args = parser.parse_args()
     NEXT.mkdir(exist_ok=True)
     record = json.loads(OUT.read_text()) if OUT.exists() else {"runs": {}}
     record.update(seeds=args.seeds, budgets=BUDGETS, batch=2, width=128)
     if "a" in args.parts:
-        part_a(record, args.seeds)
+        part_a(record, args.seeds, args.budgets, args.recipes, args.attn)
     if "b" in args.parts:
         part_b(record)
 

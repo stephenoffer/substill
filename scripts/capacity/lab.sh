@@ -155,10 +155,11 @@ for stage in "$@"; do
         latency) need_ffmpeg && venv_run robot "$HERE/latency.py" ;;
         gpuenv) gpuenv ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
-        permanence:*)  # permanence:<seeds, comma-separated>:<parts a,b>, e.g. permanence:1:a
-            IFS=: read -r _ seeds parts <<< "$stage"
+        permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
+            # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager
+            IFS=: read -r _ seeds parts extra <<< "$stage"
             # shellcheck disable=SC2086
-            gpu_run "$HERE/permanence.py" --seeds ${seeds//,/ } --parts ${parts//,/ } ;;
+            gpu_run "$HERE/permanence.py" --seeds ${seeds//,/ } --parts ${parts//,/ } ${extra//,/ } ;;
         save) save ;;
         load=*) load "${stage#load=}" ;;
         emit) emit ;;
