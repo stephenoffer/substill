@@ -60,21 +60,45 @@ def training_rows(seed, count):
     return train[order[:count]].clone()
 
 
+class Diverged(RuntimeError):
+    """Training produced a non-finite loss or gradient; carries where and how."""
+
+    def __init__(self, info):
+        super().__init__(json.dumps(info))
+        self.info = info
+
+
 def recover_energy(rows, steps, teacher, head):
     m = read(CACHE / "inherit").to(DEV).train().requires_grad_(True)
     opt = torch.optim.AdamW(m.parameters(), lr=2e-4, weight_decay=0.01, fused=True)
     loss = None
+    trace, recent = [], []
     for i in range(steps):
         x = rows[2 * i : 2 * i + 2].to(DEV)
         with torch.no_grad():
             t = F.linear(teacher.model(x, use_cache=False).last_hidden_state, head)
         opt.param_groups[0]["lr"] = rate(i, steps)
         opt.zero_grad(set_to_none=True)
-        loss = forward_kl(m(x, use_cache=False).logits[:, :-1], t[:, :-1])
+        logits = m(x, use_cache=False).logits[:, :-1]
+        loss = forward_kl(logits, t[:, :-1])
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0, error_if_nonfinite=True)
+        norm = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+        recent = [*recent[-15:], [i, float(loss), float(norm), float(logits.detach().abs().max())]]
+        if not (torch.isfinite(loss) and torch.isfinite(norm)):
+            raise Diverged(
+                {
+                    "step": i,
+                    "lr": rate(i, steps),
+                    "loss_finite": bool(torch.isfinite(loss)),
+                    "teacher_logit_max": float(t.abs().max()),
+                    "last_steps": recent,
+                    "trace": trace,
+                }
+            )
         opt.step()
-    return m.eval().requires_grad_(False), float(loss)
+        if i % 64 == 0:
+            trace.append(recent[-1])
+    return m.eval().requires_grad_(False), float(loss), trace
 
 
 def recover_lrd(rows, steps, seed, hf_teacher):
@@ -83,7 +107,8 @@ def recover_lrd(rows, steps, seed, hf_teacher):
     )
     loader = [{"input_ids": rows[2 * i : 2 * i + 2]} for i in range(steps)]
     result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
-    return result.student.to(DEV).eval().requires_grad_(False), result.final_kd
+    trace = [[h.get("step"), h.get("kd")] for h in result.history]
+    return result.student.to(DEV).eval().requires_grad_(False), result.final_kd, trace
 
 
 def summarize(nll, kl):
@@ -173,16 +198,23 @@ def part_a(record):
                     continue
                 torch.manual_seed(seed)
                 tic = time.monotonic()
-                if recipe == "energy":
-                    m, last = recover_energy(rows, steps, folded, W)
-                else:
-                    m, last = recover_lrd(rows, steps, seed, hf_teacher)
+                try:
+                    if recipe == "energy":
+                        m, last, trace = recover_energy(rows, steps, folded, W)
+                    else:
+                        m, last, trace = recover_lrd(rows, steps, seed, hf_teacher)
+                except Diverged as err:  # a recorded outcome of this recipe, not a crash
+                    record["runs"][key] = {"diverged": err.info}
+                    print(key, "diverged", json.dumps(err.info)[:400], flush=True)
+                    save(OUT, record)
+                    continue
                 seconds = time.monotonic() - tic
                 result = llama_route(m, x, y, W, evals)
                 record["runs"][key] = {
                     "parameters": sum(p.numel() for p in m.parameters()),
                     "train_seconds": seconds,
                     "final_kd": last,
+                    "trace": trace,
                     "tokens": 2 * 128 * steps,
                     "slices": result,
                 }

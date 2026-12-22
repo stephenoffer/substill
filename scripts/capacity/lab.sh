@@ -137,6 +137,10 @@ emit() {
     fi
 }
 
+# A failed stage still sends whatever follow-up results it wrote.
+on_exit() { local status=$?; if [[ $status != 0 && -d $WORK/next ]]; then emit || true; fi; }
+trap on_exit EXIT
+
 for stage in "$@"; do
     log "stage $stage"
     case "$stage" in
