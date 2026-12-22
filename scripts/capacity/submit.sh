@@ -8,6 +8,7 @@
 # uncommitted files, is uploaded; .git and local scratch are not.
 # Results: `anyscale job logs` between =====BEGIN-CAPACITY-<tag>===== markers (decode with
 # fetch.py), and $ANYSCALE_ARTIFACT_STORAGE/substill-capacity/<tag>/ on the cluster side.
+# Set IMAGE to override the container, e.g. a CUDA image for GPU stages.
 set -euo pipefail
 TAG="${1:?tag}"
 NODE="${2:?instance type}"
@@ -23,7 +24,7 @@ mkdir "$STAGE/kit"
 tar -C "$KIT" -cf - . | tar -C "$STAGE/kit" -xf -
 cat > "$STAGE/job.yaml" <<EOF
 name: substill-capacity-${TAG}
-image_uri: anyscale/ray:2.61.0-py312
+image_uri: ${IMAGE:-anyscale/ray:2.61.0-py312}
 compute_config:
   cloud: anyscale_v2_default_cloud
   head_node:
