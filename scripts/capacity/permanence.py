@@ -410,6 +410,62 @@ def part_b(record):
     save(OUT, record)
 
 
+@torch.no_grad()
+def test_ppl(m, x):
+    """Perplexity on unpadded 128-token rows, every next-token prediction counted."""
+    nll = []
+    for b in x.split(16):
+        b = b.to(DEV)
+        logp = m(b, use_cache=False).logits[:, :-1].float().log_softmax(-1)
+        nll.append(-logp.gather(-1, b[:, 1:, None]).squeeze(-1).double().mean(1).cpu())
+    rows = torch.cat(nll)
+    return math.exp(float(rows.mean())), rows.tolist()
+
+
+def part_d(record, seeds, lrs, steps=2000, batch=4):
+    """LRD against its frozen-basis control across learning rates, in the benchmark protocol.
+
+    Batch 4 x 128 tokens and 2,000 updates, as `scripts/analysis/lrd_validate.py`. The control
+    is LRD's own code path with the basis rotation set to ~0 (the docs' `pca_reparam`), so the
+    two arms differ only in whether V trains.
+    """
+    hf_teacher = read(Path("data/llama")).to(DEV)
+    x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
+    runs = record.setdefault("lr_sweep", {})
+    for seed in seeds:
+        rows = training_rows(seed, batch * steps)
+        loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+        for lr in lrs:
+            for arm, extra in (("lrd", {}), ("frozen_basis", {"v_lr": 1e-12})):
+                key = f"{arm}/seed{seed}/lr{lr:g}"
+                if key in runs:
+                    continue
+                cfg = substill.LRDConfig.for_ratio(
+                    hf_teacher,
+                    width_ratio=0.5,
+                    steps=steps,
+                    seed=seed,
+                    device=DEV.type,
+                    shuffle=False,
+                    lr=lr,
+                    **extra,
+                )
+                tic = time.monotonic()
+                result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
+                ppl, per_row = test_ppl(result.student.to(DEV).eval(), x_test)
+                runs[key] = {
+                    "ppl": ppl,
+                    "rows": per_row,
+                    "final_kd": result.final_kd,
+                    "max_principal_angle": result.max_principal_angle,
+                    "seconds": time.monotonic() - tic,
+                }
+                print("lr_sweep", key, round(ppl, 3), round(time.monotonic() - tic), flush=True)
+                save(OUT, record)
+                del result
+                torch.cuda.empty_cache()
+
+
 DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
 
 
@@ -468,7 +524,8 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=["a", "b", "c"], default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=["a", "b", "c", "d"], default=["a", "b"])
+    parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
         "--recipes", nargs="+", choices=["energy", "lrd"], default=["energy", "lrd"]
@@ -496,6 +553,8 @@ def main():
         part_b(record)
     if "c" in args.parts:
         part_c(record, args.budgets, args.seeds[0])
+    if "d" in args.parts:
+        part_d(record, args.seeds, args.sweep_lrs)
 
 
 if __name__ == "__main__":
