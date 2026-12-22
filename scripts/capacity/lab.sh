@@ -105,6 +105,7 @@ gpu_run() {
         cd "$WORK"
         export PYTHONPATH="$WORK/repo:$KIT/ideas:$KIT/lab:$KIT/recover:$KIT/capacity:$HERE"
         if [[ -d /mnt/local_storage ]]; then export HF_HOME=/mnt/local_storage/hf; fi
+        export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
         .gpu/bin/python "$@"
     )
 }

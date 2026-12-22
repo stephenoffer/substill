@@ -403,7 +403,9 @@ def part_c(record, budgets, seed):
     """A 1B+ grouped-query student compressed with LRD from h2o-danube3-4b (Apache-2.0)."""
     name, revision = DANUBE
     tok = AutoTokenizer.from_pretrained(name, revision=revision)
-    teacher = AutoModelForCausalLM.from_pretrained(name, revision=revision, dtype=torch.float32)
+    # LRD's documented path for large teachers: bf16 storage, each weight slice upcast to fp32
+    # inside the restriction. An fp32 4B teacher does not fit beside training on a 44 GB card.
+    teacher = AutoModelForCausalLM.from_pretrained(name, revision=revision, dtype=torch.bfloat16)
     teacher = teacher.to(DEV).eval().requires_grad_(False)
     train = wiki_rows(tok, "train", 128)
     order = train[torch.randperm(len(train), generator=torch.Generator().manual_seed(1000 + seed))]
@@ -424,6 +426,7 @@ def part_c(record, budgets, seed):
         runs[key] = {
             "parameters": sum(p.numel() for p in student.parameters()),
             "teacher_parameters": sum(p.numel() for p in teacher.parameters()),
+            "teacher_dtype": "bfloat16",
             "kv_heads": student.config.num_key_value_heads,
             "train_seconds": seconds,
             "final_kd": last,
