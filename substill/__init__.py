@@ -59,6 +59,23 @@ from .autodetect import (
 )
 from .builders import build_student
 from .compression.absorbed_init import absorbed_linear_init
+from .compression.capacity import (
+    SharedQuery,
+    allocate_ranks,
+    euler_adjoint_metric,
+    route_budget,
+    route_spectrum,
+    synthesize_routes,
+)
+from .compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
+from .compression.prefix import (
+    fit_prefix,
+    prefix_design,
+    prefix_step,
+    preserve_prefix_mass,
+    set_prefix_mass,
+    sparse_gain,
+)
 from .compression.quantization import qad_finetune, quantize_student
 from .compression.width_pruner import (
     StudentConfig,
@@ -109,6 +126,7 @@ from .training.onpolicy import (
     generate_rollouts,
 )
 from .training.teacher_correction import correct_teacher
+from .util.zero_rows import freeze_zero_embedding_rows
 
 __all__ = [
     # --- LRD: the verified, recommended method (docs/learned_restriction.md) ---
@@ -117,6 +135,27 @@ __all__ = [
     "LRDConfig",
     "LRDResult",
     "plan_restricted_geometry",
+    # --- MLP width: energy-ranked narrowing with a refitted down-projection (LLMs, VLAs) ---
+    "GramRecorder",
+    "energy_units",
+    "refit_writer",
+    "narrow_mlp",
+    # --- Attention routes at a fixed budget, fitted to a final-output metric (VLA experts) ---
+    "SharedQuery",
+    "route_budget",
+    "route_spectrum",
+    "synthesize_routes",
+    "allocate_ranks",
+    "euler_adjoint_metric",
+    # --- Prefix copy route: an opt-in output correction for undertrained students ---
+    "prefix_design",
+    "fit_prefix",
+    "prefix_step",
+    "preserve_prefix_mass",
+    "set_prefix_mass",
+    "sparse_gain",
+    # --- Training guards ---
+    "freeze_zero_embedding_rows",
     # --- FSD/CPSD pipeline (earlier method; numbers superseded, see docs/init_findings.md) ---
     "FSDPipeline",
     "FSDConfig",
@@ -168,4 +207,4 @@ __all__ = [
     "convert_llama_to_factored",
 ]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
