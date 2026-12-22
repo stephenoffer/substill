@@ -320,11 +320,18 @@ def recover(
     kv_weight=KV_WEIGHT,
     scope="all",
     every=200,
+    velocity_weight=1.0,
 ):
     """Velocity matching at the teacher's denoising states plus a prefix key/value match."""
     student.requires_grad_(False)
+    vlm = student.vlm_with_expert.vlm
     if scope == "all":
         student.requires_grad_(True)
+    elif scope == "vlm":  # vision, connector and text: trained through the key/value cache
+        vlm.requires_grad_(True)
+    elif scope == "expert":  # everything the cache feeds
+        student.requires_grad_(True)
+        vlm.requires_grad_(False)
     else:  # only the narrowed MLPs
         for _, mod, _ in mlps(student):
             mod.requires_grad_(True)
@@ -352,11 +359,13 @@ def recover(
             _, kv_t = prefix(teacher, inp)
         pad, kv_s = prefix(student, inp)
         feature = kv_loss(kv_s, kv_t, pad)
-        x, v = x_all[k, j, d].to(DEV), v_all[k, j, d].to(DEV)
-        t = (1 - k.double() * 0.1).float().to(DEV)
-        err = (student.denoise_step(pad, kv_s, x, t) - v).square()
-        velocity = err[..., :6].mean() + 0.1 * err[..., 6:].mean()
-        loss = velocity + kv_weight * feature
+        velocity = torch.zeros((), device=DEV)
+        if velocity_weight:
+            x, v = x_all[k, j, d].to(DEV), v_all[k, j, d].to(DEV)
+            t = (1 - k.double() * 0.1).float().to(DEV)
+            err = (student.denoise_step(pad, kv_s, x, t) - v).square()
+            velocity = err[..., :6].mean() + 0.1 * err[..., 6:].mean()
+        loss = velocity_weight * velocity + kv_weight * feature
         opt.zero_grad(set_to_none=True)
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
@@ -567,7 +576,6 @@ def diagnose():
     """Short recoveries from one refitted start, varying one thing at a time."""
     NEXT.mkdir(exist_ok=True)
     data = Observations()
-    observations = json.loads(Path("trials/observations.json").read_text())["examples"]
 
     def take(pairs):
         out = [data.get(e, r) for e, r in pairs]
@@ -575,26 +583,51 @@ def diagnose():
             o["prompt"] = data.prompt
         return out
 
-    train = take([(e, r) for e in TRAIN for r in data.rows(e, FRAMES_PER_EPISODE)])
-    dev = take([(e, observations[e]["row"]) for e in PILOT + GATE])
+    train = take([(e, r) for e in TRAIN for r in data.rows(e, 4 * FRAMES_PER_EPISODE)])
+    dev = take([(e, r) for e in PILOT + GATE for r in data.rows(e, 4)])
     teacher = load_policy()
     dev_ref = actions(teacher, dev, OFFSETS["pilot"])
+    print("diagnose frames", len(train), len(dev), flush=True)
     keep, fits = calibrate(remove_dead(load_policy()), train[::2])
     targets = teacher_targets(teacher, train)
     out = {}
-    for name, kw in (
-        ("all_lr2e-5_kv1", {}),
-        ("all_lr2e-6_kv1", {"peak": 2e-6}),
-        ("mlp_lr2e-5_kv1", {"scope": "mlp"}),
-        ("all_lr2e-5_kv0", {"kv_weight": 0.0}),
-    ):
+    plans = {
+        # stage list: (scope, steps, peak lr, kv weight, velocity weight)
+        "staged_kv_then_velocity": [("vlm", 400, 5e-6, 1.0, 0.0), ("expert", 400, 5e-6, 0.0, 1.0)],
+        "joint_lr5e-6": [("all", 800, 5e-6, 1.0, 1.0)],
+        "vlm_kv_only": [("vlm", 400, 5e-6, 1.0, 0.0)],
+        "expert_velocity_only": [("expert", 400, 5e-6, 0.0, 1.0)],
+    }
+    for name, stages in plans.items():
         m = narrow(remove_dead(load_policy()), keep, fits)
         tic = time.monotonic()
-        trace, curve = recover(
-            m, teacher, train, targets, DRAWS, 0, dev, dev_ref, steps=100, every=25, **kw
-        )
-        out[name] = {"dev_curve": curve, "trace": trace, "seconds": time.monotonic() - tic}
-        print(name, curve, round(out[name]["seconds"]), flush=True)
+        curves, traces = [], []
+        for scope, steps, peak, kv_w, vel_w in stages:
+            trace, curve = recover(
+                m,
+                teacher,
+                train,
+                targets,
+                DRAWS,
+                0,
+                dev,
+                dev_ref,
+                steps=steps,
+                peak=peak,
+                kv_weight=kv_w,
+                scope=scope,
+                every=100,
+                velocity_weight=vel_w,
+            )
+            curves.append(curve)
+            traces.append(trace[::10])
+        out[name] = {
+            "stages": stages,
+            "dev_curves": curves,
+            "trace": traces,
+            "seconds": time.monotonic() - tic,
+        }
+        print(name, curves, round(out[name]["seconds"]), flush=True)
         save(NEXT / "vla_diagnose.json", out)
         del m
         torch.cuda.empty_cache()
