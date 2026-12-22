@@ -17,6 +17,7 @@ Run on one GPU from the lab work directory (lab.sh gpuenv permanence).
 Writes next/permanence.json after every run, so partial results survive a failure.
 """
 
+import copy
 import json
 import math
 import time
@@ -68,6 +69,37 @@ class Diverged(RuntimeError):
         self.info = info
 
 
+def finite_or_none(x):
+    x = float(x)
+    return x if math.isfinite(x) else None
+
+
+def diagnose(m, x, t):
+    """Where a non-finite gradient comes from: which parameters, CPU replay, anomaly mode."""
+    bad = [
+        n
+        for n, p in m.named_parameters()
+        if p.grad is not None and not torch.isfinite(p.grad).all()
+    ]
+    out = {"nonfinite_parameters": bad[:12], "nonfinite_count": len(bad)}
+    cpu = copy.deepcopy(m).cpu()
+    cpu.zero_grad(set_to_none=True)
+    loss = forward_kl(cpu(x.cpu(), use_cache=False).logits[:, :-1], t[:, :-1].cpu())
+    loss.backward()
+    out["cpu_loss"] = finite_or_none(loss)
+    out["cpu_gradients_finite"] = all(
+        bool(torch.isfinite(p.grad).all()) for p in cpu.parameters() if p.grad is not None
+    )
+    m.zero_grad(set_to_none=True)
+    try:
+        with torch.autograd.detect_anomaly():
+            forward_kl(m(x, use_cache=False).logits[:, :-1], t[:, :-1]).backward()
+        out["anomaly"] = "none raised"
+    except RuntimeError as err:
+        out["anomaly"] = str(err)[:400]
+    return out
+
+
 def recover_energy(rows, steps, teacher, head):
     m = read(CACHE / "inherit").to(DEV).train().requires_grad_(True)
     opt = torch.optim.AdamW(m.parameters(), lr=2e-4, weight_decay=0.01, fused=True)
@@ -83,7 +115,8 @@ def recover_energy(rows, steps, teacher, head):
         loss = forward_kl(logits, t[:, :-1])
         loss.backward()
         norm = torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
-        recent = [*recent[-15:], [i, float(loss), float(norm), float(logits.detach().abs().max())]]
+        point = [i, finite_or_none(loss), finite_or_none(norm), finite_or_none(logits.abs().max())]
+        recent = [*recent[-15:], point]
         if not (torch.isfinite(loss) and torch.isfinite(norm)):
             raise Diverged(
                 {
@@ -93,6 +126,7 @@ def recover_energy(rows, steps, teacher, head):
                     "teacher_logit_max": float(t.abs().max()),
                     "last_steps": recent,
                     "trace": trace,
+                    "diagnosis": diagnose(m, x, t),
                 }
             )
         opt.step()
