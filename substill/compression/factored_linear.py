@@ -147,12 +147,7 @@ class FactoredLinear(nn.Module):
         """
         W = self.U_out @ self.B @ self.U_in.T  # (d_out, d_in)
         if self.correction is not None:
-            # The correction block-diag operates per-head. Construct full S matrix.
-            H, d_h = self.correction.num_heads, self.correction.d_head
-            S = torch.zeros(self.d_out, self.d_in, dtype=W.dtype, device=W.device)
-            for h in range(H):
-                S[h * d_h:(h + 1) * d_h, h * d_h:(h + 1) * d_h] = self.correction.weight[h]
-            W = W + S
+            W = W + self.correction.dense().to(W.dtype)
         return W
 
     @classmethod
@@ -360,11 +355,7 @@ class TeacherFactoredLinear(nn.Module):
         W = self.effective_weight()
         W_lin = W if self.layout == "linear" else W.T    # -> (k_out, k_in)
         if self.correction is not None:
-            H, d_h = self.correction.num_heads, self.correction.d_head
-            S = torch.zeros_like(W_lin)
-            for h in range(H):
-                S[h * d_h:(h + 1) * d_h, h * d_h:(h + 1) * d_h] = self.correction.weight[h]
-            W_lin = W_lin + S
+            W_lin = W_lin + self.correction.dense().to(W_lin.dtype)
         lin.weight.data.copy_(W_lin.to(lin.weight.dtype))
         b = self.effective_bias()
         if b is not None:

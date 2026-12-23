@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 import torch.nn as nn
 
 from substill.util.param_accounting import (
@@ -114,3 +115,16 @@ def test_breakdown_on_real_gpt2_small_smoke():
     assert "embed.token" in bd.by_bucket
     assert "norm" in bd.by_bucket
     assert bd.by_bucket["embed.token"] > 0
+
+
+def test_gpt2_mlp_output_projection_is_counted_as_ffn_down():
+    """GPT-2 names both output projections `c_proj`; the MLP's is not attention."""
+    transformers = pytest.importorskip("transformers")
+    from substill.util.param_accounting import breakdown
+
+    m = transformers.GPT2LMHeadModel(transformers.GPT2Config(
+        n_layer=1, n_embd=32, n_head=2, vocab_size=64, n_positions=32))
+    block = m.transformer.h[0]
+    b = breakdown(m).by_bucket
+    assert b["ffn.down"] == sum(p.numel() for p in block.mlp.c_proj.parameters())
+    assert b["attn.o"] == sum(p.numel() for p in block.attn.c_proj.parameters())

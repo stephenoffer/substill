@@ -355,7 +355,20 @@ class PlateauDetector:
         }
 
 
+KD_LOSSES = {"forward_kl": forward_kl, "reverse_kl": reverse_kl, "skew_kl": skew_kl}
+
+
+def kd_loss(name: str):
+    """The KD loss called ``name``: ``"forward_kl"``, ``"reverse_kl"`` or ``"skew_kl"``."""
+    try:
+        return KD_LOSSES[name]
+    except KeyError:
+        raise ValueError(f"unknown KD loss {name!r}; choose from {sorted(KD_LOSSES)}") from None
+
+
 __all__ = [
+    "KD_LOSSES",
+    "kd_loss",
     "forward_kl",
     "reverse_kl",
     "skew_kl",

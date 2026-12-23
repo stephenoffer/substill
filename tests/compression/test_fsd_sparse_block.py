@@ -116,3 +116,35 @@ def test_correction_grad_flows_to_per_head_block():
     # Gradient on head 0 should be nonzero (was active); head 1 should be near zero.
     assert bd.weight.grad[0].abs().max() > 0
     assert bd.weight.grad[1].abs().max() < 1e-5
+
+
+def test_folds_reproduce_forward_with_an_asymmetric_correction():
+    """`forward` is x @ S_h, so a fold must insert S_h^T; symmetric blocks hide the bug."""
+    from substill.compression.factored_linear import FactoredLinear, TeacherFactoredLinear
+
+    torch.manual_seed(0)
+    corr = BlockDiagonalCorrection(num_heads=2, d_head=4, init="random")
+    corr.weight.data.normal_()                       # far from symmetric
+    x = torch.randn(5, 8)
+    assert torch.allclose(x @ corr.dense().T, corr(x), atol=1e-5)
+
+    fl = FactoredLinear(8, 8, 6, 6, use_sparse_block=True, num_heads=2)
+    fl.correction.weight.data.normal_()
+    assert torch.allclose(x @ fl.effective_weight().T + fl.bias, fl(x), atol=1e-4)
+
+    w = torch.randn(8, 8)
+    basis = torch.linalg.qr(torch.randn(8, 8))[0]
+    tfl = TeacherFactoredLinear(w, basis, basis, torch.randn(8), use_sparse_block=True,
+                                num_heads=2)
+    tfl.correction.weight.data.normal_()
+    assert torch.allclose(tfl.fold()(x), tfl(x), atol=1e-4)
+
+
+def test_warm_init_reproduces_the_residual_s_diagonal_blocks():
+    torch.manual_seed(1)
+    corr = BlockDiagonalCorrection(num_heads=2, d_head=3)
+    teacher, absorbed = torch.randn(6, 6), torch.zeros(6, 6)
+    corr.warm_init_from_residual(teacher, absorbed)
+    blocks = torch.block_diag(teacher[:3, :3], teacher[3:, 3:])
+    x = torch.randn(4, 6)
+    assert torch.allclose(corr(x), x @ blocks.T, atol=1e-5)

@@ -82,3 +82,26 @@ def test_refresh_from_profile_reallocates_when_rank_changes():
     # Projector is cleared; will be rebuilt on next forward.
     assert "a" not in loss_fn.projectors
     assert loss_fn.branch_ks["a"] == 2
+
+
+def test_folding_a_rotation_projector_keeps_the_loss():
+    """The fold must move the projector's rotation into V as V @ W, not V @ W^T."""
+    torch.manual_seed(0)
+    prof = _mk_profile(hidden=8, k=4)
+    loss_fn = F_ASDLoss(prof, objective="gram", normalize_features=False)
+    s_hid, t_hid = torch.randn(2, 3, 4), torch.randn(2, 3, 8)
+    loss_fn({"a": s_hid}, {"a": t_hid})
+    with torch.no_grad():                             # a generic rotation, not the identity
+        loss_fn.projectors["a"].weight = torch.linalg.qr(torch.randn(4, 4))[0]
+    before = loss_fn({"a": s_hid}, {"a": t_hid})
+    assert loss_fn.fold_projectors_into_() == []
+    after = loss_fn({"a": s_hid}, {"a": t_hid})
+    assert torch.allclose(before, after, atol=1e-5), (before, after)
+
+
+def test_a_non_orthogonal_projector_is_not_folded():
+    prof = _mk_profile(hidden=8, k=4)
+    loss_fn = F_ASDLoss(prof, objective="gram", normalize_features=False, projector="linear")
+    loss_fn({"a": torch.randn(2, 3, 4)}, {"a": torch.randn(2, 3, 8)})
+    assert loss_fn.fold_projectors_into_() == ["a"]
+    assert "a" in loss_fn.projectors

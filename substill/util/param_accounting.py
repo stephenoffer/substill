@@ -28,6 +28,8 @@ _EDGE_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("attn.q", ("q_proj", "query")),
     ("attn.k", ("k_proj", "key")),
     ("attn.v", ("v_proj", "value")),
+    # GPT-2 names both output projections c_proj; the MLP's must win before attention's.
+    ("ffn.down", ("mlp.c_proj",)),
     ("attn.o", ("o_proj", "out_proj", "c_proj")),
     # GPT-2 fuses QKV into c_attn; bucket separately.
     ("attn.qkv_fused", ("c_attn",)),

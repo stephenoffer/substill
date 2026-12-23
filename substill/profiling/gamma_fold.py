@@ -149,11 +149,14 @@ def fold_edges(model: nn.Module, edges: Iterable[FoldEdge]) -> None:
 
     In-place on ``model``. After this returns, the norm modules have
     γ=1, β=0, and the next linears have absorbed those parameters.
+    Edges that share a norm (Llama's q/k/v) are folded together, so every
+    consumer absorbs the original γ before the norm is reset.
     """
+    consumers: dict[str, list[str]] = {}
     for e in edges:
-        norm = _get_module(model, e.norm_path)
-        linear = _get_module(model, e.linear_path)
-        fold_pair(norm, linear)
+        consumers.setdefault(e.norm_path, []).append(e.linear_path)
+    for norm_path, linear_paths in consumers.items():
+        fold_shared_norm(model, norm_path, linear_paths)
 
 
 def make_folded_copy(model: nn.Module, edges: Iterable[FoldEdge]) -> nn.Module:
@@ -209,15 +212,8 @@ def llama_fold_edges(model: nn.Module) -> list[FoldEdge]:
     layers = model.model.layers
     for i in range(len(layers)):
         prefix = f"model.layers.{i}"
-        # input_layernorm feeds q_proj, k_proj, v_proj — but γ is the same
-        # for all three (they all read the same norm output). Folding into
-        # one of them would break the others; instead, fold γ into ALL three.
-        # We implement this as multiple edges sharing the same norm: the
-        # first fold_pair() call resets γ to 1, so subsequent calls fold a
-        # vector of ones (no-op). To get all three correctly folded, we
-        # expand each norm-feeds-multiple-linears edge into one edge per
-        # consumer, keeping γ pristine until the last consumer is folded.
-        # See `expand_shared_norms` for the resolution.
+        # One norm feeds several linears; fold_edges groups edges by norm so each
+        # consumer absorbs the same original γ before the norm is reset.
         edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.q_proj"))
         edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.k_proj"))
         edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.v_proj"))

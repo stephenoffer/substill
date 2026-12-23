@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from ..losses.generative_kd import forward_kl, skew_kl
+from ..losses.generative_kd import kd_loss
 from .resnet import (
     _bottlenecks,
     build_resnet_student,
@@ -133,11 +133,23 @@ def distill_gated_then_harden(
     if device is None:
         device = next(teacher.parameters()).device
     teacher.to(device).eval()
-    for p in teacher.parameters():
-        p.requires_grad_(False)
+    kd_fn = kd_loss(generative_kd)
+    flags = [p.requires_grad for p in teacher.parameters()]
+    try:
+        teacher.requires_grad_(False)
+        return _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_steps,
+                                 lr, gate_lr, budget_weight, temperature, generative_kd, kd_fn,
+                                 tau, val_loader, device)
+    finally:  # the caller's teacher keeps its own requires_grad flags
+        for p, flag in zip(teacher.parameters(), flags, strict=True):
+            p.requires_grad_(flag)
 
+
+def _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_steps, lr,
+                      gate_lr, budget_weight, temperature, generative_kd, kd_fn, tau,
+                      val_loader, device) -> dict:
     # --- phase 1: gated full-width student, gates + weights trained against KD ---
-    gstudent = copy.deepcopy(teacher).to(device)
+    gstudent = copy.deepcopy(teacher).to(device).requires_grad_(True)  # teacher is frozen
     gated = install_channel_gates(gstudent, tau=tau)
     gstudent.train()
     gate_params = [p for g in gated.values() for p in (g.g1, g.g2)]
@@ -146,10 +158,9 @@ def distill_gated_then_harden(
     opt = torch.optim.AdamW(
         [{"params": weight_params, "lr": lr},
          {"params": gate_params, "lr": gate_lr}], weight_decay=0.0)
-    kd_fn = skew_kl if generative_kd == "skew_kl" else forward_kl
-
     step = 0
     while step < gate_steps:
+        start = step
         for batch in train_loader:
             if step >= gate_steps:
                 break
@@ -162,17 +173,20 @@ def distill_gated_then_harden(
             loss.backward()
             opt.step()
             step += 1
+        if step == start:
+            raise ValueError("train_loader yielded no batches")
 
     scores = _harden_scores(gated)
 
     # --- phase 2: harden to the target width, absorb, finetune ---
     from .resnet import distill_classifier
-    student, info = build_resnet_student(copy.deepcopy(teacher), scores,
+    student, info = build_resnet_student(teacher, scores,  # it deep-copies the teacher
                                          width_ratio=width_ratio, absorbed_init=True)
     out = distill_classifier(teacher, student, train_loader, total_steps=finetune_steps,
                              lr=lr, temperature=temperature, generative_kd=generative_kd,
                              val_loader=val_loader, device=device)
     return {
+        "student": student,
         "params": int(sum(p.numel() for p in student.parameters())),
         "final_top1": out.get("student_top1"),
         "gate_choice": {n: {"conv1": s["conv1"], "conv2": s["conv2"]}

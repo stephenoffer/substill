@@ -15,6 +15,7 @@ Provides:
 from __future__ import annotations
 
 import random
+import warnings
 from collections import deque
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -98,7 +99,9 @@ def generate_rollouts(
             eos_token_id=eos_token_id,
             return_dict_in_generate=True,
         )
-    except Exception:
+    except (RuntimeError, ValueError, IndexError) as e:
+        warnings.warn(f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); "
+                      f"skipping this rollout", RuntimeWarning, stacklevel=2)
         return None
     sequences = gen.sequences.to(device)
     # Post-hoc safety: if generation produced an out-of-vocab token (can happen

@@ -1,9 +1,10 @@
 """AWQ-flavored post-training quantization + QAD fine-tune.
 
 This is a reference implementation: correctness first, performance
-second. No custom kernels, no int-tensor packing — the
-``QuantizedLinear`` simply stores int8 (or int4-packed-in-int8)
-weights plus per-group scales, and dequantizes on forward.
+second. No custom kernels and no integer storage: ``QuantizedLinear`` keeps
+fp32 master weights and applies per-group fake quantization on every forward,
+with a straight-through estimator, so the student trains against the error it
+will have once exported to a real low-bit kernel.
 
 The quantization pipeline:
 
@@ -26,7 +27,7 @@ unquantized teacher and quantized student should have close outputs.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 import torch
@@ -205,7 +206,8 @@ class QuantizedLinear(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         W = self.quantized_weight().to(x.dtype)
-        return F.linear(x, W, self.bias)
+        bias = None if self.bias is None else self.bias.to(x.dtype)
+        return F.linear(x, W, bias)
 
 
 # -- QuantizedConv1D (GPT-2) ------------------------------------------
@@ -235,11 +237,7 @@ class QuantizationReport:
     """Summary of a quantize_student pass."""
 
     replaced: int = 0
-    skipped: list[str] = None  # type: ignore[assignment]
-
-    def __post_init__(self):
-        if self.skipped is None:
-            self.skipped = []
+    skipped: list[str] = field(default_factory=list)
 
 
 def _find_matching_branch(profile, module_path: str):
@@ -334,10 +332,6 @@ def _replace_linear(
         else:
             protected_idx = None
 
-    mask = torch.ones(in_features, dtype=torch.bool)
-    if protected_idx is not None:
-        mask[protected_idx] = False
-
     W_init = W.clone()
     if protected_idx is not None:
         # Zero out protected columns in the fake-quant path; the values are
@@ -352,7 +346,7 @@ def _replace_linear(
         group_size=group_size,
         bias=b_t is not None,
         protected_idx=protected_idx,
-    )
+    ).to(W.device)  # fp32 master weights, on the replaced layer's device
     new_module.fp_weight.data.copy_(W_init)
     if b_t is not None:
         new_module.bias.data.copy_(b_t)

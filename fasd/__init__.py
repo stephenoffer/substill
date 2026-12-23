@@ -8,6 +8,8 @@ removed in a future release.
 from __future__ import annotations
 
 import importlib
+import importlib.abc
+import importlib.util
 import sys
 import warnings
 
@@ -17,6 +19,30 @@ warnings.warn(
     DeprecationWarning,
     stacklevel=2,
 )
+
+
+
+class _SubmoduleAlias(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """Resolve ``fasd.<sub>`` to the already-imported ``substill.<sub>`` module object.
+
+    Without it, Python finds ``fasd.lrd`` through ``substill.__path__`` and executes
+    ``substill/lrd.py`` a second time, so ``fasd.lrd.LRDConfig is not substill.LRDConfig``.
+    """
+
+    def find_spec(self, name, path=None, target=None):
+        if name.startswith("fasd."):
+            return importlib.util.spec_from_loader(name, self)
+        return None
+
+    def create_module(self, spec):
+        return importlib.import_module("substill" + spec.name[len("fasd"):])
+
+    def exec_module(self, module):
+        pass
+
+
+if not any(isinstance(f, _SubmoduleAlias) for f in sys.meta_path):
+    sys.meta_path.insert(0, _SubmoduleAlias())
 
 # Re-point 'fasd' (and every 'fasd.<sub>' path) at the real package so existing imports
 # keep working unchanged.

@@ -443,11 +443,13 @@ def head_importance(teacher: nn.Module, calib: list[dict], *, device="cuda") -> 
             saved = W.data[sl, :].clone()
             W.data[sl, :] = 0.0
             tot = 0.0
-            for b, lp in zip(calib, ref, strict=True):
-                ids = b["input_ids"].to(device)
-                out = F.log_softmax(teacher(input_ids=ids).logits, -1)
-                tot += float(F.kl_div(out, lp, reduction="batchmean", log_target=True))
-            W.data[sl, :] = saved
+            try:  # always restore the head, or an error leaves the teacher damaged
+                for b, lp in zip(calib, ref, strict=True):
+                    ids = b["input_ids"].to(device)
+                    out = F.log_softmax(teacher(input_ids=ids).logits, -1)
+                    tot += float(F.kl_div(out, lp, reduction="batchmean", log_target=True))
+            finally:
+                W.data[sl, :] = saved
             scores[li, h] = tot / max(len(calib), 1)
     return scores
 

@@ -85,7 +85,7 @@ from .compression.llama_absorb import (
 )
 from .compression.restricted import RestrictedLlama, StiefelAdamV, ffn_energy_indices
 from .compression.seq_absorb import residual_basis
-from .losses.generative_kd import forward_kl, reverse_kl, skew_kl
+from .losses.generative_kd import kd_loss
 from .util.hf import head_dim_of
 from .util.zero_rows import freeze_rows, zero_rows
 
@@ -209,7 +209,7 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
 # ---------------------------------------------------------------------------
 # Config + result
 # ---------------------------------------------------------------------------
-_KD_FNS = {"forward_kl": forward_kl, "reverse_kl": reverse_kl, "skew_kl": skew_kl}
+
 
 #: Default trust-region step for ``V``: radians of RMS rotation per step.
 #:
@@ -529,9 +529,7 @@ class LearnedRestriction:
         c = self.config
         rm, dev = self.restricted, self.device
         teacher = self.folded
-        kd_fn = _KD_FNS.get(c.kd)
-        if kd_fn is None:
-            raise ValueError(f"unknown kd objective {c.kd!r}; choose from {sorted(_KD_FNS)}")
+        kd_fn = kd_loss(c.kd)
         v_lr = c.resolved_v_lr(self.teacher_src)
 
         rm.train()
@@ -676,7 +674,8 @@ def _cycle_batches(loader, steps: int, device, *, seed: int = 0, shuffle: bool =
     ``buffer_cap`` batches, kept on their source device to spare GPU memory) and, with
     ``shuffle``, drawn in a fresh seeded permutation each pass -- matching the research
     driver's ``_batches`` and making the public entry point robust to how the caller's
-    loader is built. Pass ``shuffle=False`` when the loader already shuffles every epoch.
+    loader is built. ``shuffle=False`` replays the buffered batches in the loader's order.
+    Either way the loader is read once: a loader that reshuffles each epoch is not re-read.
     """
     buf: list[tuple[Tensor, Tensor | None]] = []
     truncated = False
@@ -693,8 +692,7 @@ def _cycle_batches(loader, steps: int, device, *, seed: int = 0, shuffle: bool =
         warnings.warn(
             f"train_loader has more than buffer_cap={buffer_cap} batches; only the first "
             f"{buffer_cap} are used (shuffling draws from that prefix). Raise buffer_cap to "
-            f"cover the whole corpus, or pass a loader that reshuffles each epoch with "
-            f"shuffle=False.",
+            f"cover the whole corpus.",
             RuntimeWarning, stacklevel=2)
 
     def on_device(pair):

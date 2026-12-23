@@ -59,3 +59,27 @@ def test_quantized_linear_bias_preserved():
     b_before = m.l.bias.detach().clone()
     quantize_student(m, profile=None, bits=4, group_size=4)
     assert torch.allclose(m.l.bias.detach(), b_before, atol=1e-6)
+
+
+def test_quantized_bf16_model_with_biases_runs():
+    """The bias used to stay fp32 while x and W were bf16, and F.linear refused."""
+    m = nn.Sequential(nn.Linear(16, 16), nn.Linear(16, 8)).to(torch.bfloat16)
+    x = torch.randn(4, 16, dtype=torch.bfloat16)
+    y_before = m(x).float()
+    report = quantize_student(m, profile=None, bits=8, group_size=8)
+    assert report.replaced == 2 and report.skipped == []
+    y_after = m(x)
+    assert y_after.dtype == torch.bfloat16
+    rel = float((y_before - y_after.float()).norm() / y_before.norm())
+    assert rel < 0.1
+
+
+def test_qad_finetune_accepts_tuple_batches():
+    from substill.compression.quantization import qad_finetune
+
+    teacher = nn.Sequential(nn.Linear(8, 8))
+    student = nn.Sequential(nn.Linear(8, 8))
+    quantize_student(student, profile=None, bits=8, group_size=8)
+    loader = [(torch.randn(4, 8),)] * 3
+    out = qad_finetune(student, teacher, loader, steps=2, device="cpu")
+    assert out["steps"] == 2

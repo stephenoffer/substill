@@ -31,12 +31,7 @@ from ..api import profile as profile_fn
 from ..autodetect import BranchSpec
 from ..compression.quantization import qad_finetune, quantize_student
 from ..compression.width_pruner import StudentConfig, plan_progressive_stages
-from ..losses.generative_kd import (
-    contrastive_response_loss,
-    forward_kl,
-    reverse_kl,
-    skew_kl,
-)
+from ..losses.generative_kd import contrastive_response_loss, kd_loss
 from ..losses.subspace import F_ASDLoss, Schedule, default_schedule
 from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
 from ..util.zero_rows import freeze_zero_embedding_rows
@@ -54,13 +49,7 @@ def _apply_kd(
     mask: Tensor | None,
     temperature: float,
 ) -> Tensor:
-    if kind == "forward_kl":
-        return forward_kl(student_logits, teacher_logits, mask=mask, temperature=temperature)
-    if kind == "reverse_kl":
-        return reverse_kl(student_logits, teacher_logits, mask=mask, temperature=temperature)
-    if kind == "skew_kl":
-        return skew_kl(student_logits, teacher_logits, mask=mask, temperature=temperature)
-    raise ValueError(f"unknown KD: {kind!r}")
+    return kd_loss(kind)(student_logits, teacher_logits, mask=mask, temperature=temperature)
 
 
 def _resolve_fold_frac(
@@ -236,6 +225,7 @@ def distill(
     loader_iter = iter(train_loader)
     while step < total_steps:
         frac = step / max(1, total_steps)
+        student.train()  # periodic evals and rollouts switch it to eval mode
 
         # Pick batch source based on stage.
         on_policy_active = frac >= on_policy_start and rollout_prompts is not None
@@ -307,6 +297,9 @@ def distill(
             # Override teacher hiddens with cached ones if this batch index is tracked.
             pass  # caching path reuses the teacher anyway for simplicity
         sub_loss = loss_fn(s_dict, t_dict, step_frac=frac)
+        if own_optimizer:
+            # F_ASDLoss builds each projector on its first forward; train it from that step.
+            _adopt_new_params(optimizer, scheduler, loss_fn, lr)
 
         # Contrastive response loss in on-policy stage.
         contr_loss = torch.zeros((), device=device)
@@ -365,6 +358,10 @@ def distill(
                 break
             for pg in optimizer.param_groups:
                 pg["lr"] = max(pg["lr"] * 0.5, 1e-7)
+            if scheduler is not None:
+                # The scheduler recomputes lr from base_lrs each step; halve those too, or the
+                # cut lasts one step.
+                scheduler.base_lrs = [max(b * 0.5, 1e-7) for b in scheduler.base_lrs]
             history.append(
                 {
                     "step": step,
@@ -578,17 +575,24 @@ def _collect_reabsorb_calib(loader, n: int, device) -> list:
 
 
 def _maybe_generate_and_push(student, prompts, replay, max_new_tokens, device):
-    try:
-        batch = generate_rollouts(
-            student,
-            prompts.to(device),
-            max_new_tokens=max_new_tokens,
-        )
-    except Exception:
+    # generate_rollouts returns None (with a warning) when sampling fails; a student that
+    # cannot generate at all is a configuration error and raises.
+    batch = generate_rollouts(student, prompts.to(device), max_new_tokens=max_new_tokens)
+    if batch is not None:
+        replay.add(batch)
+
+
+def _adopt_new_params(optimizer, scheduler, module: nn.Module, lr: float) -> None:
+    """Add parameters ``module`` created since the optimizer was built, on the same schedule."""
+    known = {id(p) for group in optimizer.param_groups for p in group["params"]}
+    new = [p for p in module.parameters() if p.requires_grad and id(p) not in known]
+    if not new:
         return
-    if batch is None or not hasattr(batch, "sequences"):
-        return
-    replay.add(batch)
+    optimizer.add_param_group({"params": new, "lr": lr, "initial_lr": lr})
+    if scheduler is not None:
+        scheduler.base_lrs.append(lr)
+        scheduler.lr_lambdas.append(scheduler.lr_lambdas[0])
+        optimizer.param_groups[-1]["lr"] = lr * scheduler.lr_lambdas[0](scheduler.last_epoch)
 
 
 def _rollout_to_batch(r: RolloutBatch | None) -> dict | None:

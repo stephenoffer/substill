@@ -27,3 +27,16 @@ def test_fasd_aliases_substill_public_api():
     assert fasd.learned_restriction_distill is substill.learned_restriction_distill
     assert fasd.LRDConfig is substill.LRDConfig
     assert fasd.__version__ == substill.__version__
+
+
+def test_fasd_submodules_are_the_substill_modules_not_copies():
+    import substill
+    import substill.compression.restricted
+
+    _fresh_import_fasd()
+    import fasd.compression.restricted as restricted
+    from fasd.lrd import LRDConfig
+
+    assert LRDConfig is substill.LRDConfig
+    assert restricted is substill.compression.restricted
+    assert sys.modules["fasd.lrd"] is sys.modules["substill.lrd"]

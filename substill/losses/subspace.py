@@ -38,6 +38,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+import torch
 import torch.nn as nn
 from torch import Tensor
 from torch.nn import functional as F
@@ -443,22 +444,18 @@ class F_ASDLoss(nn.Module):
 
     # -- runtime mutation: fold projectors ----------------------------
 
-    def fold_projectors_into_(self, student: nn.Module) -> None:
-        """Replace learned projectors with identity after warm-up.
+    def fold_projectors_into_(self, student: nn.Module | None = None) -> list[str]:
+        """Replace learned projectors with identity after warm-up, keeping the loss unchanged.
 
-        Semantics: the learned semi-orthogonal projector maps student
-        hidden dim ``C_s`` to teacher retained rank ``k``. When
-        ``C_s == k`` — which :func:`substill.build_student` ensures when
-        ``absorbed_init=True`` — the projector is purely a rotation
-        inside the student's branch space, and can be absorbed into
-        the student by composing with the adjacent linear's weight
-        without changing the loss landscape.
+        The projector maps the student's branch state ``s`` to ``s @ W^T``, compared with the
+        teacher's ``h @ V``. When ``W`` is a square rotation (``C_s == k``, which
+        :func:`substill.build_student` ensures with ``absorbed_init=True``), comparing ``s``
+        with ``h @ V @ W`` is the same comparison, so the rotation moves into the teacher basis
+        buffer ``V`` and the projector is dropped.
 
-        For branches where ``C_s != k`` we cannot fold without
-        rewriting the student architecture; we leave those projectors
-        alone and log the skipped branch names in the returned list.
-
-        Returns the list of skipped (unfolded) branch names.
+        Branches whose projector is not square, or not orthogonal (``projector="linear"``), have
+        no loss-preserving fold; they keep their projector and are returned. ``student`` is
+        accepted for backward compatibility and unused.
         """
         skipped: list[str] = []
         for name in list(self.branch_names):
@@ -469,27 +466,16 @@ class F_ASDLoss(nn.Module):
                 # Nothing learned yet → treat as folded if shapes match.
                 self._folded.add(name)
                 continue
-            proj = self.projectors[key]
-            # Extract the weight (handles orthogonal parametrization too).
-            if isinstance(proj, nn.Linear):
-                W = proj.weight.detach()
-            else:
-                # parametrized module exposes .weight through forward
-                W = getattr(proj, "weight", None)
-                if W is None:
-                    skipped.append(name)
-                    continue
-                W = W.detach()
+            W = self.projectors[key].weight.detach()   # orthogonal parametrization included
             k = self.branch_ks[name]
-            if W.shape != (k, k):
+            eye = torch.eye(k, device=W.device, dtype=W.dtype)
+            if W.shape != (k, k) or not torch.allclose(W.T @ W, eye, atol=1e-4):
                 skipped.append(name)
                 continue
-            # Compose into the teacher basis buffer V_i:
-            #   z_s = proj(s_hid); if we post-compose V <- V @ W^T on teacher,
-            #   we can drop proj without changing loss.
+            # s @ W^T vs h @ V  is the same comparison as  s vs h @ V @ W  (W^T W = I).
             i = self._branch_index[name]
             V = getattr(self, f"V_{i}")
-            new_V = (V @ W.T.to(V.device, V.dtype)).contiguous()
+            new_V = (V @ W.to(V.device, V.dtype)).contiguous()
             delattr(self, f"V_{i}")
             self.register_buffer(f"V_{i}", new_V)
             del self.projectors[key]

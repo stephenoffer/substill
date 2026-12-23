@@ -104,3 +104,28 @@ def test_pipeline_returns_matched_width_student():
     for info in out["info"].values():
         if info["s_width"] != info["width"]:
             assert info["s_width"] == max(1, round(info["width"] * 0.5))
+
+
+def test_gating_trains_weights_and_leaves_the_teacher_as_it_was():
+    """Phase 1 copies a frozen teacher; its copy must still train, and the caller's teacher
+    keeps its requires_grad flags."""
+    teacher = _tiny()
+    teacher.requires_grad_(True)
+    train = [(torch.randn(4, 3, 32, 32), torch.randint(0, 10, (4,))) for _ in range(2)]
+    out = distill_gated_then_harden(teacher, train, width_ratio=0.5, gate_steps=2,
+                                    finetune_steps=1, device="cpu")
+    assert all(p.requires_grad for p in teacher.parameters())
+    assert isinstance(out["student"], torch.nn.Module)
+    with pytest.raises(ValueError, match="no batches"):
+        distill_gated_then_harden(teacher, [], width_ratio=0.5, gate_steps=1, finetune_steps=1,
+                                  device="cpu")
+
+
+def test_a_resnet_without_bottlenecks_is_an_error_not_a_silent_copy():
+    from torchvision.models import resnet18
+
+    from substill.vision import build_resnet_student
+
+    basic = resnet18(num_classes=10)
+    with pytest.raises(ValueError, match="Bottleneck"):
+        build_resnet_student(basic, {}, width_ratio=0.5)

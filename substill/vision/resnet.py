@@ -30,7 +30,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..compression.absorbed_init import absorbed_linear_init
-from ..losses.generative_kd import forward_kl, skew_kl
+from ..losses.generative_kd import kd_loss
 
 
 def _is_bottleneck(m: nn.Module) -> bool:
@@ -153,14 +153,20 @@ def build_resnet_student(
         idx1, idx2 = torch.sort(idx1).values, torch.sort(idx2).values
 
         c1, c2, c3 = t_blk.conv1, t_blk.conv2, t_blk.conv3
+        like = {"device": c1.weight.device, "dtype": c1.weight.dtype}
         new_c1 = nn.Conv2d(c1.in_channels, s_width, c1.kernel_size, stride=c1.stride,
-                           padding=c1.padding, dilation=c1.dilation, bias=c1.bias is not None)
-        new_bn1 = nn.BatchNorm2d(s_width)
+                           padding=c1.padding, dilation=c1.dilation, bias=c1.bias is not None,
+                           **like)
+        new_bn1 = nn.BatchNorm2d(s_width, eps=t_blk.bn1.eps, momentum=t_blk.bn1.momentum,
+                                 **like)
         new_c2 = nn.Conv2d(s_width, s_width, c2.kernel_size, stride=c2.stride,
-                           padding=c2.padding, dilation=c2.dilation, bias=c2.bias is not None)
-        new_bn2 = nn.BatchNorm2d(s_width)
+                           padding=c2.padding, dilation=c2.dilation, bias=c2.bias is not None,
+                           **like)
+        new_bn2 = nn.BatchNorm2d(s_width, eps=t_blk.bn2.eps, momentum=t_blk.bn2.momentum,
+                                 **like)
         new_c3 = nn.Conv2d(s_width, c3.out_channels, c3.kernel_size, stride=c3.stride,
-                           padding=c3.padding, dilation=c3.dilation, bias=c3.bias is not None)
+                           padding=c3.padding, dilation=c3.dilation, bias=c3.bias is not None,
+                           **like)
 
         if absorbed_init:
             E1, E2 = _onehot(idx1, width), _onehot(idx2, width)
@@ -173,6 +179,11 @@ def build_resnet_student(
         s_blk.conv1, s_blk.bn1 = new_c1, new_bn1
         s_blk.conv2, s_blk.bn2 = new_c2, new_bn2
         s_blk.conv3 = new_c3
+    if not info:
+        raise ValueError(
+            f"{type(teacher).__name__} has no torchvision Bottleneck blocks (conv1-conv3 with "
+            f"bn1-bn3), so there is nothing to narrow. ResNet-18/34 BasicBlocks and HF "
+            f"ResNetForImageClassification are not supported.")
     # The student is fully trainable even if ``teacher`` was frozen (we deepcopy it).
     student.requires_grad_(True)
     return student, info
@@ -225,10 +236,12 @@ def distill_classifier(
         device = next(student.parameters()).device
     teacher.to(device).eval()
     student.to(device).train()
+    kd_fn = kd_loss(generative_kd)
     opt = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=lr)
     history: list[dict] = []
     step = 0
     while step < total_steps:
+        start = step
         for batch in train_loader:
             if step >= total_steps:
                 break
@@ -237,10 +250,7 @@ def distill_classifier(
             with torch.no_grad():
                 t_logits = _classifier_logits(teacher(x))
             s_logits = _classifier_logits(student(x))
-            if generative_kd == "skew_kl":
-                kd = skew_kl(s_logits, t_logits, temperature=temperature)
-            else:
-                kd = forward_kl(s_logits, t_logits, temperature=temperature)
+            kd = kd_fn(s_logits, t_logits, temperature=temperature)
             ce = (F.cross_entropy(s_logits, y) if (y is not None and ce_weight > 0)
                   else torch.zeros((), device=device))
             loss = kd + ce_weight * ce
@@ -253,6 +263,8 @@ def distill_classifier(
                 print(f"[substill.vision] step={step}/{total_steps} kd={float(kd.item()):.4f}",
                       flush=True)
             step += 1
+        if step == start:
+            raise ValueError("train_loader yielded no batches")
     out = {"history": history}
     if val_loader is not None:
         out["student_top1"] = top1_accuracy(student, val_loader, device=device)

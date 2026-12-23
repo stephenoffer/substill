@@ -73,3 +73,74 @@ def test_distill_trains_on_tuple_batches():
                      device="cpu", log_every=0)
     steps = [h for h in result.history if "task_loss" in h]
     assert steps and all(h["task_loss"] > 0 for h in steps)
+
+
+def test_distill_trains_the_lazily_built_subspace_projectors():
+    """F_ASDLoss creates projectors on the first forward, after the optimizer exists."""
+    from substill import distill
+    from substill.losses.subspace import F_ASDLoss
+
+    teacher, student = _toy_gpt2(), _toy_gpt2()
+    torch.manual_seed(3)
+    loader = [{"input_ids": torch.randint(5, 25, (2, 8))}] * 3
+    seen = {}
+    orig = F_ASDLoss.forward
+
+    def spy(self, *a, **k):
+        out = orig(self, *a, **k)
+        seen.setdefault("first", {n: p.detach().clone() for n, p in self.named_parameters()})
+        seen["module"] = self
+        return out
+
+    F_ASDLoss.forward = spy
+    try:
+        distill(teacher, student, loader, total_steps=3, beta=1.0, device="cpu", log_every=0,
+                fold_after_frac=2.0)
+    finally:
+        F_ASDLoss.forward = orig
+    now = dict(seen["module"].named_parameters())
+    assert seen["first"], "no projector was built"
+    assert any(not torch.equal(seen["first"][n], now[n]) for n in seen["first"])
+
+
+def test_distill_trains_the_student_in_training_mode():
+    """A student loaded with from_pretrained arrives in eval mode; dropout must turn on."""
+    from substill import distill
+
+    teacher, student = _toy_gpt2(), _toy_gpt2()          # both in eval mode
+    modes = []
+    student.register_forward_pre_hook(
+        lambda m, _a: modes.append(m.training) if torch.is_grad_enabled() else None)
+    loader = [{"input_ids": torch.randint(5, 25, (2, 8))}] * 2
+    distill(teacher, student, loader, total_steps=2, beta=0.0, device="cpu", log_every=0)
+    assert modes and all(modes)
+
+
+def test_a_nonfinite_step_halves_the_scheduled_learning_rate_for_good(monkeypatch):
+    """LambdaLR recomputes lr from base_lrs, so halving only the live lr lasted one step."""
+    from substill import distill
+
+    schedulers = []
+    real = torch.optim.lr_scheduler.LambdaLR
+
+    def spy(*a, **k):
+        schedulers.append(real(*a, **k))
+        return schedulers[-1]
+
+    monkeypatch.setattr(torch.optim.lr_scheduler, "LambdaLR", spy)
+    teacher, student = _toy_gpt2(), _toy_gpt2()
+    calls = []
+
+    def poison_first(_m, _i, out):
+        if torch.is_grad_enabled():
+            calls.append(1)
+            if len(calls) == 1:
+                return out * float("nan")
+        return None
+
+    student.lm_head.register_forward_hook(poison_first)
+    loader = [{"input_ids": torch.randint(5, 25, (2, 8))}] * 2
+    result = distill(teacher, student, loader, total_steps=3, beta=0.0, lr=1e-3, device="cpu",
+                     log_every=0)
+    assert any(h.get("skipped") == "nonfinite_loss" for h in result.history)
+    assert schedulers[0].base_lrs[0] == pytest.approx(5e-4)

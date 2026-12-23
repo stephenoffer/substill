@@ -104,6 +104,15 @@ class BlockDiagonalCorrection(nn.Module):
         y_h = torch.einsum("...hi,hij->...hj", x_h, self.weight)
         return y_h.reshape(*leading, d_in)
 
+    def dense(self) -> Tensor:
+        """Return the correction as one ``(out, in)`` Linear weight.
+
+        ``x @ dense().T`` equals ``forward(x)``: ``forward`` computes ``y_h = x_h @ S_h``, so
+        each block enters a Linear weight as ``S_h^T``. Folding ``S_h`` itself is right only
+        for symmetric blocks.
+        """
+        return torch.block_diag(*self.weight.transpose(-1, -2))
+
     def extra_repr(self) -> str:
         return f"num_heads={self.num_heads}, d_head={self.d_head}"
 
@@ -142,9 +151,9 @@ class BlockDiagonalCorrection(nn.Module):
                 self.weight.zero_()
                 return
             r = residual.view(self.num_heads, self.d_head, self.num_heads, self.d_head)
-            # Diagonal blocks: r[h, :, h, :].
+            # Diagonal blocks r[h, :, h, :] are (out, in); S_h acts as x @ S_h, i.e. (in, out).
             for h in range(self.num_heads):
-                self.weight[h].copy_(r[h, :, h, :])
+                self.weight[h].copy_(r[h, :, h, :].T)
         else:
             self.weight.zero_()
 

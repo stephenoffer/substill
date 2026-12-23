@@ -44,12 +44,13 @@ def stability_adjusted_rank(
 
     Each entry of ``bases`` is a ``(C, K)`` orthonormal basis from one
     bootstrap split. For each candidate ``k = 1..proposed_rank``, we
-    compute the median pairwise principal angle across the ``k``-
-    truncated bases. The returned rank is the largest ``k`` for which
-    this median is below ``angle_cap_deg``.
+    compute the largest pairwise principal angle across the ``k``-
+    truncated bases (the worst retained direction, not the typical one).
+    The returned rank is the largest ``k`` for which that angle is at most
+    ``angle_cap_deg``.
 
-    Returns ``(k_stable, median_angle_at_k_stable)``. If no candidate
-    meets the cap, returns ``(min_rank, median_angle_at_min_rank)``.
+    Returns ``(k_stable, max_angle_at_k_stable)``. If no candidate
+    meets the cap, returns ``(min_rank, max_angle_at_min_rank)``.
     """
     if proposed_rank < 1:
         raise ValueError(f"proposed_rank must be >= 1, got {proposed_rank}")

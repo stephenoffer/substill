@@ -24,6 +24,8 @@ driver versions — using eigh on ``M^T M`` (for nuclear norm) and on
 
 from __future__ import annotations
 
+import warnings
+
 import torch
 from torch import Tensor
 
@@ -65,7 +67,9 @@ def _whiten(Z: Tensor, *, eps: float = 1e-5) -> Tensor:
         cov = (Z.detach().T @ Z.detach()) / max(1, N - 1)
         try:
             inv_sqrt = _inv_sqrt_via_eigh(cov, eps)
-        except Exception:
+        except torch.linalg.LinAlgError:
+            warnings.warn("procrustes: whitening eigh failed; comparing un-whitened features",
+                          RuntimeWarning, stacklevel=3)
             return Z
     return Z @ inv_sqrt
 
@@ -82,7 +86,7 @@ def _optimal_rotation(M: Tensor, eps: float) -> Tensor:
     try:
         U, _, Vh = torch.linalg.svd(M, full_matrices=False)
         return (U @ Vh).contiguous()
-    except Exception:
+    except torch.linalg.LinAlgError:
         k = M.shape[1]
         try:
             MtM = 0.5 * (M.T @ M + (M.T @ M).T)
@@ -91,7 +95,9 @@ def _optimal_rotation(M: Tensor, eps: float) -> Tensor:
             U_half = M @ V
             U_half = U_half / U_half.norm(dim=0, keepdim=True).clamp_min(eps)
             return (U_half @ V.T).contiguous()
-        except Exception:
+        except torch.linalg.LinAlgError:
+            warnings.warn("procrustes: SVD and eigh both failed; using the identity rotation",
+                          RuntimeWarning, stacklevel=3)
             return torch.eye(k, dtype=M.dtype, device=M.device)
 
 
@@ -126,7 +132,8 @@ def procrustes_distance(
         Z_t = _whiten(Z_t, eps=eps)
 
     if not torch.isfinite(Z_s).all() or not torch.isfinite(Z_t).all():
-        return Z_s.new_zeros(())
+        # Propagate, so a caller's non-finite-loss guard sees the divergence.
+        return Z_s.new_full((), float("nan"))
 
     with torch.no_grad():
         M = Z_s.detach().T @ Z_t.detach()
