@@ -43,7 +43,8 @@ class GramRecorder:
 
     def _hook(self, i: int):
         def hook(module, args):
-            a = args[0] if self.select is None else self.select(module, args[0])
+            a = args[0].detach()  # calibration may run with grad enabled; keep no graph
+            a = a if self.select is None else self.select(module, a)
             a = a.reshape(-1, a.shape[-1])
             a = a if a.dtype == torch.float64 else a.float()  # at least fp32
             g = (a.T @ a).double()

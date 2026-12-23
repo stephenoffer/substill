@@ -1,227 +1,116 @@
 # substill
 
-**Shrink a big model into a small, fast one, without training from scratch.**
+**Shrink LLMs and robot policies into smaller models that still act like the original.**
 
-`substill` compresses a neural network inside its *activation subspace*: the
-low-dimensional space its activations actually occupy. Instead of guessing which channels
-to cut, it keeps the directions the network relies on, starts the small "student" from the
-big "teacher's" own weights, and trains a lightweight projection so the student matches
-the teacher. The trained student folds back into an ordinary model, so inference costs
-nothing extra.
+<p align="center">
+  <img src="docs/assets/substill.gif" width="820"
+       alt="Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model">
+</p>
 
-The main method, **Learned Restriction Distillation (LRD)**, beats the strongest known
-subspace-compression baseline by **5.0% perplexity** on Llama-160M (n=6, 95% CI [−5.2, −2.3] PPL,
-p < 0.001, with every seed beating every baseline seed). At larger scales the margin is **not yet
-measured to a standard we will defend** — see below.
+Most compression either guesses which parts of a model to cut or trains a small model from scratch. Substill starts the student from the teacher's own weights, seen through the few directions the teacher actually uses, and then learns those directions while it distills. The result folds back into an ordinary PyTorch model, so nothing changes at inference.
+
+## Results
+
+### A robot policy, 39% smaller
+
+[SmolVLA](https://huggingface.co/lerobot/smolvla_base), a 450M-parameter vision-language-action policy, on SO-100 pick-and-place. Scored offline against the full policy on 30 held-out episodes.
+
+| | Full policy | Substill |
+|---|---:|---:|
+| Parameters | 450M | **276M** (−39%) |
+| Latency, CPU (8 threads), batch 1 | 2.89 s | **2.15 s** (−25.5%) |
+| Latency, L4 GPU, batch 1 | 0.280 s | 0.266 s (−5%) |
+| Action error to the full policy (MSE) | | **0.019** |
+
+That error is about 1% of the full policy's own error against the human demonstrations. Three measured choices get it there. Refitting each narrowed layer's output weights cuts action error 13× before any training (0.41 → 0.032). Keeping the units that write the most output energy beats a random choice 3.4× after identical training. And distilling from four antithetic samples of the full policy per frame, instead of one, lowers error a further 13% [8, 18].
+
+### LLMs: a better student for the same training
+
+Llama-160M compressed 3.07× to 53M parameters. WikiText-2 perplexity, lower is better, three seeds each:
+
+| Method (same student size, same data) | 2,048 steps | 8,192 steps |
+|---|---:|---:|
+| Prune, then distill (energy-selected init + KD) | 86.5 | 63.6 |
+| **Substill (LRD)** | **83.2** | **61.1** |
+
+Every LRD seed beats every baseline seed. In a separate test against the same student with its subspace frozen after an SVD, learning the subspace lowers perplexity by 2.7% [2.4, 3.1], with both tuned. Frozen bases from activation SVD, AIR and SVD-LLM all tie with each other ([benchmarks](docs/benchmarks.md)).
+
+It fits real models: a 1.05B grouped-query student of [H2O Danube3-4B](https://huggingface.co/h2oai/h2o-danube3-4b-base) trains on one L40S at a 33 GiB peak, with the teacher kept on the CPU.
 
 ## Install
 
 ```bash
-pip install substill            # core library
-pip install "substill[llm]"     # + transformers, datasets (the LLM path)
+pip install "substill[llm] @ git+https://github.com/stephenoffer/substill"
 ```
 
-Python 3.10+, PyTorch 2.0+.
+Python 3.10+ and PyTorch 2.0+. Drop `[llm]` if you don't need `transformers`.
 
-## Quickstart
-
-Compress a Llama-family model in one call:
+## Compress an LLM
 
 ```python
 import substill
 from transformers import AutoModelForCausalLM
 
 teacher = AutoModelForCausalLM.from_pretrained("JackFram/llama-160m")
-
 result = substill.learned_restriction_distill(
-    teacher, train_loader,                                   # iterable of {"input_ids": ...}
+    teacher, train_loader,  # any iterable of {"input_ids": ...} batches
     config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
 )
-
-student = result.student        # a narrower LlamaForCausalLM, ready to deploy
-print(f"final KD loss: {result.final_kd:.3f}")
+student = result.student  # a plain, narrower LlamaForCausalLM
 ```
 
-`for_ratio` derives the student's geometry from a single compression ratio. The projection's
-learning rate is a **trust region**: the number you set is the angle (in radians) the subspace
-turns per step, so it is a physical quantity that transfers between teachers rather than a
-constant that has to be re-fitted per model. It still needs *sanity-checking*, not just
-accepting — if `result.max_principal_angle` approaches π/2, `V` has rotated nearly orthogonal to
-its own initialization and the run has run away. To inspect or checkpoint between stages, drive
-the three phases yourself:
+Works with Llama-family decoders (Llama, Mistral), including grouped-query attention and tied embeddings. Anything else raises `NotImplementedError` rather than compressing it wrongly.
+
+## Narrow any MLP
+
+This is the step that shrank SmolVLA. It works on gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`) MLPs in any model.
 
 ```python
-lrd = substill.LearnedRestriction(teacher, config)
-lrd.prepare(calib_loader)   # profile the teacher's activation subspace, build the student
-lrd.fit(train_loader)       # train the projection against the KD loss
-student = lrd.fold()        # collapse to a plain, zero-overhead model
+mlps = [layer.mlp for layer in model.model.layers]
+with substill.GramRecorder([m.down_proj for m in mlps]) as rec:
+    for batch in calibration_batches:
+        model(**batch)
+
+for m, gram in zip(mlps, rec.gram):
+    keep = substill.energy_units(gram, m.down_proj.weight, keep=m.down_proj.in_features // 2)
+    weight = substill.refit_writer(gram, m.down_proj.weight, keep)
+    substill.narrow_mlp(m, keep, writer_weight=weight)
 ```
 
-**Scope.** LRD supports Llama-family decoders (Llama, Mistral), including **grouped-query**
-attention and **tied** embeddings — both of which used to be silently mis-compressed and are
-now handled and pinned by test (see [§9a](docs/learned_restriction.md)). Hand it anything
-else and it raises `NotImplementedError` rather than quietly doing the wrong thing. On a GQA
-teacher the achievable widths are coarser, because whole query/key-value groups are kept
-together; asking for a geometry that would break a group raises rather than re-pairing the
-heads. GPT-2 and ResNet have their own paths, described in
-[Also in the box](#also-in-the-box).
-
-## Results
-
-LRD against the strongest frozen-basis baseline, WikiText-2 perplexity. Lower is better;
-compute is matched and seeds are reported.
-
-| teacher | compression | best prior | **substill (LRD)** | gain | status |
-|---|---:|---:|---:|---:|---|
-| Llama-160M | 3.1× | 75.0 ± 1.1 | **71.3 ± 1.1** | **−5.0%** (n=6) | **settled**, p < 0.001 |
-| Sheared-LLaMA-1.3B | 3.6× | 357.6 ± 45.6 | 329.2 ± 30.8 | −7.9% (n=4) | **not established**, p = 0.35 |
-| Sheared-LLaMA-2.7B | 9.8× | — | — | — | **not re-measured** |
-
-Uncertainty is stated properly rather than as a sigma count. On the 160M row, Welch t gives
-**p < 0.001** with a 95% CI of **[−5.2, −2.3] PPL**, and the seeds separate completely (all six
-LRD seeds beat all six baseline seeds). The "best prior" column is the *strongest* frozen basis we
-could build — AIR's activation+influence principle, rebuilt on a corrected covariance — not a
-straw man.
-
-**We used to claim the margin *grew* with scale. It doesn't, as far as anyone can tell.** At 1.3B
-the frozen baseline swings **±68 perplexity between two seeds**, so the n=2 and n=3 experiments
-that claim −6.7% and −16.8% are describing which seeds were drawn as much as how the method
-behaves — the old 2.7B row reports a baseline standard deviation of ±113 against a claimed effect
-of 107. Re-measured at n=4 on a corrected map, 1.3B trends −7.9% with p = 0.35. The mechanism
-transfers; the *margin at scale* is unmeasured, and we say so rather than quoting the number that
-flatters us.
-
-**The 160M row is down from a previously reported −6.8%, and that story is worth reading.** A
-[soundness audit](docs/learned_restriction.md) found two bugs in the initialization that *both*
-arms share — a mis-scaled RMS gain, and a residual covariance dominated by the deepest layers.
-Neither hurt LRD much, because a trained projection can compensate for a bad start. Both hurt
-the **baseline** badly, because a frozen basis cannot. Fixing them moves the frozen-basis
-baseline from 80.8 to **75.0** — which is where LRD itself used to be. Roughly half the published
-margin was baseline weakness, not method. What is left is smaller, better established (n=6,
-p < 0.001), and composes: the best model in the study is LRD on the corrected basis. † The two
-larger rows have not been re-measured on the corrected map and should be assumed to overstate the
-margin similarly.
-
-It also beats the 2026 SVD-compression wave — and the head-to-head has been **re-run on the
-corrected covariance** (n=6). Rebuilt as frozen bases and distilled identically, every recent
-principle lands in a dead heat: activation SVD (LASER/ASVD) 74.96, activation+influence (AIR)
-75.00, activation-whitened (SVD-LLM) 74.97. **The choice of criterion does not matter; the
-covariance they all share does.** LRD, which trains the basis instead of choosing it, reaches
-71.80.
-
-The win holds at every compression ratio tested, from 3× to 8×, and gets *steadier* as the
-teacher grows — though those sweeps are also pre-audit.
-
-Deployment is unaffected. The trained student folds down to an ordinary `LlamaForCausalLM`, so
-there is nothing custom to run at inference time.
-
-Full tables, every control and ablation, and how to reproduce them:
-**[docs/learned_restriction.md](docs/learned_restriction.md)**.
+Then distill against the original. For SmolVLA the recipe that worked trains in two stages: the vision-language model first, to match the teacher's key/value cache, then the action expert, to match the teacher's denoising velocity ([script](scripts/capacity/vla_compress.py)).
 
 ## How it works
 
-A trained network doesn't use all of its dimensions. `substill` exploits that in three
-steps.
+1. **Profile.** Run calibration data through the teacher and find the subspace `V` its activations occupy, with every layer getting an equal vote.
+2. **Restrict.** Project every weight onto it, `W_s = Vᵀ W V`. The student starts as the teacher seen through fewer dimensions, so its layers still fit together.
+3. **Train.** Learn `V` on the Stiefel manifold, so it stays orthonormal, together with a free residual on the student's weights, against the teacher's outputs.
+4. **Fold.** Multiply `V` into the weights. What's left is a standard model.
 
-1. **Profile.** Run calibration data through the frozen teacher and find the subspace its
-   activations actually live in — giving every layer an equal vote, rather than letting the
-   high-norm deep layers pick the basis for everyone. (That one detail is worth more than
-   anything else in the library; see [§11](docs/learned_restriction.md).)
-2. **Restrict.** Project the teacher's weights onto that subspace (`W_s = Vᵀ W V`). The
-   student is not a new model fitted to data; it is the teacher *seen through fewer
-   dimensions*, so its layers still compose the way the teacher's do.
-3. **Train.** Learn the projection `V` itself, on the Stiefel manifold so it stays a valid
-   basis, against the distillation loss, jointly with the student's own weights. The student
-   lands in the *best* subspace to keep, which is the one thing a frozen SVD cannot give you.
+The full method, with every control and ablation, is in [docs/learned_restriction.md](docs/learned_restriction.md).
 
-The principle in one line: **restrict the teacher's operator; never refit it.** Change the
-basis, and the teacher's behavior transfers through distillation. Refit the weights to a
-regression target, and it doesn't.
+## New in 0.5
 
-Two things it would be easy to over-claim here, so we don't:
+- MLP narrowing with a refitted output projection: `GramRecorder`, `energy_units`, `refit_writer`, `narrow_mlp`.
+- LRD's default learning rate is now 3e-4 instead of 1e-3, for 10% lower perplexity.
+- 1B+ students fit on one GPU. The restriction no longer keeps float32 copies of a bf16 teacher for the backward pass.
+- Zero embedding rows stay frozen. Llama-160M's BOS row is all zero, and training on it could send a 1e34 gradient through RMSNorm.
+- Attention capacity tools from the capacity study: shared-query attention routes and a prefix copy route ([docs/capacity.md](docs/capacity.md)).
 
-- **The student is not *confined* to the restriction during training.** In the default
-  configuration (the one that wins) the weights carry a free residual `D` alongside `V`, and
-  `D` can reach any student an ordinary baseline can. The restriction is the *initialization*
-  (`D` starts at zero, so training begins exactly where the baseline begins) and a *coordinate
-  system* (moving `V` moves every layer coherently). How far the trained student actually
-  drifts out of the restriction is measured rather than assumed:
-  `LRDResult.restriction_gap`.
-- **`V` is trained, but it is not the only thing trained.** It is about 1% of the parameters.
-  The win comes from `V` and the weights co-adapting every step; training `V` alone reaches
-  only ~100 PPL.
+## Limits
 
-New to model compression? The plain-language [explainer](docs/explainer.md) assumes no
-background.
+- Robot results are offline: action error to the full policy and to demonstrations, on one task, with one training run per arm. Success rate on a robot or in simulation is not measured yet.
+- LLM quality is measured at 160M parameters. The 1B student shows that training fits in memory; it was not trained to convergence, so it says nothing about quality at that size.
+- LRD takes about 1.8× the time per step of plain prune-and-distill. At equal wall-clock time the simpler recipe is still ahead.
+- The 5.0% margin over frozen bases published before 0.5 was measured at the old learning rate. With both sides tuned it is 2.7%.
 
-## Also in the box
-
-**Vision** (`substill.vision`) applies the same idea to ConvNets: narrow a ResNet's
-channels and distill on class logits.
-
-```python
-from substill.vision import build_resnet_student, channel_variance_scores, distill_classifier
-scores = channel_variance_scores(teacher, calib_loader)
-student, _ = build_resnet_student(teacher, scores, width_ratio=0.5)
-distill_classifier(teacher, student, train_loader, val_loader=val_loader)
-```
-
-**Lower-level pieces.** `substill.profile`, `substill.build_student`,
-`substill.distill`, and the basis-invariant `substill.F_ASDLoss` are public, for when you
-want to assemble your own pipeline.
-
-**The FSD/CPSD pipeline** (`substill.FSDPipeline`) is the earlier, more general
-activation-subspace pipeline. Its original headline numbers did not survive re-measurement
-(see below), so LRD is the path we recommend, though the machinery it exposes is still
-useful.
-
-## Examples and docs
+## Reproduce
 
 ```bash
-python examples/learned_restriction.py   # LRD on a tiny Llama (CPU, no download)
-python examples/vision_resnet.py         # narrow + distill a small ResNet
+python -m pytest                        # CPU only, no downloads
+python examples/learned_restriction.py  # LRD on a tiny Llama, CPU
 ```
 
-The documentation site (user guide plus full API reference) is built with Sphinx and
-published to GitHub Pages on every push to `main`. To build it locally:
-
-```bash
-pip install -e ".[docs]"
-python -m sphinx -b html docs docs/_build/html   # -> docs/_build/html/index.html
-```
-
-Everything public lives on the top-level namespace, so `import substill` is all you need
-(see `substill.__all__`).
-
-## Tested, and honest about the numbers
-
-```bash
-python -m pytest    # 339 tests, CPU-only, no downloads
-ruff check .        # lint
-```
-
-Every benchmark above comes from a controlled, multi-seed run you can reproduce. Holding
-to that bar is the reason LRD exists at all: an independent re-measurement found that this project's
-*original* FSD/CPSD headline numbers collapsed once compute was matched and the baseline
-learning rate was tuned. LRD is the method that survived, and it is stated here with the
-controls that isolate its win. The full audit, including bugs we found in our own
-baselines, is in **[docs/init_findings.md](docs/init_findings.md)**.
-
-We then did the same thing to LRD. A soundness audit of the restriction map itself
-(**[docs/learned_restriction.md §9](docs/learned_restriction.md)**) found six defects — two of
-which silently produced a student that was *not* a restriction of its teacher at all, on
-architectures this README advertises:
-
-- **Tied embeddings** (Llama-3.2-1B/3B and most small Llamas) were silently corrupted by the
-  norm fold, changing the teacher's own function by ~20% before distillation even began.
-- **Grouped-query attention** (Llama-3, Mistral) had its query heads re-paired with key/value
-  heads they were never trained against, at most compression ratios.
-
-Both are fixed and pinned by regression tests. Neither was visible in any published number,
-because every teacher benchmarked here is MHA with untied embeddings — which is the point: the
-benchmark suite and the test suite shared a blind spot. The audit also withdraws one false
-theoretical claim, replaces a hand-fitted constant with a scale-free rule, and restates the
-statistics for the small `n` they actually have. The headline result reproduces and survives.
+The LLM numbers come from three seeds per arm. Each robot arm was trained once, with intervals from a paired bootstrap over episodes. The runs, their scripts and what each one showed are in [docs/capacity_audit.md](docs/capacity_audit.md), with result summaries in [docs/results/](docs/results/). Older audits that changed earlier headlines are in [docs/init_findings.md](docs/init_findings.md) and [§9 of the LRD write-up](docs/learned_restriction.md).
 
 ## License
 

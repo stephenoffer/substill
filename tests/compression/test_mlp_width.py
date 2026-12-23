@@ -78,3 +78,14 @@ def test_keeping_every_unit_with_no_ridge_reproduces_the_mlp():
     units = torch.arange(24)
     narrow_mlp(mlp, units, refit_writer(rec.gram[0], mlp.down_proj.weight, units, ridge=0.0))
     torch.testing.assert_close(mlp(x), y)
+
+
+def test_recording_with_grad_enabled_keeps_no_autograd_graph():
+    # Calibration loops often forget torch.no_grad(); accumulating a graph per batch would
+    # hold every batch's activations alive.
+    mlp = Gated()
+    with GramRecorder([mlp.down_proj]) as rec:
+        for _ in range(3):
+            mlp(torch.randn(16, 8))
+    assert rec.gram[0].grad_fn is None and not rec.gram[0].requires_grad
+    assert rec.count[0] == 48

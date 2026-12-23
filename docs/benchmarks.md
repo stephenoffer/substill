@@ -35,6 +35,12 @@ order, seed, optimizer, and per-step wall-clock. All arms run 2000 steps, n=3.
 **−3.75 PPL (−5.0%)** against the strongest frozen basis, 95% CI [−5.16, −2.34] (Welch, dof 10),
 **p < 0.001**, and all six LRD seeds beat all six baseline seeds.
 
+> **Update, December 2026: learning rate.** Both arms above ran at LRD's old default learning
+> rate, 1e-3, which was too high. A sweep on a different held-out slice (3 seeds, same student
+> and step budget) found 3e-4 best for both arms: LRD 70.1, frozen basis 72.1, a margin of
+> 2.7% [2.4, 3.1]. LRD's default is now 3e-4. The table above has not been rerun at the new
+> rate. Details: [capacity audit, section 5](capacity_audit.md).
+
 The control is what makes this airtight: `pca_reparam` runs LRD's exact code path with the
 Stiefel learning rate set to zero, and it reproduces the PCA baseline. Turning on the `V`
 coordinate, and nothing else, is what drops the PPL. The win also holds at matched

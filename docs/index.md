@@ -1,18 +1,21 @@
 # substill
 
-**Shrink a big model into a small, fast one, without training from scratch.**
+**Shrink LLMs and robot policies into smaller models that still act like the original.**
 
-`substill` compresses a neural network inside its *activation subspace*: the
-low-dimensional space its activations actually occupy. Instead of guessing which channels
-to cut, it keeps the directions the network relies on, starts the small "student" from the
-big "teacher's" own weights, and trains a lightweight projection so the student matches
-the teacher. The trained student folds back into an ordinary model, so inference costs
-nothing extra.
+![Profile the teacher, restrict its weights, train the subspace, fold it into a plain model](assets/substill.gif)
 
-The main method, **Learned Restriction Distillation (LRD)**, beats the strongest known
-subspace-compression baseline by 5.0% perplexity on Llama-160M (n=6; 95% CI [-5.2, -2.3] PPL,
-p < 0.001), with every seed beating every baseline seed. At larger scales the margin is not yet
-measured to a standard we will defend. See the [benchmarks](benchmarks.md).
+`substill` starts the student from the teacher's own weights, seen through the few directions
+the teacher's activations actually use, and then learns those directions while it distills. The
+trained student folds back into an ordinary model, so inference costs nothing extra.
+
+Results as of December 2026 ([capacity audit](capacity_audit.md)):
+
+- **SmolVLA, 39% smaller.** 450M to 276M parameters, action error to the full policy 0.019
+  (about 1% of the policy's own error to demonstrations), 25.5% faster on CPU. Offline only:
+  closed-loop success is not measured.
+- **Llama-160M compressed 3.07×.** Learned Restriction Distillation (LRD) beats prune-then-distill
+  at every seed: 61.1 against 63.6 perplexity after 8,192 steps. Against the same student with a
+  frozen SVD basis, both tuned, it is 2.7% [2.4, 3.1] better. See the [benchmarks](benchmarks.md).
 
 ```{admonition} Soundness audit
 :class: important
@@ -35,9 +38,9 @@ worked.
 ## Install
 
 ```bash
-pip install substill              # core library
-pip install "substill[llm]"       # + transformers, datasets (the LLM path)
-pip install "substill[docs]"      # + sphinx, furo, myst-parser (to build these docs)
+pip install "substill @ git+https://github.com/stephenoffer/substill"       # core library
+pip install "substill[llm] @ git+https://github.com/stephenoffer/substill"  # + transformers, datasets
+pip install -e ".[docs]"   # from a clone: + sphinx, furo, myst-parser (to build these docs)
 ```
 
 Requires Python 3.10+ and PyTorch 2.0+.
@@ -97,4 +100,6 @@ api
 explainer
 learned_restriction
 init_findings
+capacity
+capacity_audit
 ```
