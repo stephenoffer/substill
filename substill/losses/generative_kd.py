@@ -221,43 +221,6 @@ def adaptive_skew_kl(
     return out
 
 
-def unified_token_weights(
-    student_logits: Tensor,
-    teacher_logits: Tensor,
-    *,
-    temperature: float = 1.0,
-    normalise: bool = True,
-) -> Tensor:
-    """Per-token weights for unified KD/task loss reweighting.
-
-    Score per token::
-
-        w_t = H(p_t) * 0.5 * sum_i |p_t[i] - p_s[i]|
-
-    The first factor (teacher entropy) emphasises tokens where the teacher
-    has signal beyond the argmax. The second factor (TV distance) emphasises
-    tokens where teacher and student disagree. Their product is the weight.
-
-    Returns:
-    -------
-    Tensor with shape ``logits.shape[:-1]`` (per-token weights).
-
-    If ``normalise=True``, weights are normalised so they average to 1 across
-    the batch (preserving the overall scale of any subsequent loss).
-    """
-    t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    s_logp = F.log_softmax(student_logits / temperature, dim=-1)
-    t_p = t_logp.exp()
-    s_p = s_logp.exp()
-    H_t = -(t_p * t_logp).sum(dim=-1)
-    tv = 0.5 * (t_p - s_p).abs().sum(dim=-1)
-    w = H_t * tv
-    if normalise:
-        denom = w.mean().clamp_min(1e-8)
-        w = w / denom
-    return w
-
-
 class PlateauDetector:
     """Detect when an EMA-smoothed loss has stopped decreasing.
 
@@ -369,6 +332,5 @@ __all__ = [
     "skew_kl",
     "adaptive_skew_kl",
     "contrastive_response_loss",
-    "unified_token_weights",
     "PlateauDetector",
 ]

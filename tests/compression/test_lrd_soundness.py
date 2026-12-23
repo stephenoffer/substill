@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+from torch import Tensor
 
 transformers = pytest.importorskip("transformers")
 
@@ -39,7 +40,6 @@ from substill.compression.llama_absorb import (  # noqa: E402
 )
 from substill.compression.restricted import (  # noqa: E402
     RestrictedLlama,
-    _horizontal,
     _tangent,
     ffn_energy_indices,
 )
@@ -609,6 +609,38 @@ def test_aux_stream_options_are_what_they_say_they_are():
 # ---------------------------------------------------------------------------
 # 7. The restriction really is a function of the subspace, not of the basis.
 # ---------------------------------------------------------------------------
+
+
+# Measurement helper kept with the tests that use it (no library code calls it).
+def _skew(A: Tensor) -> Tensor:
+    return 0.5 * (A - A.transpose(-1, -2))
+
+
+def _horizontal(T: Tensor, V: Tensor) -> Tensor:
+    """The part of a tangent vector ``T`` that actually moves the *subspace*.
+
+    The Stiefel tangent space at ``V`` splits into two pieces that do very different things::
+
+        T  =  V skew(V^T T)   +   (I - V V^T) T
+              [   vertical   ]   [  horizontal  ]
+
+        vertical    spins the basis inside span(V) -- the subspace does not move
+        horizontal  tilts the subspace out of span(V) -- the subspace moves
+
+    Only the horizontal part changes ``span(V)``, and therefore only the horizontal part
+    changes the model when the model depends on the subspace alone (``free=False``). This is
+    not a technicality: a uniformly random tangent direction is ~36% vertical at ``(d, k) =
+    (64, 16)``, so a trust region that budgets the *whole* tangent step over-counts the motion
+    that matters.
+
+    (With ``free=True`` the vertical part is not idle -- ``D`` is expressed in ``V``'s
+    coordinates, so re-basing ``V`` against a fixed ``D`` does change the function -- which is
+    why the optimizer budgets the full tangent step rather than the horizontal one alone. See
+    `StiefelAdamV`.)
+    """
+    return T - V @ _skew(V.transpose(-1, -2) @ T)
+
+
 def test_pure_restriction_is_a_grassmann_function():
     """Without a free core, the loss sees ``span(V)`` and nothing else. Two consequences.
 

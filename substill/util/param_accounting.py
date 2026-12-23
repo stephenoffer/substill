@@ -131,9 +131,4 @@ def breakdown(model: nn.Module) -> ParamBreakdown:
     )
 
 
-def count_per_edge(model: nn.Module) -> dict[str, int]:
-    """Bucket-counts only — convenience for the rank allocator."""
-    return dict(breakdown(model).by_bucket)
-
-
-__all__ = ["ParamBreakdown", "count_params", "breakdown", "count_per_edge"]
+__all__ = ["ParamBreakdown", "count_params", "breakdown"]

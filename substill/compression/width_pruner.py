@@ -265,34 +265,6 @@ def profile_to_student_config(
     )
 
 
-def contiguous_layer_mapping(
-    num_teacher_layers: int, num_student_layers: int, policy: DepthPolicy
-) -> list[int]:
-    """Return the indices of teacher layers that correspond to student layers.
-
-    - ``"keep"`` → ``[0, 1, ..., num_student_layers-1]`` (with
-      ``num_student_layers == num_teacher_layers``).
-    - ``"contiguous_tail"`` → keep the first ``num_student_layers``.
-    - ``"contiguous_middle"`` → drop a contiguous block from the
-      middle of the teacher's layer stack.
-    """
-    if num_student_layers > num_teacher_layers:
-        raise ValueError(
-            f"student layers ({num_student_layers}) cannot exceed teacher ({num_teacher_layers})"
-        )
-    if policy == "keep":
-        return list(range(num_teacher_layers))[:num_student_layers]
-    if policy == "contiguous_tail":
-        return list(range(num_student_layers))
-    if policy == "contiguous_middle":
-        # Keep equal halves at the start and end; drop the middle.
-        half = num_student_layers // 2
-        front = list(range(half))
-        back = list(range(num_teacher_layers - (num_student_layers - half), num_teacher_layers))
-        return front + back
-    raise ValueError(f"unknown depth_policy: {policy!r}")
-
-
 def plan_progressive_stages(
     teacher_config,
     target: StudentConfig,
@@ -359,6 +331,5 @@ __all__ = [
     "StudentConfig",
     "DepthPolicy",
     "profile_to_student_config",
-    "contiguous_layer_mapping",
     "plan_progressive_stages",
 ]

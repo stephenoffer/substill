@@ -61,57 +61,6 @@ def _per_channel_magnitude(branch_profile) -> Tensor | None:
     return (V_k.pow(2) * eig_k.unsqueeze(0)).sum(dim=1).sqrt()
 
 
-def _group_quantize(
-    W: Tensor,
-    bits: int,
-    group_size: int,
-) -> tuple[Tensor, Tensor, Tensor | None]:
-    """Per-group symmetric quantization along the last dim.
-
-    Returns ``(q_int, scale, zero_point)``. For symmetric quantization
-    ``zero_point`` is ``None``.
-    """
-    if bits < 2 or bits > 8:
-        raise ValueError(f"bits must be in [2, 8], got {bits}")
-    if group_size < 1:
-        raise ValueError(f"group_size must be >= 1, got {group_size}")
-    q_max = (1 << (bits - 1)) - 1  # signed range
-    orig_shape = W.shape
-    W = W.reshape(-1, orig_shape[-1])
-    d_out, d_in = W.shape
-    n_groups = (d_in + group_size - 1) // group_size
-    q = torch.zeros_like(W, dtype=torch.int8)
-    scale = torch.zeros(d_out, n_groups, dtype=W.dtype)
-    for g in range(n_groups):
-        a = g * group_size
-        b = min(a + group_size, d_in)
-        block = W[:, a:b]
-        max_abs = block.abs().amax(dim=-1).clamp_min(1e-8)
-        s = max_abs / q_max
-        q_block = torch.round(block / s.unsqueeze(-1)).clamp(-q_max, q_max)
-        q[:, a:b] = q_block.to(torch.int8)
-        scale[:, g] = s
-    q = q.reshape(orig_shape)
-    return q, scale, None
-
-
-def _group_dequantize(
-    q: Tensor,
-    scale: Tensor,
-    group_size: int,
-) -> Tensor:
-    orig_shape = q.shape
-    q2 = q.to(scale.dtype).reshape(-1, orig_shape[-1])
-    out = torch.zeros_like(q2)
-    d_out, d_in = q2.shape
-    n_groups = scale.shape[1]
-    for g in range(n_groups):
-        a = g * group_size
-        b = min(a + group_size, d_in)
-        out[:, a:b] = q2[:, a:b] * scale[:, g : g + 1]
-    return out.reshape(orig_shape)
-
-
 def _group_fake_quant(W: Tensor, bits: int, group_size: int) -> Tensor:
     """Per-group symmetric fake-quantize with straight-through estimator.
 

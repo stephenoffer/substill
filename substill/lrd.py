@@ -432,7 +432,7 @@ def _restriction_consistency(
     a scalar, and cosine ignores positive scaling, so the direction of ``V^T h_T`` survives. On
     the **student** it is not, because the student's final norm weight is ``g*1 + D`` and ``D``
     makes it per-channel; so `hidden_and_logits` hooks the raw layer outputs instead. See its
-    docstring, and `gap_fit_llama`, which documents the same trap.
+    docstring.
     """
     t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)  # (L, B, T, k)
     cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)  # (L, B, T)

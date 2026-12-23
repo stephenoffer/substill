@@ -140,20 +140,6 @@ def bootstrap_principal_angles(
     return out
 
 
-def stability_stats_to_json(stats: dict[str, StabilityStats]) -> dict:
-    """Serialize stability stats for :func:`json.dump`."""
-    return {
-        name: {
-            "k": s.k,
-            "median_angle_deg": s.median_angle_deg,
-            "p90_angle_deg": s.p90_angle_deg,
-            "max_angle_deg": s.max_angle_deg,
-            "n_pairs": s.n_pairs,
-        }
-        for name, s in stats.items()
-    }
-
-
 def stability_adjusted_rank(
     bases: Sequence[Tensor],
     proposed_rank: int,
@@ -217,5 +203,4 @@ __all__ = [
     "StabilityStats",
     "bootstrap_principal_angles",
     "stability_adjusted_rank",
-    "stability_stats_to_json",
 ]

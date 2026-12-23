@@ -5,10 +5,10 @@ with RoPE (post-RoPE score error inflates), while the plane-aligned basis does.
 """
 
 import torch
+from torch import Tensor
 
 from substill.profiling.rope import (
     apply_rope,
-    qk_score_residual,
     rope_aware_basis,
     rotate_half,
 )
@@ -47,6 +47,36 @@ def test_rope_aware_basis_shape_and_plane_structure():
     assert torch.allclose(V.sum(0), torch.ones(4)) and ((V == 0) | (V == 1)).all()
     gram = V.T @ V
     assert torch.allclose(gram, torch.eye(4), atol=1e-6)
+
+
+# Measurement helper kept with the tests that use it (no library code calls it).
+@torch.no_grad()
+def qk_score_residual(
+    q: Tensor,
+    k: Tensor,
+    V: Tensor,
+    *,
+    positions: Tensor | None = None,
+    base: float = 10000.0,
+) -> float:
+    """Relative Frobenius error of QK scores under basis ``V``, optionally POST-RoPE.
+
+    q, k : (T, d_h). V : (d_h, r) shared basis (projector ``P = V V^T``). If
+    ``positions`` is given, RoPE is applied to both teacher and student q/k before
+    scoring (the test the old ``attention_score_residual`` omitted). The student
+    projects pre-RoPE (as absorbed init does) then applies RoPE.
+    """
+    P = V @ V.T
+    if positions is None:
+        q_t, k_t, q_s, k_s = q, k, q @ P, k @ P
+    else:
+        q_t = apply_rope(q, positions, base)
+        k_t = apply_rope(k, positions, base)
+        q_s = apply_rope(q @ P, positions, base)
+        k_s = apply_rope(k @ P, positions, base)
+    S_t = q_t @ k_t.T
+    S_s = q_s @ k_s.T
+    return float((S_t - S_s).norm() / S_t.norm().clamp_min(1e-9))
 
 
 def test_arbitrary_pca_basis_breaks_under_rope_but_plane_aligned_commutes():

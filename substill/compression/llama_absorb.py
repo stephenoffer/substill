@@ -23,7 +23,8 @@ That is why this module exists: to make the GPT-2 results falsifiable. What it f
     final PPL tracks retained variance, and PCA beats identity truncation 80.94 +/- 0.90 to
     96.22 +/- 1.11 (n=3, 3.07x). So the profiled subspace this library was designed around
     is worth ~16% on its real targets, and only looked worthless on the GPT-2 testbed.
-  * **The layerwise-refit inversion is NOT an artifact.** ``gap_fit_llama`` gives a 22x
+  * **The layerwise-refit inversion is NOT an artifact.** Refitting each block (a helper
+    since removed) gives a 22x
     better initialization (895 vs 19,514 PPL) and a 61% worse distilled model
     (129.84 +/- 1.54 vs 80.44 +/- 0.40) at equal wall-clock. Same direction as GPT-2.
 
@@ -54,7 +55,6 @@ __all__ = [
     "llama_residual_second_moment",
     "llama_norm_input_second_moments",
     "rms_gain",
-    "gap_fit_llama",
     "llama_logit_metric",
 ]
 
@@ -441,108 +441,3 @@ def _gain_at(norm_gain: float | dict[str, float], name: str) -> float:
 # ---------------------------------------------------------------------------
 # Sequential gap-closing fit, solved in closed form
 # ---------------------------------------------------------------------------
-@torch.no_grad()
-def _ridge_nobias(X: Tensor, Y: Tensor, lam: float) -> Tensor:
-    """``argmin_W ||X W - Y||^2 + lam ||W||^2``, returned as ``(out, in)`` for `nn.Linear`.
-
-    Llama's projections have no bias, so no intercept column is added.
-    """
-    Xd = X.double()
-    A = Xd.T @ Xd
-    A += lam * A.diagonal().mean() * torch.eye(A.shape[0], dtype=A.dtype, device=A.device)
-    return torch.linalg.solve(A, Xd.T @ Y.double()).T.float()
-
-
-@torch.no_grad()
-def gap_fit_llama(
-    teacher, student, V: Tensor, calib, *, ridge: float = 1e-4, device="cuda", verbose: bool = False
-) -> list[float]:
-    """Refit each block's two residual *writers* to close the drift, sequentially.
-
-    `absorb_llama` initializes every student linear in isolation, assuming its input is
-    the teacher's input projected onto ``V``. That holds only at the embedding layer; from
-    block 1 on, the student's residual stream has drifted, and the error compounds.
-
-    Here `o_proj` and `down_proj` -- the only two weights that write to the residual
-    stream -- are re-solved in forward order against the *gap*: whatever the sublayer must
-    emit for the student's stream to land on the teacher's, **given where the student's
-    own stream actually starts**. Each is a ridge regression, because each sublayer is
-    linear in its own input. Blocks 0..l-1 are already refit when block l is solved, so
-    the drift block l sees is the drift it will face at inference.
-
-    On GPT-2 the analogous fit is *harmful* (docs/init_findings.md §4, §4c): there,
-    approximating the teacher better makes the distilled student worse. §10 shows that
-    inversion is a LayerNorm+tied-embedding artifact, so on an RMSNorm model the fit
-    should help; ``docs/init_findings.md`` reports how that prediction was tested.
-
-    Returns the per-block relative residual drift after fitting. Mutates ``student``.
-    """
-    teacher, student = teacher.to(device).eval(), student.to(device).eval()
-    V = V.float().to(device)
-    L = teacher.config.num_hidden_layers
-    ids = torch.cat([b["input_ids"] for b in calib], 0).to(device)
-
-    # Teacher targets: the projected residual state before and after each sublayer.
-    #
-    # `hidden_states[-1]` is the state *after* `model.norm`, not the last layer's output
-    # (verified in tests/test_llama_absorb.py). Using it as block L-1's target silently
-    # asks that block to emit a normalized state. Hook the layers instead, so every
-    # target is a raw residual state.
-    t_attn: dict[int, Tensor] = {}
-    t_out: dict[int, Tensor] = {}
-    hooks = []
-    for li, tl in enumerate(teacher.model.layers):
-        hooks.append(
-            tl.self_attn.o_proj.register_forward_hook(
-                lambda _m, _i, o, li=li: t_attn.__setitem__(li, o.detach())
-            )
-        )
-        hooks.append(
-            tl.register_forward_hook(
-                lambda _m, _i, o, li=li: t_out.__setitem__(
-                    li, (o[0] if isinstance(o, tuple) else o).detach()
-                )
-            )
-        )
-    H = teacher(input_ids=ids, output_hidden_states=True).hidden_states
-    for h in hooks:
-        h.remove()
-
-    drifts = []
-    for li in range(L):
-        sl = student.model.layers[li]
-        cap: dict[str, Tensor] = {}
-        h1 = sl.self_attn.o_proj.register_forward_hook(
-            lambda _m, i, _o, cap=cap: cap.__setitem__("ctx", i[0].detach())
-        )
-        S = student.model(input_ids=ids, output_hidden_states=True).hidden_states
-        h1.remove()
-        X = S[li]  # student stream entering block li
-
-        # --- o_proj: emit the gap to the teacher's post-attention state -------
-        mid_t = (H[li] + t_attn[li]) @ V
-        ctx = cap["ctx"]
-        d = ctx.shape[-1]
-        sl.self_attn.o_proj.weight.data.copy_(
-            _ridge_nobias(ctx.reshape(-1, d), (mid_t - X).reshape(-1, V.shape[1]), ridge)
-        )
-
-        # --- down_proj: emit the gap to the teacher's post-MLP state ----------
-        mid_s = X + sl.self_attn.o_proj(ctx)
-        b = sl.post_attention_layernorm(mid_s)
-        z = sl.mlp.act_fn(sl.mlp.gate_proj(b)) * sl.mlp.up_proj(b)
-        out_t = t_out[li] @ V
-        sl.mlp.down_proj.weight.data.copy_(
-            _ridge_nobias(
-                z.reshape(-1, z.shape[-1]), (out_t - mid_s).reshape(-1, V.shape[1]), ridge
-            )
-        )
-
-        after = mid_s + sl.mlp.down_proj(z)
-        drift = float(
-            (after - out_t).pow(2).sum().sqrt() / out_t.pow(2).sum().sqrt().clamp_min(1e-12)
-        )
-        drifts.append(drift)
-        if verbose:
-            print(f"  [gap-fit] block {li:>2}  drift={drift:.4f}", flush=True)
-    return drifts

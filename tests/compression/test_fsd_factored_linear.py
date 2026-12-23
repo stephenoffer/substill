@@ -18,7 +18,6 @@ import torch.nn as nn
 
 from substill.compression.factored_linear import (
     FactoredLinear,
-    stiefel_parameters_of,
 )
 from substill.training.stiefel_optim import StiefelAdam, stiefel_param_groups
 
@@ -217,31 +216,6 @@ def test_long_run_training_preserves_orthogonality():
 
     assert _max_orthog_err(fl.U_in) < 1e-3, f"U_in drift: {_max_orthog_err(fl.U_in):.3e}"
     assert _max_orthog_err(fl.U_out) < 1e-3, f"U_out drift: {_max_orthog_err(fl.U_out):.3e}"
-
-
-def test_stiefel_parameters_of_walks_arbitrary_module_tree():
-    """`stiefel_parameters_of` finds is_stiefel-tagged params anywhere in a tree."""
-    torch.manual_seed(0)
-
-    class Inner(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.fl = FactoredLinear(8, 8, 4, 4)
-            self.linear = nn.Linear(8, 8)
-
-    class Outer(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.a = Inner()
-            self.b = Inner()
-
-    m = Outer()
-    sp = stiefel_parameters_of(m)
-    # Two FactoredLinears, two U matrices each = 4 Stiefel params.
-    assert len(sp) == 4
-    ids = {id(p) for p in sp}
-    assert id(m.a.fl.U_in) in ids
-    assert id(m.b.fl.U_out) in ids
 
 
 def test_factored_linear_loss_decreases_to_target():

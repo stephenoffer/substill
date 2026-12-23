@@ -121,35 +121,6 @@ def _tangent(G: Tensor, V: Tensor) -> Tensor:
     return G - V @ _sym(V.transpose(-1, -2) @ G)
 
 
-def _horizontal(T: Tensor, V: Tensor) -> Tensor:
-    """The part of a tangent vector ``T`` that actually moves the *subspace*.
-
-    The Stiefel tangent space at ``V`` splits into two pieces that do very different things::
-
-        T  =  V skew(V^T T)   +   (I - V V^T) T
-              [   vertical   ]   [  horizontal  ]
-
-        vertical    spins the basis inside span(V) -- the subspace does not move
-        horizontal  tilts the subspace out of span(V) -- the subspace moves
-
-    Only the horizontal part changes ``span(V)``, and therefore only the horizontal part
-    changes the model when the model depends on the subspace alone (``free=False``). This is
-    not a technicality: a uniformly random tangent direction is ~36% vertical at ``(d, k) =
-    (64, 16)``, so a trust region that budgets the *whole* tangent step over-counts the motion
-    that matters.
-
-    (With ``free=True`` the vertical part is not idle -- ``D`` is expressed in ``V``'s
-    coordinates, so re-basing ``V`` against a fixed ``D`` does change the function -- which is
-    why the optimizer budgets the full tangent step rather than the horizontal one alone. See
-    `StiefelAdamV`.)
-    """
-    return T - V @ _skew(V.transpose(-1, -2) @ T)
-
-
-def _skew(A: Tensor) -> Tensor:
-    return 0.5 * (A - A.transpose(-1, -2))
-
-
 def polar_retract(A: Tensor) -> Tensor:
     """Retract ``A`` onto the Stiefel manifold by the polar factor ``A (A^T A)^{-1/2}``.
 
@@ -213,7 +184,7 @@ class StiefelAdamV(torch.optim.Optimizer):
 
     Precisely: ``lr`` bounds the *subspace* rotation and equals it when the step is horizontal.
     A tangent step splits into a **horizontal** part (which tilts ``span(V)``) and a
-    **vertical** part (which merely re-bases ``V`` inside its own span -- see `_horizontal`).
+    **vertical** part (which merely re-bases ``V`` inside its own span).
     Only the horizontal part rotates the subspace, so the realized rotation is
     ``lr * ||horizontal|| / ||step||``: exactly ``lr`` when the loss depends on ``span(V)``
     alone (``free_core=False``, where the gradient *is* purely horizontal), and ~0.93 ``lr`` at
@@ -687,7 +658,7 @@ class RestrictedLlama(nn.Module):
 
         The pre-audit code did ``"prelogit"`` **by accident**: it read both streams off
         HuggingFace's ``output_hidden_states``, whose last entry is post-``model.norm`` rather
-        than the last layer's output (the same trap `gap_fit_llama` documents in a comment). So
+        than the last layer's output. So
         the code and its description disagreed, and nobody had chosen. Both are now reachable,
         and the choice is made on measured PPL rather than on which one the docstring happened
         to claim -- see `docs/learned_restriction.md` §9f.

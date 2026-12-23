@@ -46,8 +46,8 @@ Four findings worth keeping, all counter to the intuition that motivated this:
    the distilled student worse -- on every architecture tested.** Final quality is
    non-monotone in how well the layerwise objective is solved: not at all 180.0, partially
    169.1, exactly 190.1 (GPT-2, 1500 steps). It replicates on an RMSNorm, untied-embedding
-   model: ``gap_fit_llama`` buys a 22x better init (895 vs 19,514 PPL) and loses 61% of
-   final quality (129.84 vs 80.44) at equal wall-clock.
+   model: a per-block layerwise refit (since removed) buys a 22x better init (895 vs 19,514
+   PPL) and loses 61% of final quality (129.84 vs 80.44) at equal wall-clock.
 
    Do **not** confuse this with the *basis* result. Choosing the residual basis by an
    information criterion is inverted **only on GPT-2**: on Llama, PCA beats identity
@@ -63,10 +63,11 @@ Four findings worth keeping, all counter to the intuition that motivated this:
    importance spans 296x within one layer -- and selecting heads for *coverage* of the
    teacher's head functions is worse still (155.5), which refutes the obvious
    redundancy explanation for that. Solving the layerwise weight fit exactly loses to not
-   fitting at all (190.1 vs 180.0). See ``head_importance`` / ``head_similarity`` and
-   docs/init_findings.md 9a-9b. We cannot say why. On Llama, importance-ranked selection
-   merely *ties* an arbitrary subset (90.82 vs 90.77) rather than losing to it -- the
-   surviving claim across both architectures is that ranking never *beats* arbitrary.
+   fitting at all (190.1 vs 180.0). See docs/init_findings.md 9a-9b; the head-ranking
+   helpers used there were removed once the result was recorded. We cannot say why. On
+   Llama, importance-ranked selection merely *ties* an arbitrary subset (90.82 vs 90.77)
+   rather than losing to it -- the surviving claim across both architectures is that
+   ranking never *beats* arbitrary.
 
 3. **RETRACTED (was: "the graft objective is harmful").** ``objective="graft"`` splices
    the student's block output back into the teacher's stream and backprops the real logit
@@ -416,169 +417,6 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
     E = torch.zeros(d_inner, inner, device=device)
     E[top, torch.arange(inner, device=device)] = 1.0
     return E
-
-
-@torch.no_grad()
-def head_importance(teacher: nn.Module, calib: list[dict], *, device="cuda") -> Tensor:
-    """``(n_layer, n_head)`` importance: the KL a head's removal costs the teacher.
-
-    Head ``h`` of a layer writes to coordinates ``[64h, 64h+64)`` of the merged
-    attention output, i.e. to one contiguous column block of ``attn.c_proj``. Zeroing
-    that block ablates exactly that head. We measure the mean KL from the intact
-    teacher's next-token distribution -- so importance is scored on the objective
-    distillation will actually optimize, not on activation magnitude.
-    """
-    teacher = teacher.to(device).eval()
-    n_layer, n_head = teacher.config.n_layer, teacher.config.n_head
-    head_dim = teacher.config.n_embd // n_head
-
-    ref = []
-    for b in calib:
-        ids = b["input_ids"].to(device)
-        ref.append(F.log_softmax(teacher(input_ids=ids).logits, -1))
-
-    scores = torch.zeros(n_layer, n_head)
-    for li in range(n_layer):
-        W = teacher.transformer.h[li].attn.c_proj.weight  # (d_in=768, d_out=768)
-        for h in range(n_head):
-            sl = slice(h * head_dim, (h + 1) * head_dim)
-            saved = W.data[sl, :].clone()
-            W.data[sl, :] = 0.0
-            tot = 0.0
-            try:  # always restore the head, or an error leaves the teacher damaged
-                for b, lp in zip(calib, ref, strict=True):
-                    ids = b["input_ids"].to(device)
-                    out = F.log_softmax(teacher(input_ids=ids).logits, -1)
-                    tot += float(F.kl_div(out, lp, reduction="batchmean", log_target=True))
-            finally:
-                W.data[sl, :] = saved
-            scores[li, h] = tot / max(len(calib), 1)
-    return scores
-
-
-@torch.no_grad()
-def head_similarity(teacher: nn.Module, calib: list[dict], *, device="cuda") -> Tensor:
-    """``(n_layer, n_head, n_head)`` cosine similarity between heads' *contributions*.
-
-    Head ``h`` contributes ``ctx[:, dh*h : dh*(h+1)] @ W_cproj[dh*h : dh*(h+1), :]`` to
-    the residual stream. Two heads are redundant when those contributions point the same
-    way on the same tokens. This is precisely what ablation importance cannot see: delete
-    either of two redundant heads and little is lost, because the other still does the
-    job -- so both look *unimportant* even though the pair is essential.
-    """
-    teacher = teacher.to(device).eval()
-    n_layer, n_head = teacher.config.n_layer, teacher.config.n_head
-    d = teacher.config.n_embd
-    head_dim = d // n_head
-
-    ctxs: dict[int, list[Tensor]] = {li: [] for li in range(n_layer)}
-
-    def mk(li):
-        def hook(_mod, inp, _out):
-            ctxs[li].append(inp[0].detach().reshape(-1, d))
-
-        return hook
-
-    hooks = [
-        blk.attn.c_proj.register_forward_hook(mk(li))
-        for li, blk in enumerate(teacher.transformer.h)
-    ]
-    for b in calib:
-        teacher(input_ids=b["input_ids"].to(device))
-    for h in hooks:
-        h.remove()
-
-    sims = torch.zeros(n_layer, n_head, n_head)
-    for li in range(n_layer):
-        ctx = torch.cat(ctxs[li], 0)  # (N, d)
-        W = teacher.transformer.h[li].attn.c_proj.weight  # (d_in, d_out)
-        contrib = torch.stack(
-            [
-                (
-                    ctx[:, h * head_dim : (h + 1) * head_dim]
-                    @ W[h * head_dim : (h + 1) * head_dim, :]
-                ).flatten()
-                for h in range(n_head)
-            ]
-        )  # (n_head, N*d)
-        cn = F.normalize(contrib, dim=1)
-        sims[li] = (cn @ cn.T).abs().cpu()
-    return sims
-
-
-def _greedy_coverage(sim: Tensor, n_keep: int) -> list[int]:
-    """Facility-location: pick ``S`` maximizing ``sum_h max_{s in S} sim(h, s)``.
-
-    The set that best *represents* every head, rather than the set of individually
-    hardest-to-lose heads. The objective is submodular, so greedy is (1-1/e)-optimal.
-    """
-    n = sim.shape[0]
-    keep: list[int] = []
-    best = torch.zeros(n)
-    for _ in range(n_keep):
-        gains = torch.tensor(
-            [-1.0 if c in keep else float(torch.maximum(best, sim[:, c]).sum()) for c in range(n)]
-        )
-        keep.append(int(torch.argmax(gains)))
-        best = torch.maximum(best, sim[:, keep[-1]])
-    return keep
-
-
-def _greedy_diverse(sim: Tensor, n_keep: int) -> list[int]:
-    """Max-min: repeatedly add the head least similar to everything already chosen."""
-    keep = [int(torch.argmin(sim.mean(1)))]  # start from the least typical head
-    while len(keep) < n_keep:
-        worst = sim[:, keep].max(dim=1).values
-        worst[torch.tensor(keep)] = float("inf")
-        keep.append(int(torch.argmin(worst)))
-    return keep
-
-
-def head_selection_bases(
-    scores: Tensor,
-    k: int,
-    head_dim: int,
-    *,
-    mode: Literal["important", "first", "random", "coverage", "diverse"] = "important",
-    sims: Tensor | None = None,
-    seed: int = 0,
-) -> list[Tensor]:
-    """Per-layer ``(d, k)`` selection of whole head blocks.
-
-    ``first`` / ``random`` ignore ``scores`` entirely. ``important`` takes the top of
-    ``scores``. ``coverage`` and ``diverse`` need ``sims`` from :func:`head_similarity`
-    and select for *representativeness* instead of individual importance.
-
-    Columns are ordered by teacher head index, not by score, so the student's heads keep
-    their original relative order.
-    """
-    n_layer, n_head = scores.shape
-    d = n_head * head_dim
-    n_keep = k // head_dim
-    if n_keep * head_dim != k:
-        raise ValueError(f"k={k} is not a multiple of head_dim={head_dim}")
-    if mode in ("coverage", "diverse") and sims is None:
-        raise ValueError(f"mode={mode!r} requires `sims` from head_similarity()")
-    g = torch.Generator().manual_seed(seed)
-    out = []
-    for li in range(n_layer):
-        if mode == "first":
-            keep = list(range(n_keep))
-        elif mode == "random":
-            keep = torch.randperm(n_head, generator=g)[:n_keep].tolist()
-        elif mode == "coverage":
-            keep = _greedy_coverage(sims[li], n_keep)
-        elif mode == "diverse":
-            keep = _greedy_diverse(sims[li], n_keep)
-        else:
-            keep = torch.argsort(scores[li], descending=True)[:n_keep].tolist()
-        E = torch.zeros(d, k)
-        for j, h in enumerate(sorted(keep)):
-            E[h * head_dim : (h + 1) * head_dim, j * head_dim : (j + 1) * head_dim] = torch.eye(
-                head_dim
-            )
-        out.append(E)
-    return out
 
 
 def _gpt2_block_parts(block: nn.Module, x: Tensor) -> tuple[Tensor, Tensor]:
@@ -1148,9 +986,6 @@ __all__ = [
     "closed_form_absorb_gpt2",
     "grassmann_logit_basis",
     "relative_logit_error",
-    "head_importance",
-    "head_similarity",
-    "head_selection_bases",
     "residual_basis",
     "residual_second_moment",
     "logit_metric",

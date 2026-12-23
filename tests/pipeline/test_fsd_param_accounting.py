@@ -8,7 +8,6 @@ import torch.nn as nn
 from substill.util.param_accounting import (
     breakdown,
     count_params,
-    count_per_edge,
 )
 
 
@@ -85,14 +84,6 @@ def test_breakdown_summary_is_str():
     s = breakdown(m).summary()
     assert isinstance(s, str)
     assert "total=" in s
-
-
-def test_count_per_edge_is_dict():
-    m = nn.Linear(8, 8)
-    d = count_per_edge(m)
-    assert isinstance(d, dict)
-    # nn.Linear weight + bias both bucket to "other" since it's not in our patterns.
-    assert sum(d.values()) == count_params(m)
 
 
 def test_breakdown_on_real_gpt2_small_smoke():

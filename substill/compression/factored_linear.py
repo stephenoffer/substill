@@ -460,27 +460,8 @@ class GatedFactoredLinear(nn.Module):
         return lin
 
 
-def stiefel_parameters_of(module: nn.Module) -> list[nn.Parameter]:
-    """Walk ``module`` and collect every parameter tagged ``is_stiefel = True``.
-
-    Used by :func:`substill.training.stiefel_optim.stiefel_param_groups` to identify
-    parameters from `RRNorm` (its `q` matrix) and `FactoredLinear` (its `U_in`,
-    `U_out` matrices) without each module needing to expose a special method.
-    """
-    out: list[nn.Parameter] = []
-    seen: set[int] = set()
-    for p in module.parameters():
-        if id(p) in seen:
-            continue
-        if getattr(p, "is_stiefel", False):
-            out.append(p)
-            seen.add(id(p))
-    return out
-
-
 __all__ = [
     "FactoredLinear",
     "TeacherFactoredLinear",
     "GatedFactoredLinear",
-    "stiefel_parameters_of",
 ]

@@ -137,23 +137,3 @@ def test_hidden_states_last_is_post_final_norm(tiny):
         out = model(input_ids=ids, output_hidden_states=True)
     assert torch.allclose(model.lm_head(out.hidden_states[-1]), out.logits, atol=1e-4)
     assert len(out.hidden_states) == model.config.num_hidden_layers + 1
-
-
-def test_gap_fit_reduces_drift_uniformly_across_depth(tiny):
-    """Every block, including the last, must end with small residual drift. A post-norm
-    target for the final block shows up here as a drift spike."""
-    from substill.compression.llama_absorb import gap_fit_llama
-    from substill.compression.seq_absorb import residual_basis
-
-    model, calib = tiny
-    folded = gamma_fold_llama(model)
-    d, di = folded.config.hidden_size, folded.config.intermediate_size
-    S = llama_residual_second_moment(folded, calib, device="cpu")
-    V = residual_basis(S, d // 2, method="pca")
-    student = build_narrow_llama(folded, d // 2, di // 2, 2, 1)
-    absorb_llama(folded, student, V, [torch.eye(di)[:, : di // 2]] * 2, norm_gain=rms_gain(S, V))
-    drifts = gap_fit_llama(folded, student, V, calib, device="cpu")
-    assert len(drifts) == folded.config.num_hidden_layers
-    assert all(0.0 <= x < 1.0 for x in drifts), drifts
-    # the last block must not be an outlier relative to the others
-    assert drifts[-1] < 3 * max(drifts[:-1]) + 1e-6, drifts

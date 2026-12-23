@@ -42,48 +42,22 @@ planes. Therefore:
 
   - **QK projections (RoPE):** use the RoPE-aware *plane-aligned* basis in
     :mod:`substill.profiling.rope` (``rope_aware_basis``), not the free cross-plane
-    PCA basis below. Validate with ``rope.qk_score_residual(..., positions=...)``.
+    PCA basis below.
   - **V projection / OV circuit (no RoPE):** the free cross-plane shared basis
     below is correct and is the easy win.
 
-The functions below remain valid for the V/OV circuit and for the no-RoPE case;
-``collect_gqa_bases`` still returns the joint [q;k;v] per-group bases, but the QK
-slice must be replaced by / restricted to a RoPE-aware basis before use on a RoPE
-model. ``attention_score_residual`` below only measures the no-RoPE residual.
-
-Usage
------
-
-::
-
-    from substill.profiling.gqa_basis import collect_gqa_bases
-
-    bases = collect_gqa_bases(
-        teacher,                      # HF Llama / Qwen / Mistral
-        calib_loader,
-        device="cuda",
-    )
-    # bases[layer_idx][group_idx] → Tensor of shape (d_h, d_h), eigenvectors
-
-The builder consumes ``bases`` to construct absorbed-init weights for the
-attention sublayer. Per-layer per-group:
-    - q_proj output basis for head h ∈ group g: bases[ℓ][g][:, :s_d_h]
-    - k_proj output basis for group g:           bases[ℓ][g][:, :s_d_h]
-    - v_proj output basis for group g:           bases[ℓ][g][:, :s_d_h]
-
-The builder integration is a follow-up; this module supplies the math + tests.
+The functions below remain valid for the V/OV circuit and for the no-RoPE case; on a RoPE
+model the QK slice must come from a RoPE-aware basis instead. The CPI initialization in
+:mod:`substill.compression.cpi` uses them to build per-group covariances.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
 from torch import Tensor
-
-from ..util.batches import run, to_device
 
 
 @dataclass
@@ -186,121 +160,9 @@ def shared_bases_from_covariance(cov: Tensor) -> Tensor:
     return V
 
 
-class _AttnHook:
-    """Forward hook capturing q_act, k_act, v_act post-projection per layer."""
-
-    def __init__(self):
-        self.q: Tensor | None = None
-        self.k: Tensor | None = None
-        self.v: Tensor | None = None
-        self._hooks: list = []
-
-    def install(self, layer_self_attn: nn.Module):
-        def fwd_q(_mod, _inp, out):
-            self.q = out.detach() if isinstance(out, Tensor) else out[0].detach()
-
-        def fwd_k(_mod, _inp, out):
-            self.k = out.detach() if isinstance(out, Tensor) else out[0].detach()
-
-        def fwd_v(_mod, _inp, out):
-            self.v = out.detach() if isinstance(out, Tensor) else out[0].detach()
-
-        self._hooks.append(layer_self_attn.q_proj.register_forward_hook(fwd_q))
-        self._hooks.append(layer_self_attn.k_proj.register_forward_hook(fwd_k))
-        self._hooks.append(layer_self_attn.v_proj.register_forward_hook(fwd_v))
-
-    def remove(self):
-        for h in self._hooks:
-            h.remove()
-        self._hooks = []
-
-
-@torch.no_grad()
-def collect_gqa_bases(
-    teacher: nn.Module,
-    calib_batches: Iterable,
-    *,
-    device: str | torch.device | None = None,
-) -> dict[int, Tensor]:
-    """Collect per-layer, per-group shared bases for a GQA Llama-like teacher.
-
-    Returns:
-    -------
-    dict[layer_idx -> Tensor]
-        Each value has shape ``(num_key_value_heads, head_dim, head_dim)``: per-group
-        orthonormal basis matrices, columns sorted by descending eigenvalue.
-    """
-    if device is None:
-        device = next(teacher.parameters()).device
-    teacher.eval()
-    teacher.to(device)
-
-    cfg = gqa_config_from_model(teacher)
-    layers = teacher.model.layers
-    n_layers = len(layers)
-
-    # Per-layer accumulator for the (G, d_h, d_h) joint covariance.
-    accumulators: list[Tensor] = [
-        torch.zeros(
-            cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim, dtype=torch.float64, device=device
-        )
-        for _ in range(n_layers)
-    ]
-
-    hooks = [_AttnHook() for _ in range(n_layers)]
-    for i, h in enumerate(hooks):
-        h.install(layers[i].self_attn)
-
-    try:
-        for batch in calib_batches:
-            # Reset captures.
-            for h in hooks:
-                h.q = h.k = h.v = None
-            run(teacher, to_device(batch, device))
-
-            for i, h in enumerate(hooks):
-                if h.q is None or h.k is None or h.v is None:
-                    continue
-                cov = joint_group_covariance(h.q.float(), h.k.float(), h.v.float(), cfg)
-                accumulators[i] = accumulators[i] + cov.to(dtype=torch.float64)
-    finally:
-        for h in hooks:
-            h.remove()
-
-    # Eigen-decompose each.
-    bases = {}
-    for i in range(n_layers):
-        bases[i] = shared_bases_from_covariance(accumulators[i].float()).cpu()
-    return bases
-
-
-@torch.no_grad()
-def attention_score_residual(q: Tensor, k: Tensor, V: Tensor) -> float:
-    """Diagnostic: how well does basis V preserve attention scores?
-
-    Computes per-head attention scores under
-      (a) the original Q, K
-      (b) Q' = V V^T Q, K' = V V^T K (full-rank reprojection — should be exact)
-      (c) Q' = V[:, :s_d_h] V[:, :s_d_h]^T Q (truncated to compressed dim)
-
-    Returns the relative Frobenius error of (c) vs (a). Used by tests.
-    """
-    # q, k: (B, H, T, d_h); V: (d_h, d_h)
-    s_d_h = V.shape[1]
-    P = V[:, :s_d_h] @ V[:, :s_d_h].T
-    q_proj = q @ P
-    k_proj = k @ P
-    score_orig = q @ k.transpose(-2, -1)
-    score_proj = q_proj @ k_proj.transpose(-2, -1)
-    rel = (score_orig - score_proj).norm() / score_orig.norm().clamp_min(1e-8)
-    return float(rel.item())
-
-
 __all__ = [
     "GQAConfig",
     "gqa_config_from_model",
     "joint_group_covariance",
     "shared_bases_from_covariance",
-    "collect_gqa_bases",
-    "attention_score_residual",
 ]

@@ -34,25 +34,9 @@ teacher computes the true forward pass during distillation.
 
 from __future__ import annotations
 
-import copy
-from collections.abc import Iterable
-from dataclasses import dataclass
-
 import torch
 import torch.nn as nn
 from torch import Tensor
-
-
-@dataclass(frozen=True)
-class FoldEdge:
-    """A (norm, next_linear) pair scheduled for γ/β folding.
-
-    ``norm_path`` and ``linear_path`` are dotted module paths
-    (e.g. ``"transformer.h.0.ln_1"``, ``"transformer.h.0.attn.c_attn"``).
-    """
-
-    norm_path: str
-    linear_path: str
 
 
 @torch.no_grad()
@@ -134,82 +118,9 @@ def _linear_in_features(linear: nn.Module, layout: str) -> int:
     raise ValueError(f"unknown layout: {layout!r}")
 
 
-def fold_edges(model: nn.Module, edges: Iterable[FoldEdge]) -> None:
-    """Apply γ/β folding to every (norm, linear) edge in ``edges``.
-
-    In-place on ``model``. After this returns, the norm modules have
-    γ=1, β=0, and the next linears have absorbed those parameters.
-    Edges that share a norm (Llama's q/k/v) are folded together, so every
-    consumer absorbs the original γ before the norm is reset.
-    """
-    consumers: dict[str, list[str]] = {}
-    for e in edges:
-        consumers.setdefault(e.norm_path, []).append(e.linear_path)
-    for norm_path, linear_paths in consumers.items():
-        fold_shared_norm(model, norm_path, linear_paths)
-
-
-def make_folded_copy(model: nn.Module, edges: Iterable[FoldEdge]) -> nn.Module:
-    """Return a deep-copy of ``model`` with γ/β folded along ``edges``.
-
-    The original ``model`` is untouched. Use the returned copy for
-    streaming-PCA profiling so the captured activations are post-isotropic-norm.
-    """
-    folded = copy.deepcopy(model)
-    fold_edges(folded, edges)
-    return folded
-
-
 # ---------------------------------------------------------------------------
 # Architecture-specific edge inventories.
 # ---------------------------------------------------------------------------
-
-
-def gpt2_fold_edges(model: nn.Module) -> list[FoldEdge]:
-    """All (LN → next Conv1D/Linear) edges in a HF GPT-2 model.
-
-    Pre-norm structure inside each block::
-
-        ln_1 → attn.c_attn   (QKV-fused)
-        ln_2 → mlp.c_fc      (FFN up)
-
-    Plus the final ``ln_f`` feeds into ``lm_head`` (Linear).
-    """
-    edges: list[FoldEdge] = []
-    h = model.transformer.h
-    for i in range(len(h)):
-        edges.append(FoldEdge(f"transformer.h.{i}.ln_1", f"transformer.h.{i}.attn.c_attn"))
-        edges.append(FoldEdge(f"transformer.h.{i}.ln_2", f"transformer.h.{i}.mlp.c_fc"))
-    # ln_f → lm_head. lm_head is tied to wte in GPT-2; folding γ_lnf into it
-    # would also affect the embedding table via tying. We skip ln_f to keep
-    # the embedding table untouched; the residual γ stays on the norm.
-    # Callers who want this fold should explicitly opt in.
-    return edges
-
-
-def llama_fold_edges(model: nn.Module) -> list[FoldEdge]:
-    """All (RMSNorm → next Linear) edges in a HF Llama-style model.
-
-    Pre-norm structure inside each layer::
-
-        input_layernorm           → self_attn.q_proj, .k_proj, .v_proj
-        post_attention_layernorm  → mlp.gate_proj, mlp.up_proj
-
-    And the final ``model.norm`` → ``lm_head`` (skipped for the same
-    embedding-tying caution as GPT-2's ``ln_f``).
-    """
-    edges: list[FoldEdge] = []
-    layers = model.model.layers
-    for i in range(len(layers)):
-        prefix = f"model.layers.{i}"
-        # One norm feeds several linears; fold_edges groups edges by norm so each
-        # consumer absorbs the same original γ before the norm is reset.
-        edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.q_proj"))
-        edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.k_proj"))
-        edges.append(FoldEdge(f"{prefix}.input_layernorm", f"{prefix}.self_attn.v_proj"))
-        edges.append(FoldEdge(f"{prefix}.post_attention_layernorm", f"{prefix}.mlp.gate_proj"))
-        edges.append(FoldEdge(f"{prefix}.post_attention_layernorm", f"{prefix}.mlp.up_proj"))
-    return edges
 
 
 @torch.no_grad()
@@ -269,7 +180,7 @@ def fold_shared_norm(model: nn.Module, norm_path: str, linear_paths: list[str]) 
 def fold_llama(model: nn.Module) -> None:
     """Fold all RMSNorm γ values in a Llama-style model into their downstream linears.
 
-    Operates in-place. Use ``make_folded_copy`` if you need a non-destructive variant.
+    Operates in-place; deep-copy the model first if you need to keep the original.
     """
     layers = model.model.layers
     for i in range(len(layers)):
@@ -313,13 +224,8 @@ def fold_gpt2(model: nn.Module) -> None:
 
 
 __all__ = [
-    "FoldEdge",
     "fold_pair",
     "fold_shared_norm",
-    "fold_edges",
-    "make_folded_copy",
     "fold_gpt2",
     "fold_llama",
-    "gpt2_fold_edges",
-    "llama_fold_edges",
 ]

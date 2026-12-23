@@ -13,7 +13,6 @@ import torch
 
 from substill.profiling.gqa_basis import (
     GQAConfig,
-    attention_score_residual,
     joint_group_covariance,
     shared_bases_from_covariance,
 )
@@ -74,29 +73,6 @@ def test_shared_bases_columns_sorted_by_eigenvalue():
     cov_v0 = cov[0] @ v0
     eig0_recovered = (v0 @ cov_v0).item()
     assert eig0_recovered == pytest.approx(100.0, rel=0.01)
-
-
-def test_attention_score_residual_full_rank_basis_is_exact():
-    """V[:, :d_h] (full rank) must reproduce attention exactly: residual ≈ 0."""
-    torch.manual_seed(0)
-    B, H, T, d_h = 2, 4, 8, 16
-    q = torch.randn(B, H, T, d_h)
-    k = torch.randn(B, H, T, d_h)
-    V, _ = torch.linalg.qr(torch.randn(d_h, d_h))  # any orthonormal basis
-    res = attention_score_residual(q, k, V)
-    assert res < 1e-5, f"full-rank basis should preserve attention exactly, got rel={res:.3e}"
-
-
-def test_attention_score_residual_truncated_basis_is_lossy():
-    """V[:, :s_d_h] with s_d_h < d_h has nonzero residual."""
-    torch.manual_seed(0)
-    B, H, T, d_h, s_d_h = 1, 2, 4, 8, 4
-    q = torch.randn(B, H, T, d_h)
-    k = torch.randn(B, H, T, d_h)
-    V, _ = torch.linalg.qr(torch.randn(d_h, d_h))
-    res = attention_score_residual(q, k, V[:, :s_d_h])
-    # Some residual is expected; just check it's non-trivial.
-    assert res > 0.05
 
 
 def test_shared_basis_beats_disjoint_basis_on_synthetic_gqa():
@@ -210,33 +186,3 @@ def test_shared_basis_beats_disjoint_basis_on_synthetic_gqa():
     # And shared should be small in absolute terms (the synthetic data was
     # constructed so the shared subspace explains nearly all the variance).
     assert avg_shared < 0.2, f"shared rel-residual {avg_shared:.4f} unexpectedly high"
-
-
-def test_collect_gqa_bases_smoke_on_tiny_llama():
-    """Smoke test: run on a tiny HF Llama and verify shapes."""
-    pytest.importorskip("transformers")
-    from transformers import LlamaConfig, LlamaForCausalLM
-
-    cfg = LlamaConfig(
-        vocab_size=64,
-        hidden_size=32,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=2,
-        intermediate_size=64,
-        max_position_embeddings=32,
-    )
-    model = LlamaForCausalLM(cfg).eval()
-    batches = [{"input_ids": torch.randint(0, 64, (1, 8))}]
-
-    from substill.profiling.gqa_basis import collect_gqa_bases
-
-    bases = collect_gqa_bases(model, batches, device="cpu")
-    assert len(bases) == 2  # one per layer
-    for _layer_idx, V in bases.items():
-        # Shape: (num_kv_heads=2, head_dim=8, head_dim=8)
-        assert V.shape == (2, 8, 8)
-        # Per-group orthogonality.
-        for g in range(2):
-            VtV = V[g].T @ V[g]
-            assert torch.allclose(VtV, torch.eye(8), atol=1e-4)

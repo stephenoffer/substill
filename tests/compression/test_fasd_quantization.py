@@ -7,20 +7,8 @@ import torch.nn as nn
 
 from substill.compression.quantization import (
     QuantizedLinear,
-    _group_dequantize,
-    _group_quantize,
     quantize_student,
 )
-
-
-def test_group_quantize_roundtrip_int4():
-    torch.manual_seed(0)
-    W = torch.randn(8, 16) * 3.0
-    q, scale, _ = _group_quantize(W, bits=4, group_size=8)
-    W_hat = _group_dequantize(q, scale, group_size=8)
-    err = (W - W_hat).abs().max().item()
-    # int4 quantization over narrow groups should be within ~max/8 per element.
-    assert err < 2.0
 
 
 def test_quantize_student_replaces_linears():

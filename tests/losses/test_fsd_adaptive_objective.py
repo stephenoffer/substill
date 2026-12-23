@@ -9,7 +9,6 @@ from substill.losses.generative_kd import (
     PlateauDetector,
     adaptive_skew_kl,
     skew_kl,
-    unified_token_weights,
 )
 
 
@@ -77,46 +76,6 @@ def test_adaptive_skew_kl_with_mask():
     out_masked = adaptive_skew_kl(s, t, mask=mask)
     assert torch.isfinite(out_full)
     assert torch.isfinite(out_masked)
-
-
-def test_unified_token_weights_shape_and_average():
-    torch.manual_seed(0)
-    s = torch.randn(3, 4, 16)
-    t = torch.randn(3, 4, 16)
-    w = unified_token_weights(s, t)
-    assert w.shape == (3, 4)
-    # Normalised: mean is 1.
-    assert pytest.approx(w.mean().item(), abs=1e-5) == 1.0
-
-
-def test_unified_token_weights_zero_when_distributions_equal():
-    """Identical distributions → zero TV distance → zero weights."""
-    V = 8
-    logits = torch.randn(1, 3, V)
-    w = unified_token_weights(logits, logits, normalise=False)
-    assert torch.allclose(w, torch.zeros(1, 3), atol=1e-6)
-
-
-def test_unified_token_weights_high_when_disagreement_large():
-    """High weights when both teacher entropy is non-trivial AND TV is high.
-
-    With near-uniform teacher (high H_t) and a confident student that disagrees,
-    we expect a large weight. With agreeing distributions, weight = 0.
-    """
-    V = 8
-    # Teacher: moderately mixed (entropy ≈ log(2) for two modes).
-    t = torch.zeros(1, 2, V)
-    t[..., 0] = 1.5
-    t[..., V - 1] = 1.5
-    # Student: confidently peaked at 0 → strong disagreement on the V-1 mass.
-    s = torch.zeros(1, 2, V)
-    s[..., 0] = 5.0
-
-    w_disagree = unified_token_weights(s, t, normalise=False)
-    w_agree = unified_token_weights(t, t, normalise=False)
-    assert w_disagree.mean() > w_agree.mean() + 1e-3, (
-        f"disagree weight {w_disagree.mean().item():.3e} vs agree {w_agree.mean().item():.3e}"
-    )
 
 
 def test_plateau_detector_does_not_fire_during_warmup():

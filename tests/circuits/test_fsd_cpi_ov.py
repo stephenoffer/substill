@@ -1,29 +1,36 @@
 """Tests for circuit-preserving init (CPSD Phase 2-CPI): OV circuit + block-diag basis."""
 
 import torch
-
-from substill.compression.absorbed_init import absorbed_weight
-from substill.compression.cpi import block_diagonal_basis, ov_circuit_residual
+from torch import Tensor
 
 
-def test_block_diagonal_basis_shape_and_orthogonality():
-    torch.manual_seed(0)
-    G, d_h = 2, 8
-    bases = torch.stack([torch.linalg.qr(torch.randn(d_h, d_h))[0] for _ in range(G)])
-    head_groups = [0, 0, 1, 1]  # 4 heads, 2 per group
-    V = block_diagonal_basis(bases, head_groups, keep=4)
-    assert V.shape == (4 * d_h, 4 * 4)
-    # Columns orthonormal (blocks have disjoint row support so cross-blocks are 0).
-    gram = V.T @ V
-    assert torch.allclose(gram, torch.eye(V.shape[1]), atol=1e-5)
+# Measurement helper kept with the tests that use it (no library code calls it).
+@torch.no_grad()
+def ov_circuit_residual(
+    W_O: Tensor,
+    W_V: Tensor,
+    V_v: Tensor,
+    V_o: Tensor | None = None,
+) -> float:
+    """Relative Frobenius error of the OV operator under (V_v, V_o) absorption.
 
+    The teacher OV operator is ``M = W_O @ W_V``. Under absorption it becomes
+    ``M' = W_O V_o V_o^T  ·  V_v V_v^T W_V``. With the **shared** basis
+    (``V_o = V_v``) this is ``W_O P W_V`` with ``P = V V^T`` (one projector); with
+    independent bases the two projectors do not cancel. Returns ``||M - M'|| / ||M||``.
 
-def test_block_diagonal_per_head_rank():
-    torch.manual_seed(1)
-    G, d_h = 2, 8
-    bases = torch.stack([torch.linalg.qr(torch.randn(d_h, d_h))[0] for _ in range(G)])
-    V = block_diagonal_basis(bases, [0, 1], keep=[3, 5])
-    assert V.shape == (2 * d_h, 3 + 5)
+    Shapes: ``W_O (d, d_h)``, ``W_V (d_h, d)``, ``V_v (d_h, k)``, ``V_o (d, ?)`` —
+    for the value circuit ``V_o`` lives in the same ``d_h`` value space as ``V_v``
+    (the head/value space), so pass ``V_o`` with first dim ``d_h``; default
+    ``V_o = V_v`` (shared).
+    """
+    if V_o is None:
+        V_o = V_v
+    M = W_O @ W_V  # (d, d)
+    P_v = V_v @ V_v.T  # (d_h, d_h)
+    P_o = V_o @ V_o.T  # (d_h, d_h)
+    M_approx = (W_O @ P_o) @ (P_v @ W_V)
+    return float((M - M_approx).norm() / M.norm().clamp_min(1e-9))
 
 
 def test_shared_basis_preserves_ov_circuit_better_than_disjoint():
@@ -53,17 +60,3 @@ def test_shared_basis_preserves_ov_circuit_better_than_disjoint():
     assert disjoint > 3 * shared, (
         f"shared ({shared}) should beat disjoint ({disjoint}) substantially"
     )
-
-
-def test_block_diag_basis_usable_as_absorbed_v_out():
-    # The block-diagonal basis is a valid V_out for absorbed_weight.
-    torch.manual_seed(3)
-    G, d_h = 2, 6
-    H = 4
-    bases = torch.stack([torch.linalg.qr(torch.randn(d_h, d_h))[0] for _ in range(G)])
-    V_out = block_diagonal_basis(bases, [0, 0, 1, 1], keep=3)  # (24, 12)
-    d_in = 20
-    W_T = torch.randn(H * d_h, d_in)  # (24, 20) fused proj
-    V_in = torch.linalg.qr(torch.randn(d_in, 10))[0]
-    W_S = absorbed_weight(W_T, V_in, V_out, layout="linear")
-    assert W_S.shape == (12, 10)  # (k_out, k_in)

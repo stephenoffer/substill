@@ -8,7 +8,6 @@ import torch
 
 from substill.api import BranchProfile, TeacherProfile
 from substill.compression.width_pruner import (
-    contiguous_layer_mapping,
     plan_progressive_stages,
     profile_to_student_config,
 )
@@ -101,18 +100,3 @@ def test_plan_progressive_stages_returns_monotone_chain():
         assert s.hidden_size <= last
         last = s.hidden_size
     assert stages[-1].hidden_size == target.hidden_size
-
-
-def test_contiguous_layer_mapping_tail():
-    m = contiguous_layer_mapping(12, 6, "contiguous_tail")
-    assert m == [0, 1, 2, 3, 4, 5]
-
-
-def test_contiguous_layer_mapping_middle():
-    m = contiguous_layer_mapping(12, 6, "contiguous_middle")
-    # Keep 3 from start + 3 from end
-    assert len(m) == 6
-    assert m[:3] == [0, 1, 2]
-    assert m[-1] == 11
-    # No scattered drops: chosen indices are at the ends.
-    assert max(m[:3]) < min(m[3:])

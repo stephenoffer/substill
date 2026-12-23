@@ -18,8 +18,7 @@ Three backends:
     ``U in R^{C x k}`` with periodic QR re-orthogonalization.
 
 All three estimate the principal subspace of the **centered** covariance, so they agree on
-data with a non-zero mean. :func:`auto_backend` suggests a backend for a channel count;
-:func:`substill.profile` currently always uses the exact covariance.
+data with a non-zero mean. :func:`substill.profile` always uses the exact covariance.
 """
 
 from __future__ import annotations
@@ -206,13 +205,4 @@ class StreamingPCA:
         raise ValueError(f"StreamingPCA.update: expected 2/3/4D tensor, got {tuple(x.shape)}")
 
 
-def auto_backend(channels: int, teacher_params: int | None = None) -> Backend:
-    """Choose a backend based on channel count and teacher size."""
-    if channels >= 1024:
-        return "randomized"
-    if teacher_params is not None and teacher_params >= 1_000_000_000:
-        return "randomized"
-    return "exact"
-
-
-__all__ = ["StreamingPCA", "Backend", "auto_backend"]
+__all__ = ["StreamingPCA", "Backend"]

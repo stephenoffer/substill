@@ -90,40 +90,10 @@ def rope_aware_basis(cov: Tensor, keep_planes: int) -> Tensor:
     return V
 
 
-@torch.no_grad()
-def qk_score_residual(
-    q: Tensor,
-    k: Tensor,
-    V: Tensor,
-    *,
-    positions: Tensor | None = None,
-    base: float = 10000.0,
-) -> float:
-    """Relative Frobenius error of QK scores under basis ``V``, optionally POST-RoPE.
-
-    q, k : (T, d_h). V : (d_h, r) shared basis (projector ``P = V V^T``). If
-    ``positions`` is given, RoPE is applied to both teacher and student q/k before
-    scoring (the test the old ``attention_score_residual`` omitted). The student
-    projects pre-RoPE (as absorbed init does) then applies RoPE.
-    """
-    P = V @ V.T
-    if positions is None:
-        q_t, k_t, q_s, k_s = q, k, q @ P, k @ P
-    else:
-        q_t = apply_rope(q, positions, base)
-        k_t = apply_rope(k, positions, base)
-        q_s = apply_rope(q @ P, positions, base)
-        k_s = apply_rope(k @ P, positions, base)
-    S_t = q_t @ k_t.T
-    S_s = q_s @ k_s.T
-    return float((S_t - S_s).norm() / S_t.norm().clamp_min(1e-9))
-
-
 __all__ = [
     "rotate_half",
     "rope_cos_sin",
     "apply_rope",
     "plane_energy",
     "rope_aware_basis",
-    "qk_score_residual",
 ]

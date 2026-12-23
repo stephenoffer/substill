@@ -15,12 +15,10 @@ import torch
 import torch.nn as nn
 
 from substill.profiling.gamma_fold import (
-    FoldEdge,
     fold_gpt2,
     fold_llama,
     fold_pair,
     fold_shared_norm,
-    make_folded_copy,
 )
 
 
@@ -149,34 +147,6 @@ def test_fold_shared_norm_three_consumers_preserves_each():
     assert torch.allclose(folded.norm.weight, torch.ones(d), atol=1e-6)
 
 
-def test_make_folded_copy_does_not_modify_original():
-    torch.manual_seed(0)
-    d = 8
-    ln = nn.LayerNorm(d)
-    with torch.no_grad():
-        ln.weight.copy_(torch.randn(d) + 1.0)
-    linear = nn.Linear(d, 4)
-
-    class Wrap(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.ln = ln
-            self.linear = linear
-
-        def forward(self, x):
-            return self.linear(self.ln(x))
-
-    m = Wrap()
-    gamma_before = m.ln.weight.detach().clone()
-
-    edges = [FoldEdge("ln", "linear")]
-    folded = make_folded_copy(m, edges)
-    # Original untouched.
-    assert torch.allclose(m.ln.weight, gamma_before)
-    # Copy was folded.
-    assert torch.allclose(folded.ln.weight, torch.ones(d), atol=1e-6)
-
-
 def test_fold_gpt2_full_model_preserves_output():
     """End-to-end on a tiny HF GPT-2: folding must not change logits."""
     pytest.importorskip("transformers")
@@ -267,28 +237,3 @@ def test_fold_llama_full_model_preserves_output():
             torch.ones_like(layer.post_attention_layernorm.weight),
             atol=1e-6,
         )
-
-
-def test_llama_fold_edges_preserve_the_model_through_make_folded_copy():
-    """Edges sharing a norm (q/k/v) must each absorb the original gamma."""
-    transformers = pytest.importorskip("transformers")
-    from substill.profiling.gamma_fold import llama_fold_edges
-
-    torch.manual_seed(0)
-    cfg = transformers.LlamaConfig(
-        vocab_size=50,
-        hidden_size=16,
-        intermediate_size=32,
-        num_hidden_layers=2,
-        num_attention_heads=4,
-        num_key_value_heads=4,
-        max_position_embeddings=32,
-    )
-    m = transformers.LlamaForCausalLM(cfg).eval()
-    for layer in m.model.layers:
-        layer.input_layernorm.weight.data.uniform_(0.5, 1.5)
-        layer.post_attention_layernorm.weight.data.uniform_(0.5, 1.5)
-    folded = make_folded_copy(m, llama_fold_edges(m))
-    x = torch.randint(0, 50, (2, 7))
-    with torch.no_grad():
-        assert torch.allclose(m(x).logits, folded(x).logits, atol=1e-5)
