@@ -9,6 +9,8 @@ from __future__ import annotations
 import pytest
 import torch
 
+from tests.helpers import lm_batches
+
 
 def _tiny_llama(n_layer=2, hidden=32, heads=4, kv=2):
     try:
@@ -21,10 +23,7 @@ def _tiny_llama(n_layer=2, hidden=32, heads=4, kv=2):
     return LlamaForCausalLM(cfg)
 
 
-def _loader(n=8, B=2, T=8, vocab=64):
-    torch.manual_seed(0)
-    return [{"input_ids": torch.randint(5, vocab - 1, (B, T)),
-             "attention_mask": torch.ones(B, T, dtype=torch.long)} for _ in range(n)]
+_loader = lm_batches
 
 
 def test_llama_cpsd_conversion_preserves_forward_gqa():

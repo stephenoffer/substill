@@ -4,10 +4,7 @@ import torch.nn as nn
 
 from substill.compression.factored_linear import TeacherFactoredLinear
 from substill.training.stiefel_optim import StiefelAdam, stiefel_param_groups
-
-
-def _orthonormal(d, k):
-    return torch.linalg.qr(torch.randn(d, k))[0]
+from tests.helpers import orthonormal as _orthonormal
 
 
 def test_full_rank_reproduces_teacher_exactly():

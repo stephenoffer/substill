@@ -5,35 +5,20 @@ manifold-training conversion preserves the student forward at swap-in, then trai
 """
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
+from tests.helpers import lm_batches, tiny_gpt2
 
-def _toy_gpt2(n_layer=2, n_embd=32, n_head=4):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(vocab_size=64, n_positions=16, n_embd=n_embd,
-                     n_layer=n_layer, n_head=n_head, n_inner=4 * n_embd)
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
+_toy_gpt2 = tiny_gpt2
 
 
-def _loader(n=8, B=2, T=8, vocab=64):
-    torch.manual_seed(0)
-    out = []
-    for _ in range(n):
-        tok = torch.randint(5, vocab - 1, (B, T))
-        out.append({"input_ids": tok, "labels": tok,
-                    "attention_mask": torch.ones(B, T, dtype=torch.long)})
-    return out
+_loader = partial(lm_batches, labels=True)
 
 
 def test_pipeline_builds_and_distills_gpt2():
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
     import substill
 
     pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
@@ -58,8 +43,6 @@ def test_pipeline_builds_and_distills_gpt2():
 
 def test_cpsd_conversion_preserves_forward_then_trains():
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
     import substill
     from substill.compression.factored_linear import TeacherFactoredLinear
     from substill.training.stiefel_optim import stiefel_param_groups

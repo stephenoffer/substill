@@ -8,7 +8,8 @@ failure mode observed in practice.
 
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
 from substill.compression.absorbed_init import (
@@ -17,23 +18,9 @@ from substill.compression.absorbed_init import (
     absorbed_linear_init,
     absorbed_weight,
 )
+from tests.helpers import tiny_gpt2
 
-
-def _toy_gpt2(n_layer=2, n_embd=16, n_head=2, vocab=40, n_pos=16):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(
-        vocab_size=vocab,
-        n_positions=n_pos,
-        n_embd=n_embd,
-        n_layer=n_layer,
-        n_head=n_head,
-        n_inner=4 * n_embd,
-    )
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
+_toy_gpt2 = partial(tiny_gpt2, vocab=40, n_embd=16, n_head=2)
 
 
 def _populate_optim_state(student, optimizer, loader, n_steps=5):
@@ -57,8 +44,6 @@ def _make_loader(vocab=40, T=8, B=2, n=8):
 
 def test_embedding_pra_resets_step_and_zeros_state():
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
 
     import substill
     from substill.training.reabsorb import reabsorb_gpt2
@@ -103,8 +88,6 @@ def test_embedding_pra_first_post_reabsorb_step_does_not_explode():
     """End-to-end: a real optimizer.step after reabsorb produces a small Δ on
     the embeddings, not a 10^8x blowup. Pre-fix this would be ~lr/eps≈1e3+."""
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
 
     import substill
     from substill.training.reabsorb import reabsorb_gpt2

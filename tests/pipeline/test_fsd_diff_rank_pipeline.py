@@ -7,31 +7,20 @@ against the KD loss, then hardens + folds to a plain-nn.Linear student for infer
 """
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
 from substill.compression.factored_linear import (
     GatedFactoredLinear,
     TeacherFactoredLinear,
 )
+from tests.helpers import lm_batches, tiny_gpt2
+
+_toy_gpt2 = tiny_gpt2
 
 
-def _toy_gpt2(n_layer=2, n_embd=32, n_head=4):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(vocab_size=64, n_positions=16, n_embd=n_embd,
-                     n_layer=n_layer, n_head=n_head, n_inner=4 * n_embd)
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
-
-
-def _loader(n=8, B=2, T=8, vocab=64):
-    torch.manual_seed(0)
-    return [{"input_ids": (tok := torch.randint(5, vocab - 1, (B, T))),
-             "labels": tok, "attention_mask": torch.ones(B, T, dtype=torch.long)}
-            for _ in range(n)]
+_loader = partial(lm_batches, labels=True)
 
 
 def test_gated_factored_linear_fold_matches_soft_forward():
@@ -56,8 +45,6 @@ def test_gated_factored_linear_fold_matches_soft_forward():
 
 def test_pipeline_diff_rank_trains_hardens_and_folds():
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
     import substill
 
     pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(

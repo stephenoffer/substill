@@ -7,27 +7,19 @@ covariances for identical inputs.
 
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
 from substill.autodetect import BranchSpec
 from substill.profiling.activation_capture import ActivationCaptureEngine, BranchCaptureEngine
+from tests.helpers import tiny_gpt2
 
-
-def _toy_gpt2():
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(vocab_size=30, n_positions=16, n_embd=16, n_layer=2, n_head=2, n_inner=32)
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
+_toy_gpt2 = partial(tiny_gpt2, vocab=30, n_embd=16, n_head=2, n_inner=32)
 
 
 def test_fasd_residual_covariance_matches_asd():
     model = _toy_gpt2()
-    if model is None:
-        pytest.skip("transformers not installed")
     model.eval()
 
     torch.manual_seed(0)

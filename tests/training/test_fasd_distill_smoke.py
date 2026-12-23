@@ -2,31 +2,17 @@
 
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
+from tests.helpers import tiny_gpt2
 
-def _toy_gpt2(n_layer=2, n_embd=16, n_head=2):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(
-        vocab_size=40,
-        n_positions=16,
-        n_embd=n_embd,
-        n_layer=n_layer,
-        n_head=n_head,
-        n_inner=4 * n_embd,
-    )
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
+_toy_gpt2 = partial(tiny_gpt2, vocab=40, n_embd=16, n_head=2)
 
 
 def test_distill_driver_runs_end_to_end():
     teacher = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
-    if teacher is None:
-        pytest.skip("transformers not installed")
     # Student is a second GPT-2 with the same config — keeps shapes aligned
     # without needing absorbed_init here (that has its own test).
     student = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
@@ -63,8 +49,6 @@ def test_distill_lr_schedule_warmup_then_decay():
     """Lock the M1 LR-scheduler change in: lr ramps up during warmup, then
     decays toward zero by the end of training."""
     teacher = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
-    if teacher is None:
-        pytest.skip("transformers not installed")
     student = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
 
     torch.manual_seed(0)

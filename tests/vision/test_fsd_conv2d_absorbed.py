@@ -15,10 +15,7 @@ import torch
 import torch.nn as nn
 
 from substill.compression.absorbed_init import absorbed_linear_init, absorbed_weight
-
-
-def _orthonormal(d, k):
-    return torch.linalg.qr(torch.randn(d, k))[0][:, :k]
+from tests.helpers import orthonormal as _orthonormal
 
 
 def test_conv2d_full_rank_reproduces_teacher():

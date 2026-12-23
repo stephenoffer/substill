@@ -16,25 +16,13 @@ drove training to NaN.
 
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
+from tests.helpers import tiny_gpt2
 
-def _toy_gpt2(n_layer=2, n_embd=32, n_head=4):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(
-        vocab_size=64,
-        n_positions=32,
-        n_embd=n_embd,
-        n_layer=n_layer,
-        n_head=n_head,
-        n_inner=4 * n_embd,
-    )
-    cfg.pad_token_id = 0
-    return GPT2LMHeadModel(cfg)
+_toy_gpt2 = partial(tiny_gpt2, positions=32)
 
 
 def _shift_ce(logits, labels):
@@ -55,8 +43,6 @@ def test_absorbed_init_composed_student_ppl_is_sane():
     teacher's PPL.
     """
     teacher = _toy_gpt2()
-    if teacher is None:
-        pytest.skip("transformers not installed")
     teacher.eval()
 
     import substill
@@ -401,8 +387,6 @@ def test_gpt2_absorb_full_size_reproduces_teacher():
     # student isn't bumped up; if it's bumped, absorbed init has to project
     # into a different shape and reproduction is no longer expected.
     teacher = _toy_gpt2(n_layer=2, n_embd=64, n_head=4)
-    if teacher is None:
-        pytest.skip("transformers not installed")
 
     from substill.api import BranchProfile, TeacherProfile
     branches = []

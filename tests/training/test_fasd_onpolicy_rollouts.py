@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
+from functools import partial
+
 import torch
 
 from substill.training.onpolicy import (
@@ -11,17 +12,9 @@ from substill.training.onpolicy import (
     RolloutBatch,
     generate_rollouts,
 )
+from tests.helpers import tiny_gpt2
 
-
-def _toy_gpt2():
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError:
-        return None
-    cfg = GPT2Config(vocab_size=30, n_positions=16, n_embd=16, n_layer=2, n_head=2, n_inner=32)
-    cfg.pad_token_id = 0
-    model = GPT2LMHeadModel(cfg)
-    return model
+_toy_gpt2 = partial(tiny_gpt2, vocab=30, n_embd=16, n_head=2, n_inner=32)
 
 
 def test_replay_buffer_fifo_eviction():
@@ -63,8 +56,6 @@ def test_hybrid_collator_draws_from_both_sources():
 
 def test_generate_rollouts_basic_shapes():
     model = _toy_gpt2()
-    if model is None:
-        pytest.skip("transformers not installed")
     prompts = torch.tensor([[1, 2, 3], [4, 5, 6]])
     batch = generate_rollouts(model, prompts, max_new_tokens=4, temperature=0.5, top_p=1.0)
     assert batch.sequences.shape[0] == 2
