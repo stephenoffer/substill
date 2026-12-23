@@ -454,7 +454,7 @@ def gap_fit_llama(teacher, student, V: Tensor, calib, *, ridge: float = 1e-4,
     On GPT-2 the analogous fit is *harmful* (docs/init_findings.md §4, §4c): there,
     approximating the teacher better makes the distilled student worse. §10 shows that
     inversion is a LayerNorm+tied-embedding artifact, so on an RMSNorm model the fit
-    should help. That is the prediction `scripts/llama_gapfit.py` tests.
+    should help; ``docs/init_findings.md`` reports how that prediction was tested.
 
     Returns the per-block relative residual drift after fitting. Mutates ``student``.
     """

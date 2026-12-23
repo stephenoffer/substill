@@ -3,10 +3,11 @@
 The one verified, recommended method is **Learned Restriction Distillation (LRD)**:
 parameterize the compressed student as an exact restriction ``W_s = V^T W_T V`` of the
 teacher and train the residual-stream projection ``V`` on the Stiefel manifold against
-the KD loss, through the whole network. It beats the strongest frozen-basis baseline by
-6.8% PPL at ~6 sigma on ``JackFram/llama-160m`` (n=3), a win that holds at matched
-wall-clock and grows with teacher scale. Full study and honest scope:
-``docs/learned_restriction.md``.
+the KD loss, through the whole network. On ``JackFram/llama-160m`` compressed 3.07x it
+beats the strongest frozen-basis baseline by 5.0% PPL (n=6, every seed beating every
+baseline seed) at the earlier default learning rate, and by 2.7% with both tuned; the
+earlier claim that the margin grows with scale was withdrawn. Full study and honest scope:
+``docs/learned_restriction.md``; current numbers: ``docs/capacity_audit.md``.
 
 Recommended entry point — the one-call LRD API (Llama-family decoders)::
 

@@ -101,9 +101,10 @@ def test_pipeline_returns_matched_width_student():
                                     finetune_steps=3, device="cpu", val_loader=train[:1])
     assert out["final_top1"] is not None
     # every compressed bottleneck kept half (rounded) of its inner channels
-    for info in out["info"].values():
-        if info["s_width"] != info["width"]:
-            assert info["s_width"] == max(1, round(info["width"] * 0.5))
+    narrowed = [i for i in out["info"].values() if i["s_width"] != i["width"]]
+    assert narrowed, "no bottleneck was narrowed"
+    for info in narrowed:
+        assert info["s_width"] == max(1, round(info["width"] * 0.5))
 
 
 def test_gating_trains_weights_and_leaves_the_teacher_as_it_was():

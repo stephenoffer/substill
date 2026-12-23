@@ -1,6 +1,6 @@
 """FSDPipeline: a composable public API for the full CPSD/FSD pipeline.
 
-Previously the end-to-end pipeline lived only inside ``scripts/distill_llama32_fsd.py``
+Previously the end-to-end pipeline lived only inside ``scripts/fsd/distill_llama32_fsd.py``
 (a 478-line script), so there was no way to run FSD/CPSD programmatically without
 copy-pasting. ``FSDPipeline`` wraps the existing, tested stages —
 :func:`substill.profile`, :func:`substill.build_student`, :func:`substill.distill` — and threads

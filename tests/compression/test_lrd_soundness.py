@@ -159,6 +159,26 @@ def test_the_prefix_rule_is_coherent_for_every_gqa_geometry():
     assert checked > 500, f"expected a broad sweep, only checked {checked} geometries"
 
 
+def test_check_head_geometry_accepts_whole_groups_and_rejects_the_rest():
+    """The guard itself: whole kv groups pass, anything that would re-pair heads raises."""
+    from types import SimpleNamespace
+
+    from substill.compression.llama_absorb import check_head_geometry
+
+    for heads, kv_heads in ((8, 8), (8, 4), (8, 2), (32, 8), (12, 3)):
+        teacher = SimpleNamespace(config=SimpleNamespace(num_attention_heads=heads,
+                                                         num_key_value_heads=kv_heads))
+        group = heads // kv_heads
+        for n_kv in range(1, kv_heads + 1):
+            check_head_geometry(teacher, group * n_kv, n_kv)          # whole groups: fine
+            for n_head in range(1, heads + 1):
+                if n_head != group * n_kv:
+                    with pytest.raises(ValueError):
+                        check_head_geometry(teacher, n_head, n_kv)
+        with pytest.raises(ValueError, match="out of range"):
+            check_head_geometry(teacher, heads + group, kv_heads + 1)
+
+
 def test_restricted_attention_matches_the_teacher_s_kept_heads_under_gqa():
     """Functional proof, at full width, that the kept heads compute what the teacher's do.
 

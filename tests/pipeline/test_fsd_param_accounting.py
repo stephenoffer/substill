@@ -96,12 +96,9 @@ def test_count_per_edge_is_dict():
 
 
 def test_breakdown_on_real_gpt2_small_smoke():
-    """Smoke test on an actual HF GPT-2 small (125M)."""
-    pytest = __import__("pytest")
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except Exception:
-        pytest.skip("transformers not available")
+    """Smoke test on a small HF GPT-2 (2 layers)."""
+    pytest.importorskip("transformers")
+    from transformers import GPT2Config, GPT2LMHeadModel
     cfg = GPT2Config(
         vocab_size=512, n_embd=64, n_layer=2, n_head=4, n_inner=128, n_positions=64
     )

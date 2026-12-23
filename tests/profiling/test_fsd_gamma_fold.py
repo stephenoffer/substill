@@ -179,10 +179,8 @@ def test_make_folded_copy_does_not_modify_original():
 
 def test_fold_gpt2_full_model_preserves_output():
     """End-to-end on a tiny HF GPT-2: folding must not change logits."""
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except Exception:
-        pytest.skip("transformers not available")
+    pytest.importorskip("transformers")
+    from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(0)
     cfg = GPT2Config(
@@ -222,10 +220,8 @@ def test_fold_gpt2_full_model_preserves_output():
 
 def test_fold_llama_full_model_preserves_output():
     """End-to-end on a tiny HF Llama: folding must not change logits."""
-    try:
-        from transformers import LlamaConfig, LlamaForCausalLM
-    except Exception:
-        pytest.skip("transformers not available")
+    pytest.importorskip("transformers")
+    from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
     cfg = LlamaConfig(

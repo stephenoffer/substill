@@ -12,8 +12,7 @@ in a transformer and where to hook it. For decoder-only LLMs we detect:
 
 :func:`autodetect_branches` tries registered detectors in order and
 returns the first non-empty match; :func:`autodetect_layers` returns
-the set of module names behind the branches (for compatibility with
-old :mod:`asd` call sites).
+the set of module names behind the branches.
 """
 
 from __future__ import annotations

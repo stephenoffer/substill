@@ -1,7 +1,7 @@
 """Exact global rank allocator under a parameter budget.
 
 The matched-compression search at
-[scripts/fasd_ablation.py:489-533](../../scripts/fasd_ablation.py)
+[scripts/fsd/fasd_ablation.py](../../scripts/fsd/fasd_ablation.py)
 binary-searches a single global ``arch_multiplier`` to hit a parameter target.
 This couples *all* edges to one scalar — it cannot increase the rank on a
 high-q FFN edge while decreasing it on a low-q attention edge. The result is

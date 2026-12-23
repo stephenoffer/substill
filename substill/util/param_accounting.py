@@ -1,6 +1,6 @@
 """Parameter accounting for distillation runs.
 
-The matched-compression search in [scripts/fasd_ablation.py](../../scripts/fasd_ablation.py)
+The matched-compression search in [scripts/fsd/fasd_ablation.py](../../scripts/fsd/fasd_ablation.py)
 counts via ``sum(p.numel())``, which silently double-counts shared parameters
 (tied LM head, shared embeddings) and gives no per-edge breakdown. The rank
 allocator needs per-edge cost to budget rank assignments, so we centralize

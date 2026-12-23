@@ -103,7 +103,7 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     # ``mode="branch"``, which emits no ``block.residual`` branch at all, so the
     # loop above never finds one and every absorbed-init student built through
     # ``FSDPipeline`` has silently used identity truncation. Verified by
-    # ``tests/test_seq_absorb.py::test_profile_default_yields_identity_residual_basis``.
+    # ``tests/compression/test_seq_absorb.py::test_profile_default_yields_identity_residual_basis``.
     #
     # We keep identity truncation as the behavior because it measured best of the
     # bases we tried: after matched distillation it beats variance-ranked channel
@@ -321,7 +321,7 @@ def _col_basis(profile, branch_name: str, cols_needed: int) -> Tensor:
     """Return the top ``cols_needed`` eigenvectors of branch ``branch_name``.
 
     ``principal_components`` is stored as the full ``(C, C)`` descending
-    eigenvector matrix (api.py:222-225), so for any ``cols_needed <= C`` we
+    eigenvector matrix (see ``substill.api.profile``), so for any ``cols_needed <= C`` we
     slice directly from the teacher's PCA — no random padding needed. The
     ``_pad_cols_orthogonal`` fallback only triggers if a future caller asks
     for more columns than the branch's channel count, which a sensible
@@ -541,7 +541,8 @@ def build_student(
     """Construct a compressed student from a teacher profile.
 
     ``rank_map`` (optional): per-branch rank dict produced by
-    :func:`substill.compression.rank_allocator.allocate_ranks`. When provided,
+    :func:`substill.compression.rank_allocator.allocate_ranks` (not the top-level
+    ``substill.allocate_ranks``, which allocates attention-route ranks). When provided,
     overrides each branch's stored ``behavioral_rank`` and disables
     ``arch_multiplier`` scaling — the rank-map already encodes the budget (and its
     head geometry, so ``preserve_head_dim`` is ignored).

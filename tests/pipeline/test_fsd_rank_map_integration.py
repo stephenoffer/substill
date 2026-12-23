@@ -49,7 +49,7 @@ def test_rank_map_overrides_residual_branch():
         rank_map={"transformer.h.0.block.residual": 64},
     )
     # hidden_size should be derived from the overridden rank, not 256.
-    assert out.hidden_size <= 64 or out.hidden_size == 64
+    assert out.hidden_size == 64
 
 
 def test_rank_map_overrides_ffn_branches():

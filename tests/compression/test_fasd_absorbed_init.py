@@ -6,6 +6,7 @@ the teacher. Rank-k case: error bounded by tail eigenvalue mass.
 
 from __future__ import annotations
 
+import pytest
 import torch
 import torch.nn as nn
 
@@ -76,7 +77,6 @@ def test_absorbed_weight_rank_k_approximates_teacher_within_tail():
     # Reconstruct approximate W by expanding back.
     W_approx = W_s @ V_in.T
     err = float((W - W_approx).norm().item())
-    # Allow slack because S is a concatenation that does not exactly
-    # match the singular spectrum of W — the test just asserts that the
-    # error is small relative to the teacher norm.
-    assert err < float(W.norm().item())
+    # W is built from its exact SVD and V_in spans its top-8 right singular vectors, so the
+    # error is exactly the norm of the discarded singular values (Eckart-Young).
+    assert err == pytest.approx(float(S[k_in:].norm()), rel=1e-4)

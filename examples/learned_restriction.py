@@ -6,9 +6,10 @@ teacher, with the residual-stream projection ``V`` trained on the Stiefel manifo
 against the KD loss. The student folds to a plain ``LlamaForCausalLM`` with zero
 inference overhead.
 
-This is the verified method (docs/learned_restriction.md); on real teachers it beats the
-strongest frozen-basis baseline by ~6.8% PPL. Here we just confirm the machinery runs and
-that the folded student reproduces the trained restriction.
+This is the verified method (docs/learned_restriction.md); on Llama-160M it beats the same
+student with a frozen SVD basis by 2.7% PPL with both tuned, and beats prune-then-distill on
+every seed (docs/capacity_audit.md). Here we just confirm the machinery runs and that the
+folded student reproduces the trained restriction.
 
 Run:
     python examples/learned_restriction.py

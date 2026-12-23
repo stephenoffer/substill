@@ -78,7 +78,7 @@ Four findings worth keeping, all counter to the intuition that motivated this:
    Pinned by ``tests/test_seq_absorb.py::test_graft_targets_are_not_double_normalized``.
 
 4. **What absorbed init carries is weight *alignment*, not spectrum**
-   (``scripts/why_absorbed.py``, n=3). Permuting each block matrix's rows and columns
+   (``scripts/analysis/why_absorbed.py``, n=3). Permuting each block matrix's rows and columns
    preserves its singular values and its entire entry multiset exactly, and costs
    161.0 -> 301.3 PPL. Replacing the matrices with random ones carrying the teacher's
    exact singular values gives 314.0; replacing them with Gaussians matched only in
@@ -91,7 +91,7 @@ Four findings worth keeping, all counter to the intuition that motivated this:
 Everything here is an *initialization*: the output is a stock ``GPT2LMHeadModel``
 with plain ``nn.Linear``/``Conv1D`` weights and zero inference overhead. The module
 is retained because these are reproducible negative results with a working harness,
-not because the mechanism is recommended. ``scripts/bench.py`` regenerates the table;
+not because the mechanism is recommended. ``scripts/analysis/bench.py`` regenerates the table;
 ``docs/init_findings.md`` has the full write-up.
 
 Use ``absorb_gpt2`` (no fit). ``sequential_absorb_gpt2`` and
