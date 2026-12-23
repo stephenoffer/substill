@@ -672,18 +672,9 @@ def _run_rung(args, config, result_path: str) -> None:
     teacher_ppl = _eval_ppl(teacher, loaders["val"], args.device)
     _stage("eval_done", stage_t)
 
-    # Map the rung's objective knob onto the driver's (schedule, loss_objective).
-    # "schedule" → use default_schedule (gram→cka→procrustes).
-    # "gram"|"cka"|"procrustes" → no schedule, single objective throughout.
-    schedule = None
-    use_default = False
-    if config["objective"] == "schedule":
-        schedule = substill.default_schedule()
-        loss_objective = "procrustes"
-        use_default = True
-    else:
-        loss_objective = config["objective"]
-        use_default = False
+    # Map the rung's objective knob onto the driver: "schedule" is the default
+    # gram→cka→procrustes schedule; "gram"|"cka"|"procrustes" trains that one objective.
+    loss_objective = None if config["objective"] == "schedule" else config["objective"]
 
     # Rollout prompts for on-policy stage.
     rollout_prompts = None
@@ -703,9 +694,7 @@ def _run_rung(args, config, result_path: str) -> None:
         loaders["train"],
         profile=profile,
         val_loader=loaders["val"],
-        schedule=schedule,
         loss_objective=loss_objective,
-        _use_default_schedule=use_default,
         generative_kd=config["generative_kd"],
         total_steps=args.total_steps,
         lr=args.lr,

@@ -234,8 +234,8 @@ class F_ASDLoss(nn.Module):
         ``(0.01, 0.001)`` matches the design brief.
     instability_weights
         Optional dict ``branch_name -> [0, 1]`` multiplier on the
-        per-branch loss contribution. Used by the driver's
-        ``instability_downweight`` path.
+        per-branch loss contribution, e.g. derived from
+        :func:`substill.profiling.stability.bootstrap_principal_angles`.
     """
 
     def __init__(

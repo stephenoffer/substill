@@ -116,9 +116,7 @@ print(result.best_metric, result.teacher_metric)
 
 For teachers with `hidden_size >= 1024` or `> 1B` parameters,
 `fasd.profile` auto-selects the randomized-SVD backend of
-`StreamingPCA`. To use feature caching (KDFlow-style) and avoid
-rerunning the teacher for every feature-loss batch, pass
-`cache_teacher_features=True` to `fasd.distill`.
+`StreamingPCA`.
 
 ## Common pitfalls
 

@@ -74,3 +74,66 @@ def test_distill_lr_schedule_warmup_then_decay():
     # (scheduler.step() did not raise) and the model is still finite.
     p = next(result.student.parameters())
     assert torch.isfinite(p).all()
+
+
+def _pair_and_loader(n=4):
+    teacher, student = _toy_gpt2(), _toy_gpt2()
+    torch.manual_seed(0)
+    tokens = torch.randint(5, 30, (2, 8))
+    return teacher, student, [{"input_ids": tokens, "labels": tokens}] * n
+
+
+def test_loss_objective_trains_that_objective_instead_of_the_schedule(monkeypatch):
+    import substill
+    from substill.training import distill as driver
+
+    built = []
+    real = driver.F_ASDLoss
+
+    def spy(*a, **k):
+        built.append(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(driver, "F_ASDLoss", spy)
+    teacher, student, loader = _pair_and_loader()
+    substill.distill(teacher, student, loader, loss_objective="cka", total_steps=1, log_every=0)
+    substill.distill(teacher, student, loader, total_steps=1, log_every=0)
+    assert built[0]["schedule"] is None and built[0]["objective"] == "cka"
+    assert built[1]["schedule"] is not None  # neither given: the default schedule
+
+
+def test_reabsorbing_a_non_gpt2_student_is_refused_up_front():
+    """Re-absorption rotates GPT-2 weights; on a Llama it used to fail at every interval."""
+    import pytest
+
+    import substill
+
+    transformers = pytest.importorskip("transformers")
+    cfg = transformers.LlamaConfig(
+        vocab_size=40,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        max_position_embeddings=16,
+    )
+    teacher, student = transformers.LlamaForCausalLM(cfg), transformers.LlamaForCausalLM(cfg)
+    _, _, loader = _pair_and_loader()
+    with pytest.raises(ValueError, match="GPT-2"):
+        substill.distill(
+            teacher, student, loader, reabsorb_every_steps=1, total_steps=3, log_every=0
+        )
+
+
+def test_an_empty_train_loader_is_an_error_not_a_silent_stop():
+    import pytest
+
+    import substill
+
+    teacher, student, loader = _pair_and_loader()
+    prof = substill.profile(
+        teacher, loader, rank_tol=0.5, n_calib_batches=1, behavioral_calib_batches=1, max_rank=8
+    )
+    with pytest.raises(ValueError, match="no batches"):
+        substill.distill(teacher, student, [], profile=prof, total_steps=2, log_every=0)
