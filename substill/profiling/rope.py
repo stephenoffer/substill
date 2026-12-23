@@ -25,6 +25,7 @@ selection therefore keeps column **pairs** ``{p, p + d/2}``.
 The OV/value circuit carries no RoPE, so it uses the free cross-plane shared basis in
 :mod:`substill.compression.cpi` — only the QK projections need this module.
 """
+
 from __future__ import annotations
 
 import torch
@@ -34,7 +35,7 @@ from torch import Tensor
 def rotate_half(x: Tensor) -> Tensor:
     """HF ``rotate_half``: (x1, x2) -> (-x2, x1) splitting the last dim in half."""
     d = x.shape[-1]
-    x1, x2 = x[..., : d // 2], x[..., d // 2:]
+    x1, x2 = x[..., : d // 2], x[..., d // 2 :]
     return torch.cat([-x2, x1], dim=-1)
 
 
@@ -42,8 +43,8 @@ def rope_cos_sin(positions: Tensor, d_h: int, base: float = 10000.0):
     """cos/sin tables (HF layout: freqs concatenated, not interleaved)."""
     half = d_h // 2
     inv_freq = base ** (-torch.arange(0, half, dtype=torch.float32) / half)
-    ang = positions[:, None].float() * inv_freq[None, :]      # (T, half)
-    emb = torch.cat([ang, ang], dim=-1)                        # (T, d_h)
+    ang = positions[:, None].float() * inv_freq[None, :]  # (T, half)
+    emb = torch.cat([ang, ang], dim=-1)  # (T, d_h)
     return emb.cos(), emb.sin()
 
 
@@ -82,7 +83,7 @@ def rope_aware_basis(cov: Tensor, keep_planes: int) -> Tensor:
         raise ValueError(f"keep_planes must be in (0, {half}], got {keep_planes}")
     energy = plane_energy(cov)
     kept = torch.sort(torch.argsort(energy, descending=True)[:keep_planes]).values
-    cols = torch.cat([kept, kept + half])         # rotate_half pairing
+    cols = torch.cat([kept, kept + half])  # rotate_half pairing
     V = torch.zeros(d_h, 2 * keep_planes, dtype=cov.dtype)
     for j, c in enumerate(cols.tolist()):
         V[c, j] = 1.0

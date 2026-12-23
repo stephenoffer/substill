@@ -17,6 +17,7 @@ counterpart of `RestrictedLlama.fold()`.
 This is to variance-selection what LRD is to PCA: the compression decision is made by the
 distillation objective itself, not by a proxy computed before training.
 """
+
 from __future__ import annotations
 
 import copy
@@ -105,8 +106,10 @@ def _harden_scores(gated: dict[str, GatedBottleneck]) -> dict[str, dict[str, Ten
     ones the hardened student keeps. This is the KD-chosen selection replacing the
     variance-chosen one.
     """
-    return {name: {"conv1": g.g1.detach().clone(), "conv2": g.g2.detach().clone()}
-            for name, g in gated.items()}
+    return {
+        name: {"conv1": g.g1.detach().clone(), "conv2": g.g2.detach().clone()}
+        for name, g in gated.items()
+    }
 
 
 def distill_gated_then_harden(
@@ -137,17 +140,43 @@ def distill_gated_then_harden(
     flags = [p.requires_grad for p in teacher.parameters()]
     try:
         teacher.requires_grad_(False)
-        return _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_steps,
-                                 lr, gate_lr, budget_weight, temperature, generative_kd, kd_fn,
-                                 tau, val_loader, device)
+        return _gate_then_harden(
+            teacher,
+            train_loader,
+            width_ratio,
+            gate_steps,
+            finetune_steps,
+            lr,
+            gate_lr,
+            budget_weight,
+            temperature,
+            generative_kd,
+            kd_fn,
+            tau,
+            val_loader,
+            device,
+        )
     finally:  # the caller's teacher keeps its own requires_grad flags
         for p, flag in zip(teacher.parameters(), flags, strict=True):
             p.requires_grad_(flag)
 
 
-def _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_steps, lr,
-                      gate_lr, budget_weight, temperature, generative_kd, kd_fn, tau,
-                      val_loader, device) -> dict:
+def _gate_then_harden(
+    teacher,
+    train_loader,
+    width_ratio,
+    gate_steps,
+    finetune_steps,
+    lr,
+    gate_lr,
+    budget_weight,
+    temperature,
+    generative_kd,
+    kd_fn,
+    tau,
+    val_loader,
+    device,
+) -> dict:
     # --- phase 1: gated full-width student, gates + weights trained against KD ---
     gstudent = copy.deepcopy(teacher).to(device).requires_grad_(True)  # teacher is frozen
     gated = install_channel_gates(gstudent, tau=tau)
@@ -156,8 +185,9 @@ def _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_s
     gate_ids = {id(p) for p in gate_params}
     weight_params = [p for p in gstudent.parameters() if id(p) not in gate_ids]
     opt = torch.optim.AdamW(
-        [{"params": weight_params, "lr": lr},
-         {"params": gate_params, "lr": gate_lr}], weight_decay=0.0)
+        [{"params": weight_params, "lr": lr}, {"params": gate_params, "lr": gate_lr}],
+        weight_decay=0.0,
+    )
     step = 0
     while step < gate_steps:
         start = step
@@ -180,16 +210,28 @@ def _gate_then_harden(teacher, train_loader, width_ratio, gate_steps, finetune_s
 
     # --- phase 2: harden to the target width, absorb, finetune ---
     from .resnet import distill_classifier
-    student, info = build_resnet_student(teacher, scores,  # it deep-copies the teacher
-                                         width_ratio=width_ratio, absorbed_init=True)
-    out = distill_classifier(teacher, student, train_loader, total_steps=finetune_steps,
-                             lr=lr, temperature=temperature, generative_kd=generative_kd,
-                             val_loader=val_loader, device=device)
+
+    student, info = build_resnet_student(
+        teacher,
+        scores,  # it deep-copies the teacher
+        width_ratio=width_ratio,
+        absorbed_init=True,
+    )
+    out = distill_classifier(
+        teacher,
+        student,
+        train_loader,
+        total_steps=finetune_steps,
+        lr=lr,
+        temperature=temperature,
+        generative_kd=generative_kd,
+        val_loader=val_loader,
+        device=device,
+    )
     return {
         "student": student,
         "params": int(sum(p.numel() for p in student.parameters())),
         "final_top1": out.get("student_top1"),
-        "gate_choice": {n: {"conv1": s["conv1"], "conv2": s["conv2"]}
-                        for n, s in scores.items()},
+        "gate_choice": {n: {"conv1": s["conv1"], "conv2": s["conv2"]} for n, s in scores.items()},
         "info": info,
     }

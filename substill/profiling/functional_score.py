@@ -104,8 +104,10 @@ class _GradHook:
             # Register a grad hook on the *output* tensor to grab the upstream grad
             # for the sliced region.
             if sliced.requires_grad:
+
                 def grad_cb(g):
                     self.captured_grad = g.detach()
+
                 sliced.register_hook(grad_cb)
 
         self._hook = module.register_forward_hook(fwd)

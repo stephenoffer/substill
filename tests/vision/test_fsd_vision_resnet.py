@@ -4,6 +4,7 @@ Validates the non-LLM path on a real (tiny) torchvision ResNet: full-width absor
 reproduces the teacher exactly, reduced-width builds a strictly-smaller finite student, and
 the classification KD loop runs on class logits with a top-1 readout.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -61,8 +62,14 @@ def test_distill_classifier_runs_and_reports_top1():
     scores = channel_variance_scores(teacher, _loader(), n_batches=2)
     student, _ = build_resnet_student(teacher, scores, width_ratio=0.5)
     out = distill_classifier(
-        teacher, student, _loader(n=6), total_steps=6, lr=1e-3,
-        generative_kd="forward_kl", val_loader=_loader(n=2), log_every=0,
+        teacher,
+        student,
+        _loader(n=6),
+        total_steps=6,
+        lr=1e-3,
+        generative_kd="forward_kl",
+        val_loader=_loader(n=2),
+        log_every=0,
     )
     assert len(out["history"]) == 6
     assert all(torch.isfinite(torch.tensor(h["kd"])) for h in out["history"])

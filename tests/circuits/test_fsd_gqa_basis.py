@@ -143,13 +143,13 @@ def test_shared_basis_beats_disjoint_basis_on_synthetic_gqa():
         for h_in_g in range(H_per_G):
             sig = torch.randn(B, T, s_d_h) * 2.0
             slot = (g * H_per_G + h_in_g) * d_h
-            q_act[:, :, slot:slot + d_h] = project_into_subspace(sig, Vsub)
+            q_act[:, :, slot : slot + d_h] = project_into_subspace(sig, Vsub)
         # Key for group g.
         sig_k = torch.randn(B, T, s_d_h) * 2.0
-        k_act[:, :, g * d_h:(g + 1) * d_h] = project_into_subspace(sig_k, Vsub)
+        k_act[:, :, g * d_h : (g + 1) * d_h] = project_into_subspace(sig_k, Vsub)
         # Value for group g (irrelevant for attention score, but needed for joint cov).
         sig_v = torch.randn(B, T, s_d_h) * 2.0
-        v_act[:, :, g * d_h:(g + 1) * d_h] = project_into_subspace(sig_v, Vsub)
+        v_act[:, :, g * d_h : (g + 1) * d_h] = project_into_subspace(sig_v, Vsub)
 
     cfg = GQAConfig(num_attention_heads=H, num_key_value_heads=G, head_dim=d_h)
 
@@ -218,14 +218,19 @@ def test_collect_gqa_bases_smoke_on_tiny_llama():
     from transformers import LlamaConfig, LlamaForCausalLM
 
     cfg = LlamaConfig(
-        vocab_size=64, hidden_size=32, num_hidden_layers=2,
-        num_attention_heads=4, num_key_value_heads=2,
-        intermediate_size=64, max_position_embeddings=32,
+        vocab_size=64,
+        hidden_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        intermediate_size=64,
+        max_position_embeddings=32,
     )
     model = LlamaForCausalLM(cfg).eval()
     batches = [{"input_ids": torch.randint(0, 64, (1, 8))}]
 
     from substill.profiling.gqa_basis import collect_gqa_bases
+
     bases = collect_gqa_bases(model, batches, device="cpu")
     assert len(bases) == 2  # one per layer
     for _layer_idx, V in bases.items():

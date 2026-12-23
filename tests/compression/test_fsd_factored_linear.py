@@ -126,8 +126,12 @@ def test_with_sparse_block_correction_zero_init_preserves_factorization():
     """At zero correction, effective_weight should equal U_out @ B @ U_in^T."""
     torch.manual_seed(0)
     fl = FactoredLinear(
-        d_in=16, d_out=16, k_in=8, k_out=8,
-        use_sparse_block=True, num_heads=4,
+        d_in=16,
+        d_out=16,
+        k_in=8,
+        k_out=8,
+        use_sparse_block=True,
+        num_heads=4,
     )
     W = fl.effective_weight()
     expected = fl.U_out @ fl.B @ fl.U_in.T
@@ -138,8 +142,12 @@ def test_sparse_block_correction_appears_in_effective_weight():
     """After setting a non-zero correction, effective_weight should reflect it."""
     torch.manual_seed(0)
     fl = FactoredLinear(
-        d_in=8, d_out=8, k_in=4, k_out=4,
-        use_sparse_block=True, num_heads=2,
+        d_in=8,
+        d_out=8,
+        k_in=4,
+        k_out=4,
+        use_sparse_block=True,
+        num_heads=2,
     )
     with torch.no_grad():
         # Set head 0's correction to identity * 3.
@@ -155,8 +163,7 @@ def test_sparse_block_correction_appears_in_effective_weight():
 
 def test_sparse_block_validates_square():
     with pytest.raises(ValueError):
-        FactoredLinear(d_in=8, d_out=16, k_in=4, k_out=8,
-                       use_sparse_block=True, num_heads=2)
+        FactoredLinear(d_in=8, d_out=16, k_in=4, k_out=8, use_sparse_block=True, num_heads=2)
 
 
 def test_stiefel_param_groups_finds_factored_linear_U_matrices():
@@ -208,12 +215,8 @@ def test_long_run_training_preserves_orthogonality():
         loss.backward()
         opt.step()
 
-    assert _max_orthog_err(fl.U_in) < 1e-3, (
-        f"U_in drift: {_max_orthog_err(fl.U_in):.3e}"
-    )
-    assert _max_orthog_err(fl.U_out) < 1e-3, (
-        f"U_out drift: {_max_orthog_err(fl.U_out):.3e}"
-    )
+    assert _max_orthog_err(fl.U_in) < 1e-3, f"U_in drift: {_max_orthog_err(fl.U_in):.3e}"
+    assert _max_orthog_err(fl.U_out) < 1e-3, f"U_out drift: {_max_orthog_err(fl.U_out):.3e}"
 
 
 def test_stiefel_parameters_of_walks_arbitrary_module_tree():

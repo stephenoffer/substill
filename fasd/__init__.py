@@ -5,6 +5,7 @@ to :mod:`substill` (including submodules such as ``fasd.lrd``) but emits a
 :class:`DeprecationWarning`; update imports to ``import substill``. The alias will be
 removed in a future release.
 """
+
 from __future__ import annotations
 
 import importlib
@@ -21,7 +22,6 @@ warnings.warn(
 )
 
 
-
 class _SubmoduleAlias(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     """Resolve ``fasd.<sub>`` to the already-imported ``substill.<sub>`` module object.
 
@@ -35,7 +35,7 @@ class _SubmoduleAlias(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         return None
 
     def create_module(self, spec):
-        return importlib.import_module("substill" + spec.name[len("fasd"):])
+        return importlib.import_module("substill" + spec.name[len("fasd") :])
 
     def exec_module(self, module):
         pass

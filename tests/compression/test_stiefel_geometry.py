@@ -29,6 +29,7 @@ wrong or unstated:
 Together these make ``V``'s step size a physical quantity (radians of rotation) rather than a
 number that has to be re-fitted per model.
 """
+
 from __future__ import annotations
 
 import math
@@ -78,10 +79,10 @@ def test_trust_region_makes_the_step_independent_of_the_gradient_scale():
     """
     lr = 0.01
     angles = [_rotation(64, 16, lr, s) for s in (1e-3, 1.0, 1e3, 1e5)]
-    assert max(angles) / min(angles) < 1.01, (
-        f"rotation depended on the gradient scale: {angles}")
+    assert max(angles) / min(angles) < 1.01, f"rotation depended on the gradient scale: {angles}"
     assert all(a <= lr * 1.02 for a in angles), (
-        f"rotation exceeded the trust region lr={lr}: {angles}")
+        f"rotation exceeded the trust region lr={lr}: {angles}"
+    )
 
 
 def test_trust_region_rotation_is_within_the_requested_angle():
@@ -124,14 +125,14 @@ def test_ambient_rotation_grows_like_sqrt_width():
     exponent. The trust region removes the need to get that exponent right at all.
     """
     lr = 1e-3
-    angles = {d: _rotation(d, d // 4, lr, 1.0, trust_region=False)
-              for d in (256, 1024, 4096)}
-    r1 = angles[1024] / angles[256]      # 4x width
-    r2 = angles[4096] / angles[1024]     # 4x width
+    angles = {d: _rotation(d, d // 4, lr, 1.0, trust_region=False) for d in (256, 1024, 4096)}
+    r1 = angles[1024] / angles[256]  # 4x width
+    r2 = angles[4096] / angles[1024]  # 4x width
     for r in (r1, r2):
         assert 1.7 < r < 2.3, (
             f"a 4x width increase changed the ambient rotation by {r:.2f}x; "
-            f"sqrt(d) predicts 2.0x. angles={angles}")
+            f"sqrt(d) predicts 2.0x. angles={angles}"
+        )
 
 
 def test_ambient_step_rotation_depends_on_the_gradient_scale():
@@ -154,7 +155,8 @@ def test_ambient_step_rotation_depends_on_the_gradient_scale():
     # rotation is ~ lr * sqrt(d*k)/sqrt(k) = lr*sqrt(d) -- 8x the requested lr at d=64.
     assert ang > 3 * lr, (
         f"ambient step rotated {ang:.4f} rad for lr={lr}: the point of the test is that this "
-        f"is *not* lr, and scales with sqrt(d)")
+        f"is *not* lr, and scales with sqrt(d)"
+    )
 
 
 def test_momentum_is_transported_into_the_new_tangent_space():
@@ -167,10 +169,11 @@ def test_momentum_is_transported_into_the_new_tangent_space():
         opt.step()
     m = opt.state[V]["m"]
     # Tangency at V: V^T m + m^T V == 0  (the symmetric part vanishes).
-    sym = (V.detach().T @ m + m.T @ V.detach())
+    sym = V.detach().T @ m + m.T @ V.detach()
     assert sym.abs().max() < 1e-4, (
         f"momentum is not tangent at the current V (max |sym| = {sym.abs().max():.2e}); "
-        f"it was never transported after the retraction")
+        f"it was never transported after the retraction"
+    )
 
 
 def test_iterate_stays_on_the_manifold_over_many_steps():
@@ -198,16 +201,18 @@ def test_polar_retraction_is_gauge_equivariant_and_qr_is_not():
     torch.manual_seed(5)
     d, k = 64, 16
     A = torch.randn(d, k, dtype=torch.float64)
-    R = polar_retract(torch.randn(k, k, dtype=torch.float64))   # a change of representative
+    R = polar_retract(torch.randn(k, k, dtype=torch.float64))  # a change of representative
 
     assert (polar_retract(A @ R) - polar_retract(A) @ R).abs().max() < 1e-10
     assert (qr_retract(A @ R) - qr_retract(A) @ R).abs().max() > 1e-2, (
         "qr_retract unexpectedly commuted with a gauge rotation -- if this ever fires, the "
-        "rationale documented on polar_retract is stale")
+        "rationale documented on polar_retract is stale"
+    )
     for ret in (polar_retract, qr_retract):
         Q = ret(A)
         assert torch.allclose(Q.T @ Q, torch.eye(k, dtype=torch.float64), atol=1e-10), (
-            f"{ret.__name__} did not land on the Stiefel manifold")
+            f"{ret.__name__} did not land on the Stiefel manifold"
+        )
 
 
 def test_gauge_invariant_mode_is_equivariant_under_a_change_of_representative():
@@ -231,7 +236,7 @@ def test_gauge_invariant_mode_is_equivariant_under_a_change_of_representative():
     d, k = 48, 12
     dt = torch.float64
     torch.manual_seed(5)
-    R = polar_retract(torch.randn(k, k, dtype=dt))    # a change of representative
+    R = polar_retract(torch.randn(k, k, dtype=dt))  # a change of representative
     grads = [torch.randn(d, k, dtype=dt) for _ in range(5)]
 
     def run(rotate: bool, **kw):
@@ -249,18 +254,21 @@ def test_gauge_invariant_mode_is_equivariant_under_a_change_of_representative():
     got = run(True, gauge_invariant=True, retraction="polar")
     ref = run(False, gauge_invariant=True, retraction="polar") @ R
     assert _rms_principal_angle(got, ref) < 1e-6, (
-        "gauge_invariant + polar did not commute with a change of representative")
+        "gauge_invariant + polar did not commute with a change of representative"
+    )
 
     # Either defect alone breaks it. These are the documented limitations, not accidents.
     e1 = run(True, gauge_invariant=False, retraction="polar")
     r1 = run(False, gauge_invariant=False, retraction="polar") @ R
     assert _rms_principal_angle(e1, r1) > 1e-3, (
-        "elementwise Adam turned out gauge-equivariant -- the StiefelAdamV caveat is stale")
+        "elementwise Adam turned out gauge-equivariant -- the StiefelAdamV caveat is stale"
+    )
 
     e2 = run(True, gauge_invariant=True, retraction="qr")
     r2 = run(False, gauge_invariant=True, retraction="qr") @ R
     assert _rms_principal_angle(e2, r2) > 1e-6, (
-        "the QR retraction turned out gauge-equivariant -- the polar_retract caveat is stale")
+        "the QR retraction turned out gauge-equivariant -- the polar_retract caveat is stale"
+    )
 
 
 def test_qr_retraction_is_sign_continuous():

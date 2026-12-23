@@ -91,7 +91,7 @@ def test_folding_a_rotation_projector_keeps_the_loss():
     loss_fn = F_ASDLoss(prof, objective="gram", normalize_features=False)
     s_hid, t_hid = torch.randn(2, 3, 4), torch.randn(2, 3, 8)
     loss_fn({"a": s_hid}, {"a": t_hid})
-    with torch.no_grad():                             # a generic rotation, not the identity
+    with torch.no_grad():  # a generic rotation, not the identity
         loss_fn.projectors["a"].weight = torch.linalg.qr(torch.randn(4, 4))[0]
     before = loss_fn({"a": s_hid}, {"a": t_hid})
     assert loss_fn.fold_projectors_into_() == []

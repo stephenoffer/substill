@@ -22,6 +22,7 @@ disagrees with a paper's, believe the paper.
 
 References: MiniLLM 2306.08543, GKD 2306.13649, DistiLLM 2402.03425.
 """
+
 from __future__ import annotations
 
 import math
@@ -32,12 +33,12 @@ import torch.nn.functional as F
 
 def _log_mix(a: float, lp: torch.Tensor, lq: torch.Tensor) -> torch.Tensor:
     """log(a*exp(lp) + (1-a)*exp(lq)), numerically stable."""
-    return torch.logsumexp(
-        torch.stack([lp + math.log(a), lq + math.log1p(-a)]), dim=0)
+    return torch.logsumexp(torch.stack([lp + math.log(a), lq + math.log1p(-a)]), dim=0)
 
 
-def divergence(s_logits, t_logits, kind: str, *, skew: float = 0.1,
-               beta: float = 0.5) -> torch.Tensor:
+def divergence(
+    s_logits, t_logits, kind: str, *, skew: float = 0.1, beta: float = 0.5
+) -> torch.Tensor:
     """Token-mean divergence between teacher `t` and student `s` distributions.
 
     forward_kl   KL(p_t || p_s)                       -- Hinton KD
@@ -48,6 +49,7 @@ def divergence(s_logits, t_logits, kind: str, *, skew: float = 0.1,
     """
     ls = F.log_softmax(s_logits.reshape(-1, s_logits.size(-1)), -1)
     lt = F.log_softmax(t_logits.reshape(-1, t_logits.size(-1)), -1)
+
     def kl(a, b):  # KL(a||b)
         return F.kl_div(b, a, reduction="batchmean", log_target=True)
 
@@ -94,10 +96,10 @@ def sample_on_policy(student, ids, *, prefix: int = 16, temperature: float = 1.0
 
 # name -> (divergence kind, on-policy fraction).  The two axes each paper varies.
 ARMS = {
-    "kd":       ("forward_kl", 0.0),   # Hinton
-    "rkl":      ("reverse_kl", 0.0),   # reverse KL, off-policy
-    "minillm":  ("reverse_kl", 1.0),   # MiniLLM: reverse KL on student rollouts
-    "gkd":      ("jsd", 0.5),          # GKD: generalized JSD, half on-policy
-    "distillm": ("skl", 0.0),          # DistiLLM: skew KL (off-policy)
-    "distillm_op": ("skl", 0.5),       # DistiLLM + on-policy
+    "kd": ("forward_kl", 0.0),  # Hinton
+    "rkl": ("reverse_kl", 0.0),  # reverse KL, off-policy
+    "minillm": ("reverse_kl", 1.0),  # MiniLLM: reverse KL on student rollouts
+    "gkd": ("jsd", 0.5),  # GKD: generalized JSD, half on-policy
+    "distillm": ("skl", 0.0),  # DistiLLM: skew KL (off-policy)
+    "distillm_op": ("skl", 0.5),  # DistiLLM + on-policy
 }

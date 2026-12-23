@@ -26,9 +26,7 @@ def _masked_mean(per_tok: Tensor, mask: Tensor | None) -> Tensor:
     if mask is None:
         return per_tok.mean()
     if mask.shape != per_tok.shape:
-        raise ValueError(
-            f"mask shape {mask.shape} does not match token shape {per_tok.shape}"
-        )
+        raise ValueError(f"mask shape {mask.shape} does not match token shape {per_tok.shape}")
     m = mask.to(per_tok.dtype)
     denom = m.sum().clamp_min(1e-8)
     return (per_tok * m).sum() / denom
@@ -51,7 +49,7 @@ def forward_kl(
     s_logp = F.log_softmax(student_logits / temperature, dim=-1)
     t_p = t_logp.exp()
     per_tok = (t_p * (t_logp - s_logp)).sum(dim=-1)
-    return _masked_mean(per_tok, mask) * (temperature ** 2)
+    return _masked_mean(per_tok, mask) * (temperature**2)
 
 
 def reverse_kl(
@@ -66,7 +64,7 @@ def reverse_kl(
     s_logp = F.log_softmax(student_logits / temperature, dim=-1)
     s_p = s_logp.exp()
     per_tok = (s_p * (s_logp - t_logp)).sum(dim=-1)
-    return _masked_mean(per_tok, mask) * (temperature ** 2)
+    return _masked_mean(per_tok, mask) * (temperature**2)
 
 
 def skew_kl(
@@ -109,7 +107,7 @@ def skew_kl(
         per_tok = (t_p * (t_logp - log_mix)).sum(dim=-1)
     else:
         raise ValueError(f"unknown direction: {direction!r}")
-    return _masked_mean(per_tok, mask) * (temperature ** 2)
+    return _masked_mean(per_tok, mask) * (temperature**2)
 
 
 def _sequence_logprob(
@@ -125,9 +123,7 @@ def _sequence_logprob(
     ``t`` in ``tokens``. ``mask`` zeros out padding or prompt tokens.
     """
     if logits.shape[:2] != tokens.shape:
-        raise ValueError(
-            f"logits {logits.shape[:2]} vs tokens {tokens.shape} mismatch"
-        )
+        raise ValueError(f"logits {logits.shape[:2]} vs tokens {tokens.shape} mismatch")
     logp = F.log_softmax(logits, dim=-1)
     gather = logp.gather(-1, tokens.unsqueeze(-1)).squeeze(-1)
     if mask is not None:
@@ -158,12 +154,8 @@ def contrastive_response_loss(
     """
     if margin < 0.0:
         raise ValueError(f"margin must be >= 0, got {margin}")
-    logp_t = _sequence_logprob(
-        student_logits_on_teacher, teacher_tokens, mask=teacher_mask
-    )
-    logp_s = _sequence_logprob(
-        student_logits_on_student, student_tokens, mask=student_mask
-    )
+    logp_t = _sequence_logprob(student_logits_on_teacher, teacher_tokens, mask=teacher_mask)
+    logp_s = _sequence_logprob(student_logits_on_student, student_tokens, mask=student_mask)
     hinge = (margin - (logp_t - logp_s)).clamp_min(0.0)
     return hinge.mean()
 
@@ -202,9 +194,7 @@ def adaptive_skew_kl(
         If True, also return the per-token alpha tensor for diagnostics.
     """
     if not 0.0 < alpha_min < alpha_max < 1.0:
-        raise ValueError(
-            f"need 0 < alpha_min < alpha_max < 1, got {alpha_min}, {alpha_max}"
-        )
+        raise ValueError(f"need 0 < alpha_min < alpha_max < 1, got {alpha_min}, {alpha_max}")
     t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
     s_logp = F.log_softmax(student_logits / temperature, dim=-1)
     t_p = t_logp.exp()
@@ -225,7 +215,7 @@ def adaptive_skew_kl(
         per_tok = (t_p * (t_logp - log_mix)).sum(dim=-1)
     else:
         raise ValueError(f"unknown direction: {direction!r}")
-    out = _masked_mean(per_tok, mask) * (temperature ** 2)
+    out = _masked_mean(per_tok, mask) * (temperature**2)
     if return_alpha:
         return out, alpha_t.squeeze(-1)
     return out

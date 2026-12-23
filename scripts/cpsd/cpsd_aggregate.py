@@ -11,14 +11,24 @@ Usage:
     python scripts/cpsd/cpsd_aggregate.py results/*.json
     python scripts/cpsd/cpsd_aggregate.py --csv summary.csv results/*.json
 """
+
 from __future__ import annotations
 
 import argparse
 import json
 from collections import defaultdict
 
-VARIANT_ORDER = ["r0_random", "r1_kd_random", "r2_fasd", "r3_fsd_kd",
-                 "r3_fsd_kd_stiefel", "cpsd_mt", "cpsd_full", "dobi_svd", "kq_svd"]
+VARIANT_ORDER = [
+    "r0_random",
+    "r1_kd_random",
+    "r2_fasd",
+    "r3_fsd_kd",
+    "r3_fsd_kd_stiefel",
+    "cpsd_mt",
+    "cpsd_full",
+    "dobi_svd",
+    "kq_svd",
+]
 VARIANT_LABEL = {
     "r1_kd_random": "random-init + KD [naive floor]",
     "r2_fasd": "F-ASD (absorbed+KD) [baseline]",
@@ -54,7 +64,7 @@ def main() -> int:
 
     comps = sorted({c for (c, _v) in cells})
     tppl = [t for t in teacher_ppls if t]
-    print(f"\nTeacher PPL: {sum(tppl)/len(tppl):.2f}" if tppl else "")
+    print(f"\nTeacher PPL: {sum(tppl) / len(tppl):.2f}" if tppl else "")
     rows = []
     for C in comps:
         print(f"\n=== target compression {C}x ===")
@@ -69,6 +79,7 @@ def main() -> int:
             label = VARIANT_LABEL.get(v, v)
             print(f"{label:<42}{f'{mean:.2f} ± {std:.2f} (n={len(ppls)})':<26}{rmean:>7.2f}x")
             rows.append((C, v, mean, std, len(ppls), rmean))
+
         def _mean(v, C=C):
             return sum(cells[(C, v)]) / len(cells[(C, v)]) if (C, v) in cells else None
 
@@ -80,16 +91,20 @@ def main() -> int:
             best_novel = min(sum(x) / len(x) for x in novel)
             delta = best_base - best_novel
             verdict = "CPSD WINS" if delta > 0 else "baseline wins"
-            print(f"  -> best baseline {best_base:.2f} vs best CPSD {best_novel:.2f}  "
-                  f"({verdict}, Δ={delta:+.2f} PPL)")
+            print(
+                f"  -> best baseline {best_base:.2f} vs best CPSD {best_novel:.2f}  "
+                f"({verdict}, Δ={delta:+.2f} PPL)"
+            )
         # Verdict 2 (the central claim): KD-driven rank (cpsd_full) vs reconstruction-driven
         # rank (dobi_svd) at matched everything-else — isolates DDR's contribution.
         ours, foil = _mean("cpsd_full"), _mean("dobi_svd")
         if ours is not None and foil is not None:
             d = foil - ours
             v = "KD-driven rank WINS" if d > 0 else "reconstruction-driven wins"
-            print(f"  -> KD-driven rank {ours:.2f} vs Dobi-SVD recon-driven {foil:.2f}  "
-                  f"({v}, Δ={d:+.2f} PPL)")
+            print(
+                f"  -> KD-driven rank {ours:.2f} vs Dobi-SVD recon-driven {foil:.2f}  "
+                f"({v}, Δ={d:+.2f} PPL)"
+            )
 
     if args.csv:
         with open(args.csv, "w") as f:

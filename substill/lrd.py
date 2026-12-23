@@ -109,9 +109,12 @@ def _is_llama_family(teacher: nn.Module) -> bool:
     except (AttributeError, IndexError, TypeError):
         return False
     needed = (
-        getattr(attn, "q_proj", None), getattr(attn, "k_proj", None),
-        getattr(attn, "v_proj", None), getattr(attn, "o_proj", None),
-        getattr(mlp, "gate_proj", None), getattr(mlp, "up_proj", None),
+        getattr(attn, "q_proj", None),
+        getattr(attn, "k_proj", None),
+        getattr(attn, "v_proj", None),
+        getattr(attn, "o_proj", None),
+        getattr(mlp, "gate_proj", None),
+        getattr(mlp, "up_proj", None),
         getattr(mlp, "down_proj", None),
     )
     if any(m is None for m in needed):
@@ -149,14 +152,18 @@ def _require_llama_family(teacher: nn.Module) -> None:
 class RestrictedGeometry:
     """The four numbers that size a restricted student."""
 
-    hidden: int          # residual width k (must be a multiple of the teacher head_dim)
-    intermediate: int    # FFN inner width
-    n_head: int          # attention heads kept (whole)
-    n_kv: int            # key/value heads kept (whole); divides n_head
+    hidden: int  # residual width k (must be a multiple of the teacher head_dim)
+    intermediate: int  # FFN inner width
+    n_head: int  # attention heads kept (whole)
+    n_kv: int  # key/value heads kept (whole); divides n_head
 
     def as_dict(self) -> dict:
-        return {"hidden": self.hidden, "intermediate": self.intermediate,
-                "n_head": self.n_head, "n_kv": self.n_kv}
+        return {
+            "hidden": self.hidden,
+            "intermediate": self.intermediate,
+            "n_head": self.n_head,
+            "n_kv": self.n_kv,
+        }
 
 
 def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> RestrictedGeometry:
@@ -204,8 +211,6 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
     return RestrictedGeometry(hidden=hidden, intermediate=interm, n_head=n_head, n_kv=n_kv)
 
 
-
-
 # ---------------------------------------------------------------------------
 # Config + result
 # ---------------------------------------------------------------------------
@@ -242,7 +247,7 @@ class LRDConfig:
     n_kv: int
     # --- optimization ---
     steps: int = 2000
-    lr: float = 3e-4            # AdamW lr for the Euclidean residual D (the free core)
+    lr: float = 3e-4  # AdamW lr for the Euclidean residual D (the free core)
     """Peak AdamW learning rate for the free residual ``D`` and the other Euclidean weights.
 
     3e-4, not the earlier 1e-3. In the benchmark protocol (llama-160m at 3.07x, 4 x 128 tokens
@@ -250,7 +255,7 @@ class LRDConfig:
     and 75.04 at 1e-4, and LRD beat its frozen-basis control at every rate. At 2 x 128 tokens
     per step, 2e-4 beat 5e-4 and 1e-3 as well. See ``docs/capacity_audit.md``.
     """
-    v_lr: float = 0.0          # Stiefel step for V; 0.0 selects the default (see below)
+    v_lr: float = 0.0  # Stiefel step for V; 0.0 selects the default (see below)
     v_trust_region: bool = True
     """Measure ``V``'s step in *rotation* rather than in ambient length.
 
@@ -273,12 +278,12 @@ class LRDConfig:
 
     See :class:`~substill.compression.restricted.StiefelAdamV`.
     """
-    kd: str = "forward_kl"     # forward_kl | reverse_kl | skew_kl
+    kd: str = "forward_kl"  # forward_kl | reverse_kl | skew_kl
     warmup_frac: float = 0.1
     grad_clip: float = 1.0
-    v_floor: float = 0.1       # cosine floor for V's LR: keep V travelling to the end
+    v_floor: float = 0.1  # cosine floor for V's LR: keep V travelling to the end
     # --- restriction-consistency auxiliary loss (the 2026-07-11 improvement) ---
-    aux_w: float = 1.0         # weight of the annealed cosine consistency term (0 disables)
+    aux_w: float = 1.0  # weight of the annealed cosine consistency term (0 disables)
     aux_until_frac: float = 1.0  # stop paying the aux forward past this fraction of training
     aux_stream: str = "residual"
     """Which student state the aux term matches at the **final** layer.
@@ -300,7 +305,7 @@ class LRDConfig:
     audit nearly shipped a default chosen from one run. See §9f.)
     """
     # --- restriction ---
-    basis: str = "pca"         # V0 initializer: pca | identity | gn (logit-metric)
+    basis: str = "pca"  # V0 initializer: pca | identity | gn (logit-metric)
     basis_pool: str = "balanced"
     """How the per-layer residual second moments are pooled *before* the basis is taken from them.
 
@@ -318,7 +323,7 @@ class LRDConfig:
     compose; but it means the published margin was measured against a baseline that was weak for
     a reason nobody had checked. See ``docs/learned_restriction.md`` §11.
     """
-    free_core: bool = True     # train V *and* D jointly (the verified winning arm)
+    free_core: bool = True  # train V *and* D jointly (the verified winning arm)
     per_norm_gain: bool = True
     """Give each of the ``2L+1`` RMSNorms the gain its *own* input distribution loses.
 
@@ -330,10 +335,10 @@ class LRDConfig:
     """
     # --- data / bookkeeping ---
     calib_batches: int = 16
-    shuffle: bool = True       # draw training batches in seeded random order (see _cycle_batches)
+    shuffle: bool = True  # draw training batches in seeded random order (see _cycle_batches)
     seed: int = 0
     device: str | None = None  # None -> teacher's device, else "cuda"/"cpu"
-    log_every: int = 0         # >0 prints running KD loss every N steps
+    log_every: int = 0  # >0 prints running KD loss every N steps
 
     @classmethod
     def for_ratio(cls, teacher: nn.Module, width_ratio: float, **kwargs) -> LRDConfig:
@@ -367,9 +372,9 @@ class LRDConfig:
 class LRDResult:
     """Return value from :func:`learned_restriction_distill`."""
 
-    student: nn.Module               # a plain, folded LlamaForCausalLM (zero overhead)
+    student: nn.Module  # a plain, folded LlamaForCausalLM (zero overhead)
     history: list[dict] = field(default_factory=list)
-    max_principal_angle: float | None = None   # how far V rotated from its init, radians
+    max_principal_angle: float | None = None  # how far V rotated from its init, radians
     final_kd: float | None = None
     config: LRDConfig | None = None
     restriction_gap: float | None = None
@@ -409,8 +414,9 @@ def _cosine_warmup(opt, steps: int, warm_frac: float, floor: float = 0.0):
     return torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
 
 
-def _restriction_consistency(V: Tensor, hs_s: Tensor, t_hidden,
-                             mask: Tensor | None = None) -> Tensor:
+def _restriction_consistency(
+    V: Tensor, hs_s: Tensor, t_hidden, mask: Tensor | None = None
+) -> Tensor:
     """Scale-invariant per-layer agreement between the student stream and ``V^T h_T``.
 
     The student *is* the teacher restricted to ``V``, so its residual stream should point
@@ -428,11 +434,11 @@ def _restriction_consistency(V: Tensor, hs_s: Tensor, t_hidden,
     makes it per-channel; so `hidden_and_logits` hooks the raw layer outputs instead. See its
     docstring, and `gap_fit_llama`, which documents the same trap.
     """
-    t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)   # (L, B, T, k)
-    cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)    # (L, B, T)
+    t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)  # (L, B, T, k)
+    cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)  # (L, B, T)
     if mask is None:
         return 1.0 - cos.mean()
-    w = mask.to(cos.dtype).expand_as(cos)                                # padding counts 0
+    w = mask.to(cos.dtype).expand_as(cos)  # padding counts 0
     return 1.0 - (cos * w).sum() / w.sum().clamp_min(1.0)
 
 
@@ -460,10 +466,13 @@ class LearnedRestriction:
         self.config = config
         self.device = torch.device(
             config.device
-            or (next(teacher.parameters()).device if any(True for _ in teacher.parameters())
-                else "cpu")
+            or (
+                next(teacher.parameters()).device
+                if any(True for _ in teacher.parameters())
+                else "cpu"
+            )
         )
-        self.folded: nn.Module | None = None    # gamma-folded, frozen teacher
+        self.folded: nn.Module | None = None  # gamma-folded, frozen teacher
         self.restricted: RestrictedLlama | None = None
         self._V0: Tensor | None = None
         self.teacher_ppl: float | None = None
@@ -478,8 +487,11 @@ class LearnedRestriction:
         calib = []
         for b in _take(calib_loader, c.calib_batches):
             ids, mask = _as_batch(b)
-            calib.append({"input_ids": ids.to(dev)} if mask is None else
-                         {"input_ids": ids.to(dev), "attention_mask": mask.to(dev)})
+            calib.append(
+                {"input_ids": ids.to(dev)}
+                if mask is None
+                else {"input_ids": ids.to(dev), "attention_mask": mask.to(dev)}
+            )
         if not calib:
             raise ValueError("calib_loader yielded no batches")
 
@@ -492,8 +504,11 @@ class LearnedRestriction:
         S = llama_residual_second_moment(folded, calib, device=str(dev))
         # The basis is taken from a moment where every layer gets an equal vote. Summing raw
         # second moments lets the high-norm deep layers drown out the rest (§11).
-        basis_S = (llama_balanced_second_moment(folded, calib, device=str(dev))
-                   if c.basis_pool == "balanced" else S)
+        basis_S = (
+            llama_balanced_second_moment(folded, calib, device=str(dev))
+            if c.basis_pool == "balanced"
+            else S
+        )
         if c.basis == "gn":
             M = llama_logit_metric(folded).to(dev)
             V0 = residual_basis(basis_S, c.hidden, method="gn", M=M)
@@ -505,8 +520,11 @@ class LearnedRestriction:
         # Score neurons by what they write into the *retained* subspace: a neuron writing
         # hard into a direction V0 discards costs the student nothing.
         idx = ffn_energy_indices(folded, calib, c.intermediate, device=str(dev), V=V0)
-        norm_S = (llama_norm_input_second_moments(folded, calib, device=str(dev))
-                  if c.per_norm_gain else None)
+        norm_S = (
+            llama_norm_input_second_moments(folded, calib, device=str(dev))
+            if c.per_norm_gain
+            else None
+        )
         self.restricted = RestrictedLlama(
             folded, S, V0, idx, c.n_head, c.n_kv, free=c.free_core, norm_S=norm_S
         ).to(dev)
@@ -516,8 +534,10 @@ class LearnedRestriction:
         if c.free_core and len(rows):
             warnings.warn(
                 f"{len(rows)} teacher embedding row(s) are exactly zero (first: token "
-                f"{int(rows[0])}); their student rows are kept at zero", RuntimeWarning,
-                stacklevel=2)
+                f"{int(rows[0])}); their student rows are kept at zero",
+                RuntimeWarning,
+                stacklevel=2,
+            )
             freeze_rows(self.restricted.D_emb, rows)
         return self
 
@@ -544,7 +564,8 @@ class LearnedRestriction:
 
         history: list[dict] = []
         for step, (ids, mask) in enumerate(
-                _cycle_batches(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)):
+            _cycle_batches(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)
+        ):
             use_aux = c.aux_w > 0 and step < aux_until
             # Logits at position t predict token t+1: score t only when both are real tokens,
             # so a padded batch trains exactly like the same batch without its padding.
@@ -661,8 +682,9 @@ def _take(loader, n: int) -> list:
     return out
 
 
-def _cycle_batches(loader, steps: int, device, *, seed: int = 0, shuffle: bool = True,
-                   buffer_cap: int = 16384):
+def _cycle_batches(
+    loader, steps: int, device, *, seed: int = 0, shuffle: bool = True, buffer_cap: int = 16384
+):
     """Yield exactly ``steps`` ``(input_ids, attention_mask)`` pairs, seeded-random by default.
 
     ``attention_mask`` is ``None`` for batches that carry none.
@@ -693,7 +715,9 @@ def _cycle_batches(loader, steps: int, device, *, seed: int = 0, shuffle: bool =
             f"train_loader has more than buffer_cap={buffer_cap} batches; only the first "
             f"{buffer_cap} are used (shuffling draws from that prefix). Raise buffer_cap to "
             f"cover the whole corpus.",
-            RuntimeWarning, stacklevel=2)
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
     def on_device(pair):
         ids, mask = pair

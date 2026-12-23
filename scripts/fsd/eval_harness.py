@@ -59,19 +59,32 @@ DEFAULT_TASKS = [
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
-    p.add_argument("--student-dir", type=str, default=None,
-                   help="Single student-checkpoint directory (config.json + student.pt).")
-    p.add_argument("--runs", type=str, default=None,
-                   help="Glob pattern matching multiple run directories.")
+    p.add_argument(
+        "--student-dir",
+        type=str,
+        default=None,
+        help="Single student-checkpoint directory (config.json + student.pt).",
+    )
+    p.add_argument(
+        "--runs", type=str, default=None, help="Glob pattern matching multiple run directories."
+    )
     p.add_argument("--tokenizer", type=str, default="meta-llama/Llama-3.2-3B")
     p.add_argument("--tasks", type=str, default=",".join(DEFAULT_TASKS))
-    p.add_argument("--num-fewshot", type=int, default=0,
-                   help="Default n-shot. MMLU is 5-shot; per-task overrides applied via lm-eval.")
+    p.add_argument(
+        "--num-fewshot",
+        type=int,
+        default=0,
+        help="Default n-shot. MMLU is 5-shot; per-task overrides applied via lm-eval.",
+    )
     p.add_argument("--output", type=str, required=True)
     p.add_argument("--device", type=str, default="cuda")
     p.add_argument("--batch-size", type=int, default=8)
-    p.add_argument("--limit", type=int, default=None,
-                   help="If set, evaluate only this many examples per task (for smoke tests).")
+    p.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="If set, evaluate only this many examples per task (for smoke tests).",
+    )
     return p.parse_args()
 
 
@@ -83,9 +96,7 @@ def evaluate_one(student_dir: str, args, tasks: list[str]) -> dict:
         from lm_eval.models.huggingface import HFLM
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as e:
-        raise ImportError(
-            "eval_harness requires `pip install lm-eval transformers`"
-        ) from e
+        raise ImportError("eval_harness requires `pip install lm-eval transformers`") from e
 
     cfg_path = Path(student_dir) / "config.json"
     weights_path = Path(student_dir) / "student.pt"

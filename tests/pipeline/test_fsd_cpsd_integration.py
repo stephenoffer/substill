@@ -12,6 +12,7 @@ This is the unit-scale stand-in for the GPT-2 smoke (the full builder + real-mod
 wiring is Phase 2-integrate/Phase 3); it validates that the conjunction runs, the KD
 loss decreases, bases stay orthonormal, and the rank-map hardens within budget.
 """
+
 import torch
 import torch.nn as nn
 
@@ -36,10 +37,10 @@ class GatedCPSDLinear(nn.Module):
         self.tfl = TeacherFactoredLinear(W_T, V_in, V_out, b_T)
         self.gate = DifferentiableRankGate(V_in.shape[1], init_open=True)
 
-    def forward(self, x):                      # x: (..., k_in)
+    def forward(self, x):  # x: (..., k_in)
         return self.tfl(self.gate(x))
 
-    def cost(self):                            # per-column param cost (in+out dims)
+    def cost(self):  # per-column param cost (in+out dims)
         return torch.full((self.tfl.k_in,), float(self.tfl.d_in + self.tfl.d_out))
 
 
@@ -50,8 +51,8 @@ def _build(W1, b1, head, V_in, V_out):
         return head(x @ W1.T + b1)
 
     def s_logits(x):
-        h_S = student(x @ V_in)            # compress -> route through frozen W1 -> gate
-        return head(h_S @ V_out.T)         # lift back for the shared head
+        h_S = student(x @ V_in)  # compress -> route through frozen W1 -> gate
+        return head(h_S @ V_out.T)  # lift back for the shared head
 
     return student, t_logits, s_logits
 
@@ -59,18 +60,18 @@ def _build(W1, b1, head, V_in, V_out):
 def test_cpsd_components_compose_and_train():
     torch.manual_seed(0)
     d, h, vocab, latent = 48, 48, 16, 10
-    keep = 16                              # captures the rank-10 signal with margin
+    keep = 16  # captures the rank-10 signal with margin
     B = 64
 
     # --- teacher with genuinely low-rank activations (so a "right" subspace exists) ---
     # One mixing matrix for all data: the bases are fitted on X, so evaluation and training
     # batches must come from the same `latent`-dimensional subspace.
     M = torch.randn(latent, d)
-    X = torch.randn(2048, latent) @ M                       # inputs live in `latent` dims
+    X = torch.randn(2048, latent) @ M  # inputs live in `latent` dims
     W1 = torch.randn(h, d)
     b1 = torch.randn(h)
     head = nn.Linear(h, vocab)
-    head.weight.data *= 4.0                  # sharpen logits so KL is sensitive to error
+    head.weight.data *= 4.0  # sharpen logits so KL is sensitive to error
     for p in head.parameters():
         p.requires_grad_(False)
     hidden = X @ W1.T + b1
@@ -103,8 +104,10 @@ def test_cpsd_components_compose_and_train():
     torch.manual_seed(1)
     student, _, s_logits = _build(W1, b1, head, V_in_rand.clone(), V_out_rand.clone())
     ctrl = RankBudgetController(
-        {"hidden": student.gate}, {"hidden": student.cost()},
-        target_params=0.85 * keep * (d + h), lam=1.0,
+        {"hidden": student.gate},
+        {"hidden": student.cost()},
+        target_params=0.85 * keep * (d + h),
+        lam=1.0,
     )
     opt = StiefelAdam(stiefel_param_groups(student, base_lr=3e-2, stiefel_lr_ratio=0.5))
     gate_opt = torch.optim.Adam(student.gate.parameters(), lr=2e-2)

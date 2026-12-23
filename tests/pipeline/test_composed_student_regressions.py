@@ -207,8 +207,9 @@ def test_col_basis_uses_pca_tail_when_under_ranked():
     # cols_needed (10) is larger than behavioral_rank (4) but ≤ C (16).
     V = _col_basis(profile_obj, "branch", 10)
     assert V.shape == (C, 10)
-    assert torch.allclose(V, pc_full[:, :10], atol=1e-6), \
+    assert torch.allclose(V, pc_full[:, :10], atol=1e-6), (
         "must return deterministic PCA tail slice, not random padding"
+    )
 
 
 def test_resolve_fold_frac_picks_procrustes_start():
@@ -266,16 +267,23 @@ def test_residual_basis_prefers_residual_branch():
             self.kind = kind
             self.principal_components = pc
 
-    profile = type("P", (), {"branches": [
-        _B("a.attn.o", "attn.o", pc_attno),
-        _B("a.ffn.down", "ffn.down", pc_ffndown),
-        _B("a.residual", "block.residual", pc_residual),
-    ]})()
+    profile = type(
+        "P",
+        (),
+        {
+            "branches": [
+                _B("a.attn.o", "attn.o", pc_attno),
+                _B("a.ffn.down", "ffn.down", pc_ffndown),
+                _B("a.residual", "block.residual", pc_residual),
+            ]
+        },
+    )()
 
     V_r = _residual_basis(profile, t_hidden=C, s_hidden=s)
     # When a residual branch exists, V_r must be derived from it, not the average.
-    assert torch.allclose(V_r, pc_residual[:, :s], atol=1e-6), \
+    assert torch.allclose(V_r, pc_residual[:, :s], atol=1e-6), (
         "with a block.residual branch present, V_r must come from it"
+    )
 
 
 def test_residual_basis_falls_back_when_no_residual_branch():
@@ -327,13 +335,19 @@ def test_residual_basis_identity_when_no_compression():
             self.principal_components = pc
             self.eigenvalues = eigvals
 
-    profile = type("P", (), {"branches": [
-        _B("a.residual", "block.residual", pc_residual,
-           torch.linspace(1.0, 0.1, C)),
-    ]})()
+    profile = type(
+        "P",
+        (),
+        {
+            "branches": [
+                _B("a.residual", "block.residual", pc_residual, torch.linspace(1.0, 0.1, C)),
+            ]
+        },
+    )()
     V_r = _residual_basis(profile, t_hidden=C, s_hidden=C)
-    assert torch.allclose(V_r, torch.eye(C), atol=1e-6), \
+    assert torch.allclose(V_r, torch.eye(C), atol=1e-6), (
         "with no compression, V_r must be exactly the identity"
+    )
 
 
 def test_channel_select_basis_picks_top_variance_channels():
@@ -389,26 +403,40 @@ def test_gpt2_absorb_full_size_reproduces_teacher():
     teacher = _toy_gpt2(n_layer=2, n_embd=64, n_head=4)
 
     from substill.api import BranchProfile, TeacherProfile
+
     branches = []
     eye64 = torch.eye(64)
     eye256 = torch.eye(256)  # n_inner = 4 * 64 = 256
     for i in range(2):
         prefix = f"transformer.h.{i}"
-        branches.append(BranchProfile(
-            name=f"{prefix}.residual", kind="block.residual",
-            module_path=prefix, principal_components=eye64,
-            eigenvalues=torch.linspace(1.0, 0.5, 64),
-            behavioral_rank=64, variance_rank=64, channels=64,
-        ))
-        branches.append(BranchProfile(
-            name=f"{prefix}.ffn.up", kind="ffn.up",
-            module_path=f"{prefix}.mlp.c_fc", principal_components=eye256,
-            eigenvalues=torch.linspace(1.0, 0.5, 256),
-            behavioral_rank=256, variance_rank=256, channels=256,
-        ))
+        branches.append(
+            BranchProfile(
+                name=f"{prefix}.residual",
+                kind="block.residual",
+                module_path=prefix,
+                principal_components=eye64,
+                eigenvalues=torch.linspace(1.0, 0.5, 64),
+                behavioral_rank=64,
+                variance_rank=64,
+                channels=64,
+            )
+        )
+        branches.append(
+            BranchProfile(
+                name=f"{prefix}.ffn.up",
+                kind="ffn.up",
+                module_path=f"{prefix}.mlp.c_fc",
+                principal_components=eye256,
+                eigenvalues=torch.linspace(1.0, 0.5, 256),
+                behavioral_rank=256,
+                variance_rank=256,
+                channels=256,
+            )
+        )
     profile = TeacherProfile(branches=branches)
 
     import substill
+
     student = substill.build_student(teacher, profile, absorbed_init=True, template="gpt2")
     assert int(student.config.n_embd) == 64, "student must keep teacher's hidden size"
     assert int(student.config.n_inner) == 256
@@ -422,5 +450,6 @@ def test_gpt2_absorb_full_size_reproduces_teacher():
         t_out = teacher(input_ids=ids, attention_mask=am)
         s_out = student(input_ids=ids, attention_mask=am)
     diff = (t_out.logits - s_out.logits).abs().max().item()
-    assert diff < 1e-4, \
+    assert diff < 1e-4, (
         f"absorbed init at full size must reproduce teacher; max logit diff = {diff}"
+    )

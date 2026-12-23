@@ -95,9 +95,15 @@ def test_a_narrowed_hf_model_round_trips_through_save_pretrained(tmp_path):
     """The documented recipe (narrow every MLP, then set config.intermediate_size) reloads."""
     transformers = pytest.importorskip("transformers")
     torch.manual_seed(0)
-    cfg = transformers.LlamaConfig(vocab_size=64, hidden_size=32, intermediate_size=64,
-                                   num_hidden_layers=2, num_attention_heads=4,
-                                   num_key_value_heads=4, max_position_embeddings=32)
+    cfg = transformers.LlamaConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+    )
     model = transformers.LlamaForCausalLM(cfg).eval()
     x = torch.randint(0, 64, (2, 12))
     mlps = [layer.mlp for layer in model.model.layers]

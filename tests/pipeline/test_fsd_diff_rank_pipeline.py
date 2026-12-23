@@ -5,6 +5,7 @@ Validates the DDR integration: ``use_diff_rank=True`` (on top of
 builds a RankBudgetController, trains the gates jointly with the manifold-trained bases
 against the KD loss, then hardens + folds to a plain-nn.Linear student for inference.
 """
+
 from __future__ import annotations
 
 from functools import partial
@@ -47,17 +48,25 @@ def test_pipeline_diff_rank_trains_hardens_and_folds():
     teacher = _toy_gpt2()
     import substill
 
-    pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
-        arch_multiplier=0.5, use_cpsd_factored=True, use_diff_rank=True,
-        diff_rank_target_ratio=0.7, total_steps=4, lr=5e-4,
-        distill_kwargs={"on_policy_start": 2.0, "quantize": False},
-    ))
+    pipe = substill.FSDPipeline(
+        teacher,
+        config=substill.FSDConfig(
+            arch_multiplier=0.5,
+            use_cpsd_factored=True,
+            use_diff_rank=True,
+            diff_rank_target_ratio=0.7,
+            total_steps=4,
+            lr=5e-4,
+            distill_kwargs={"on_policy_start": 2.0, "quantize": False},
+        ),
+    )
     pipe.run_profile(_loader())
     student = pipe.build()
 
     # Gates were attached and a budget controller built over the factored edges.
-    kin_by_name = {n: m.k_in for n, m in student.named_modules()
-                   if isinstance(m, GatedFactoredLinear)}
+    kin_by_name = {
+        n: m.k_in for n, m in student.named_modules() if isinstance(m, GatedFactoredLinear)
+    }
     assert kin_by_name, "no GatedFactoredLinear edges attached"
     assert pipe.rank_controller is not None
     assert set(pipe.rank_controller.gates) == set(kin_by_name)
@@ -77,8 +86,9 @@ def test_pipeline_diff_rank_trains_hardens_and_folds():
     assert rank_map, "expected a hardened rank-map"
     assert set(rank_map) == set(kin_by_name)
     assert all(1 <= rank_map[n] <= kin_by_name[n] for n in rank_map)
-    assert not any(isinstance(m, (GatedFactoredLinear, TeacherFactoredLinear))
-                   for m in pipe.student.modules())
+    assert not any(
+        isinstance(m, (GatedFactoredLinear, TeacherFactoredLinear)) for m in pipe.student.modules()
+    )
     with torch.no_grad():
         pipe.student.eval()
         assert torch.isfinite(pipe.student(**_loader(n=1)[0]).logits).all()

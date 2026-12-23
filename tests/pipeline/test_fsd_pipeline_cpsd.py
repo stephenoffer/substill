@@ -3,6 +3,7 @@
 Validates the public pipeline end-to-end on a real HF architecture and that the
 manifold-training conversion preserves the student forward at swap-in, then trains.
 """
+
 from __future__ import annotations
 
 from functools import partial
@@ -21,11 +22,19 @@ def test_pipeline_builds_and_distills_gpt2():
     teacher = _toy_gpt2()
     import substill
 
-    pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
-        arch_multiplier=0.5, total_steps=3, lr=5e-4,
-        distill_kwargs={"on_policy_start": 2.0, "teacher_correction_steps": 0,
-                            "quantize": False},
-    ))
+    pipe = substill.FSDPipeline(
+        teacher,
+        config=substill.FSDConfig(
+            arch_multiplier=0.5,
+            total_steps=3,
+            lr=5e-4,
+            distill_kwargs={
+                "on_policy_start": 2.0,
+                "teacher_correction_steps": 0,
+                "quantize": False,
+            },
+        ),
+    )
     pipe.run_profile(_loader())
     student = pipe.build()
     assert student is not None
@@ -64,8 +73,9 @@ def test_cpsd_conversion_preserves_forward_then_trains():
     with torch.no_grad():
         after = student(**batch).logits
     # Conversion is exact: factored effective weight == absorbed weight.
-    assert torch.allclose(before, after, atol=1e-3), \
-        f"conversion changed forward: max diff {(before-after).abs().max().item():.3e}"
+    assert torch.allclose(before, after, atol=1e-3), (
+        f"conversion changed forward: max diff {(before - after).abs().max().item():.3e}"
+    )
 
     # Stiefel param groups now include the factored bases, and a step trains them.
     groups = stiefel_param_groups(student, base_lr=1e-3)

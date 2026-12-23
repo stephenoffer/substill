@@ -1,4 +1,5 @@
 """The renamed-away ``fasd`` package must still import, warn, and alias ``substill``."""
+
 from __future__ import annotations
 
 import sys
@@ -16,12 +17,14 @@ def _fresh_import_fasd():
 
 def test_fasd_import_emits_deprecation_warning():
     _, caught = _fresh_import_fasd()
-    assert any(issubclass(w.category, DeprecationWarning) and "substill" in str(w.message)
-               for w in caught)
+    assert any(
+        issubclass(w.category, DeprecationWarning) and "substill" in str(w.message) for w in caught
+    )
 
 
 def test_fasd_aliases_substill_public_api():
     import substill
+
     fasd, _ = _fresh_import_fasd()
     assert fasd is substill
     assert fasd.learned_restriction_distill is substill.learned_restriction_distill

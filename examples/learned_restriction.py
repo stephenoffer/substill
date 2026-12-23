@@ -28,9 +28,16 @@ hf_logging.set_verbosity_error()
 
 def toy_teacher() -> LlamaForCausalLM:
     torch.manual_seed(0)
-    cfg = LlamaConfig(vocab_size=64, hidden_size=64, intermediate_size=128,
-                      num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-                      max_position_embeddings=32, tie_word_embeddings=False)
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+    )
     return LlamaForCausalLM(cfg).eval()
 
 
@@ -47,8 +54,9 @@ def main() -> None:
     teacher = toy_teacher()
     train = random_batches(8)
 
-    config = substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=20, lr=3e-3,
-                                      calib_batches=4, device="cpu", log_every=5)
+    config = substill.LRDConfig.for_ratio(
+        teacher, width_ratio=0.5, steps=20, lr=3e-3, calib_batches=4, device="cpu", log_every=5
+    )
     result = substill.learned_restriction_distill(teacher, train, config=config)
     student = result.student
 
@@ -56,8 +64,10 @@ def main() -> None:
         logits = student(input_ids=random_batches(1)[0]["input_ids"]).logits
 
     print(f"teacher parameters: {count_params(teacher):>10,}")
-    print(f"student parameters: {count_params(student):>10,}  "
-          f"({count_params(teacher) / count_params(student):.2f}x smaller)")
+    print(
+        f"student parameters: {count_params(student):>10,}  "
+        f"({count_params(teacher) / count_params(student):.2f}x smaller)"
+    )
     print(f"final KD loss:      {result.final_kd:>10.4f}")
     print(f"V rotated by:       {result.max_principal_angle:>10.4f} rad from PCA init")
     # How far the free residual D carried the student out of the restriction class. The

@@ -1,4 +1,5 @@
 """Tests for sequential drift-corrected absorption (substill.compression.seq_absorb)."""
+
 from __future__ import annotations
 
 import pytest
@@ -25,8 +26,17 @@ def tiny():
     from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(0)
-    cfg = GPT2Config(vocab_size=64, n_positions=32, n_embd=24, n_layer=2, n_head=4,
-                     n_inner=48, resid_pdrop=0.0, embd_pdrop=0.0, attn_pdrop=0.0)
+    cfg = GPT2Config(
+        vocab_size=64,
+        n_positions=32,
+        n_embd=24,
+        n_layer=2,
+        n_head=4,
+        n_inner=48,
+        resid_pdrop=0.0,
+        embd_pdrop=0.0,
+        attn_pdrop=0.0,
+    )
     model = GPT2LMHeadModel(cfg).eval()
     # Non-trivial LayerNorm affines, else gamma-fold is vacuous.
     for blk in model.transformer.h:
@@ -89,8 +99,9 @@ def test_sequential_absorb_beats_plain_absorb_on_drift(tiny):
     """The whole point: fitting on the student's own drifted stream must leave the
     final block's residual drift no worse than not fitting at all."""
     model, calib = tiny
-    cfg = SeqAbsorbConfig(k=12, inner=24, steps_per_block=30, lnf_steps=10,
-                          objective="l2", verbose=False)
+    cfg = SeqAbsorbConfig(
+        k=12, inner=24, steps_per_block=30, lnf_steps=10, objective="l2", verbose=False
+    )
     student, info = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
     assert student.config.n_embd == 12
     drifts = [b["drift"] for b in info["block_loss"]]
@@ -126,8 +137,9 @@ def test_profile_default_yields_identity_residual_basis(tiny):
 
 def test_graft_objective_runs_and_lowers_loss(tiny):
     model, calib = tiny
-    cfg = SeqAbsorbConfig(k=12, inner=24, steps_per_block=20, lnf_steps=5,
-                          objective="graft", verbose=False)
+    cfg = SeqAbsorbConfig(
+        k=12, inner=24, steps_per_block=20, lnf_steps=5, objective="graft", verbose=False
+    )
     student, info = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
     assert all(torch.isfinite(torch.tensor(b["loss"])) for b in info["block_loss"])
     with torch.no_grad():
@@ -135,14 +147,17 @@ def test_graft_objective_runs_and_lowers_loss(tiny):
     assert torch.isfinite(out).all()
 
 
-@pytest.mark.parametrize("kw", [
-    {"input_mode": "teacher"},          # no drift correction
-    {"target_mode": "output"},          # classic layerwise reconstruction
-    {"metric": "l2"},                   # no logit-Jacobian metric
-    {"prox": 10.0},                     # trust region around the absorbed init
-    {"fit_params": "affine"},           # only biases + LayerNorm affines move
-    {"objective": "both"},              # graft + L2
-])
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"input_mode": "teacher"},  # no drift correction
+        {"target_mode": "output"},  # classic layerwise reconstruction
+        {"metric": "l2"},  # no logit-Jacobian metric
+        {"prox": 10.0},  # trust region around the absorbed init
+        {"fit_params": "affine"},  # only biases + LayerNorm affines move
+        {"objective": "both"},  # graft + L2
+    ],
+)
 def test_fit_ablations_run_and_stay_finite(tiny, kw):
     """Each ablation arm of the fit must produce a finite, forward-able student.
 
@@ -150,8 +165,7 @@ def test_fit_ablations_run_and_stay_finite(tiny, kw):
     would turn a measured negative result into an artifact.
     """
     model, calib = tiny
-    cfg = SeqAbsorbConfig(k=12, inner=24, steps_per_block=15, lnf_steps=5,
-                          verbose=False, **kw)
+    cfg = SeqAbsorbConfig(k=12, inner=24, steps_per_block=15, lnf_steps=5, verbose=False, **kw)
     student, info = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
     assert all(torch.isfinite(torch.tensor(b["loss"])) for b in info["block_loss"])
     with torch.no_grad():
@@ -164,10 +178,12 @@ def test_affine_fit_leaves_weight_matrices_untouched(tiny):
     common = {"k": 12, "inner": 24, "steps_per_block": 15, "lnf_steps": 0, "verbose": False}
     torch.manual_seed(0)
     frozen, _ = sequential_absorb_gpt2(
-        model, calib, SeqAbsorbConfig(**common, fit=False), device="cpu")
+        model, calib, SeqAbsorbConfig(**common, fit=False), device="cpu"
+    )
     torch.manual_seed(0)
     fitted, _ = sequential_absorb_gpt2(
-        model, calib, SeqAbsorbConfig(**common, fit_params="affine"), device="cpu")
+        model, calib, SeqAbsorbConfig(**common, fit_params="affine"), device="cpu"
+    )
     moved = changed = 0
     for (n, a), (_, b) in zip(frozen.named_parameters(), fitted.named_parameters(), strict=False):
         if "transformer.h." not in n:
@@ -194,17 +210,22 @@ def test_closed_form_absorb_matches_or_beats_adam_fit_on_drift(tiny):
     common = {"k": 12, "inner": 24, "verbose": False}
     torch.manual_seed(0)
     _, adam_info = sequential_absorb_gpt2(
-        model, calib, SeqAbsorbConfig(**common, steps_per_block=100, lnf_steps=0,
-                                      objective="l2"), device="cpu")
+        model,
+        calib,
+        SeqAbsorbConfig(**common, steps_per_block=100, lnf_steps=0, objective="l2"),
+        device="cpu",
+    )
     torch.manual_seed(0)
     student, cf_info = closed_form_absorb_gpt2(
-        model, calib, SeqAbsorbConfig(**common), device="cpu")
+        model, calib, SeqAbsorbConfig(**common), device="cpu"
+    )
 
     adam_drift = adam_info["block_loss"][-1]["drift"]
     cf_drift = cf_info["block_loss"][-1]["drift"]
     assert cf_drift < 2.0, f"closed-form diverged: drift={cf_drift}"
     assert cf_drift <= adam_drift * 1.5, (
-        f"closed-form drift {cf_drift:.4f} much worse than Adam's {adam_drift:.4f}")
+        f"closed-form drift {cf_drift:.4f} much worse than Adam's {adam_drift:.4f}"
+    )
     with torch.no_grad():
         assert torch.isfinite(student(input_ids=calib[0]["input_ids"]).logits).all()
 
@@ -215,8 +236,9 @@ def test_closed_form_absorb_is_exact_at_full_width(tiny):
     from substill.compression.seq_absorb import closed_form_absorb_gpt2
 
     model, calib = tiny
-    cfg = SeqAbsorbConfig(k=model.config.n_embd, inner=model.config.n_inner,
-                          verbose=False, ridge_lambda=1e-9)
+    cfg = SeqAbsorbConfig(
+        k=model.config.n_embd, inner=model.config.n_inner, verbose=False, ridge_lambda=1e-9
+    )
     student, info = closed_form_absorb_gpt2(model, calib, cfg, device="cpu")
     assert info["block_loss"][-1]["drift"] < 1e-2, info["block_loss"][-1]["drift"]
 
@@ -236,9 +258,13 @@ def test_student_config_keeps_whole_teacher_heads():
 
     from substill.compression.width_pruner import profile_to_student_config
 
-    t_cfg = SimpleNamespace(hidden_size=768, intermediate_size=3072,
-                            num_attention_heads=12, num_key_value_heads=12,
-                            num_hidden_layers=12)
+    t_cfg = SimpleNamespace(
+        hidden_size=768,
+        intermediate_size=3072,
+        num_attention_heads=12,
+        num_key_value_heads=12,
+        num_hidden_layers=12,
+    )
     branches = [
         SimpleNamespace(name="b.attn.q", kind="attn.q", behavioral_rank=650),
         SimpleNamespace(name="b.attn.o", kind="attn.o", behavioral_rank=650),
@@ -255,8 +281,9 @@ def test_student_config_keeps_whole_teacher_heads():
     assert cfg.hidden_size % 64 == 0
     assert cfg.num_attention_heads < 12  # heads dropped, not narrowed
 
-    legacy = profile_to_student_config(prof, teacher_config=t_cfg, arch_multiplier=0.5,
-                                       preserve_head_dim=False)
+    legacy = profile_to_student_config(
+        prof, teacher_config=t_cfg, arch_multiplier=0.5, preserve_head_dim=False
+    )
     assert legacy.num_attention_heads == 12
     assert legacy.hidden_size // legacy.num_attention_heads != 64
 
@@ -268,9 +295,13 @@ def test_rank_map_overrides_head_geometry():
 
     from substill.compression.width_pruner import profile_to_student_config
 
-    t_cfg = SimpleNamespace(hidden_size=128, intermediate_size=256,
-                            num_attention_heads=4, num_key_value_heads=2,
-                            num_hidden_layers=2)
+    t_cfg = SimpleNamespace(
+        hidden_size=128,
+        intermediate_size=256,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        num_hidden_layers=2,
+    )
     branches = [
         SimpleNamespace(name="b.attn.q", kind="attn.q", behavioral_rank=64),
         SimpleNamespace(name="b.attn.o", kind="attn.o", behavioral_rank=64),
@@ -304,7 +335,7 @@ def test_head_selection_bases_are_whole_head_blocks(tiny):
             assert torch.allclose(E.T @ E, torch.eye(k), atol=1e-5)
             # every column block selects exactly one contiguous head block
             for j in range(k // head_dim):
-                blk = E[:, j * head_dim:(j + 1) * head_dim]
+                blk = E[:, j * head_dim : (j + 1) * head_dim]
                 assert int(blk.abs().sum()) == head_dim
 
     with pytest.raises(ValueError, match="not a multiple of head_dim"):
@@ -327,8 +358,9 @@ def test_head_bases_first_reproduces_legacy_absorb(tiny):
     legacy = build_narrow_gpt2(model, k, inner, n_head=nh)
     absorb_gpt2(model, legacy, V, ffn)
     explicit = build_narrow_gpt2(model, k, inner, n_head=nh)
-    absorb_gpt2(model, explicit, V, ffn,
-                head_bases=head_selection_bases(scores, k, head_dim, mode="first"))
+    absorb_gpt2(
+        model, explicit, V, ffn, head_bases=head_selection_bases(scores, k, head_dim, mode="first")
+    )
     for a, b in zip(legacy.parameters(), explicit.parameters(), strict=False):
         assert torch.equal(a, b)
 
@@ -363,7 +395,7 @@ def test_coverage_and_diverse_select_less_redundant_sets(tiny):
 
     def redundancy(sim, idx):
         idx = sorted(idx)
-        pairs = [float(sim[a, b]) for i, a in enumerate(idx) for b in idx[i + 1:]]
+        pairs = [float(sim[a, b]) for i, a in enumerate(idx) for b in idx[i + 1 :]]
         return sum(pairs) / len(pairs)
 
     for li in range(model.config.n_layer):

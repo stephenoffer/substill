@@ -23,6 +23,7 @@ Superseded: ``scripts/analysis/bench.py`` is the harness whose numbers docs/init
 reports, because it matches compute rather than step count. Keep this script for the
 per-ingredient ablations; do not quote its equal-step numbers as head-to-head wins.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -61,12 +62,12 @@ def load(args):
     raw = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")
 
     def chunk(split):
-        ids = tok("\n".join(t for t in raw[split]["text"] if t.strip()),
-                  return_tensors="pt").input_ids[0]
+        ids = tok(
+            "\n".join(t for t in raw[split]["text"] if t.strip()), return_tensors="pt"
+        ).input_ids[0]
         n = ids.numel() // args.seq_len
         ids = ids[: n * args.seq_len].view(n, args.seq_len)
-        return [{"input_ids": ids[i:i + args.batch_size]}
-                for i in range(0, n, args.batch_size)]
+        return [{"input_ids": ids[i : i + args.batch_size]} for i in range(0, n, args.batch_size)]
 
     return teacher, chunk("train"), chunk("validation")[: args.eval_batches]
 
@@ -89,14 +90,14 @@ def _plain_absorb(teacher, calib, k, inner, basis, device, *, fold=False, rms=Fa
 
 # `sgca` is the full method; each other arm removes exactly one ingredient.
 SGCA_ARMS = {
-    "sgca":          {},
-    "sgca_l2only":   {"objective": "l2"},        # -teacher-graft objective
-    "sgca_graftonly": {"objective": "graft"},    # -L2 stabilizer
-    "sgca_nodrift":  {"input_mode": "teacher"},  # -drift correction
-    "sgca_output":   {"target_mode": "output"},  # -gap closing (classic layerwise recon)
-    "sgca_l2metric": {"metric": "l2"},           # -logit-Jacobian metric
-    "sgca_var":      {"basis": "select"},        # -logit-aware channel scoring
-    "sgca_ident":    {"basis": "identity"},      # -basis entirely (repo's fallback)
+    "sgca": {},
+    "sgca_l2only": {"objective": "l2"},  # -teacher-graft objective
+    "sgca_graftonly": {"objective": "graft"},  # -L2 stabilizer
+    "sgca_nodrift": {"input_mode": "teacher"},  # -drift correction
+    "sgca_output": {"target_mode": "output"},  # -gap closing (classic layerwise recon)
+    "sgca_l2metric": {"metric": "l2"},  # -logit-Jacobian metric
+    "sgca_var": {"basis": "select"},  # -logit-aware channel scoring
+    "sgca_ident": {"basis": "identity"},  # -basis entirely (repo's fallback)
 }
 
 
@@ -111,8 +112,9 @@ def build_init(name, teacher, calib, args, device):
         return _plain_absorb(teacher, calib, k, inner, "pca", device, fold=True, rms=True)
     if name not in SGCA_ARMS:
         raise ValueError(f"unknown init arm: {name}")
-    cfg = SeqAbsorbConfig(k=k, inner=inner, steps_per_block=args.steps_per_block,
-                          verbose=False, **SGCA_ARMS[name])
+    cfg = SeqAbsorbConfig(
+        k=k, inner=inner, steps_per_block=args.steps_per_block, verbose=False, **SGCA_ARMS[name]
+    )
     student, _ = sequential_absorb_gpt2(teacher, calib, cfg, device=device)
     return student
 
@@ -128,11 +130,11 @@ def kd_loss(s_logits, t_logits, kind, tau=1.0):
     t_logits = t_logits.reshape(-1, t_logits.size(-1))
     ls = F.log_softmax(s_logits / tau, -1)
     lt = F.log_softmax(t_logits / tau, -1)
-    if kind == "forward_kl":            # KD (Hinton); teacher || student
+    if kind == "forward_kl":  # KD (Hinton); teacher || student
         return F.kl_div(ls, lt, reduction="batchmean", log_target=True) * tau * tau
-    if kind == "reverse_kl":            # MiniLLM family
+    if kind == "reverse_kl":  # MiniLLM family
         return F.kl_div(lt, ls, reduction="batchmean", log_target=True) * tau * tau
-    if kind == "skew_kl":               # DistiLLM family
+    if kind == "skew_kl":  # DistiLLM family
         # DistiLLM: SKL_a(p||q) = KL(p || a*p + (1-a)*q), a=0.1 -- the mixture is dominated
         # by the STUDENT. This previously mixed 0.9*p_t + 0.1*p_s, bounding the loss by
         # log(1/0.9)=0.105 and leaving it with ~1.6% of forward-KL's gradient signal; the
@@ -140,8 +142,7 @@ def kd_loss(s_logits, t_logits, kind, tau=1.0):
         # that barely trained the model. Use `scripts.analysis.objectives.divergence` for new work;
         # this is kept correct so old scripts do not silently mislead.
         a = 0.1
-        mix = torch.logsumexp(
-            torch.stack([lt + math.log(a), ls + math.log1p(-a)]), 0)
+        mix = torch.logsumexp(torch.stack([lt + math.log(a), ls + math.log1p(-a)]), 0)
         return F.kl_div(mix, lt, reduction="batchmean", log_target=True) * tau * tau
     raise ValueError(kind)
 
@@ -159,7 +160,7 @@ def distill(teacher, student, train, args, device, *, kd="forward_kl"):
         return 0.5 * (1 + math.cos(math.pi * p))
 
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
-    g = torch.Generator().manual_seed(args.seed)   # identical data order per arm
+    g = torch.Generator().manual_seed(args.seed)  # identical data order per arm
     order = torch.randperm(len(train), generator=g)
     for step in range(args.steps):
         b = train[int(order[step % len(order)])]
@@ -170,7 +171,8 @@ def distill(teacher, student, train, args, device, *, kd="forward_kl"):
         loss = kd_loss(sl[:, :-1], tl[:, :-1], kd)
         if args.ce_weight:
             loss = loss + args.ce_weight * F.cross_entropy(
-                sl[:, :-1].reshape(-1, sl.size(-1)), ids[:, 1:].reshape(-1))
+                sl[:, :-1].reshape(-1, sl.size(-1)), ids[:, 1:].reshape(-1)
+            )
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
@@ -194,9 +196,11 @@ def parse_args():
     p.add_argument("--ce-weight", type=float, default=0.0)
     p.add_argument("--kd", default="forward_kl")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--inits", nargs="+",
-                   default=["random", "identity", "select", "select_gn", "pca",
-                            "pca_fold", "sgca"])
+    p.add_argument(
+        "--inits",
+        nargs="+",
+        default=["random", "identity", "select", "select_gn", "pca", "pca_fold", "sgca"],
+    )
     p.add_argument("--output", default="runs/h2h.json")
     p.add_argument("--device", default="cuda")
     return p.parse_args()
@@ -209,8 +213,11 @@ def main():
     teacher.to(args.device)
     t_ppl = eval_ppl(teacher, val, args.device)
     t_params = sum(p.numel() for p in teacher.parameters())
-    print(f"teacher PPL={t_ppl:.2f}  params={t_params:,}  "
-          f"seed={args.seed}  kd={args.kd}  steps={args.steps}\n", flush=True)
+    print(
+        f"teacher PPL={t_ppl:.2f}  params={t_params:,}  "
+        f"seed={args.seed}  kd={args.kd}  steps={args.steps}\n",
+        flush=True,
+    )
     calib = train[: args.calib_batches]
 
     rows = []
@@ -224,16 +231,35 @@ def main():
         distill(teacher, student, train, args, args.device, kd=args.kd)
         p1 = eval_ppl(student, val, args.device)
         dt = time.time() - t0
-        print(f"{name:<14} init={p0:>14,.1f}   final={p1:>9.2f}   "
-              f"params={sp:,}  ({dt:.0f}s)", flush=True)
-        rows.append({"init": name, "init_ppl": p0, "final_ppl": p1, "params": sp,
-                     "ratio": t_params / sp, "seconds": dt, "seed": args.seed,
-                     "kd": args.kd, "steps": args.steps})
+        print(
+            f"{name:<14} init={p0:>14,.1f}   final={p1:>9.2f}   params={sp:,}  ({dt:.0f}s)",
+            flush=True,
+        )
+        rows.append(
+            {
+                "init": name,
+                "init_ppl": p0,
+                "final_ppl": p1,
+                "params": sp,
+                "ratio": t_params / sp,
+                "seconds": dt,
+                "seed": args.seed,
+                "kd": args.kd,
+                "steps": args.steps,
+            }
+        )
         del student
         torch.cuda.empty_cache()
 
-    out = {"teacher": args.teacher, "teacher_ppl": t_ppl, "teacher_params": t_params,
-           "k": args.k, "inner": args.inner, "args": vars(args), "rows": rows}
+    out = {
+        "teacher": args.teacher,
+        "teacher_ppl": t_ppl,
+        "teacher_params": t_params,
+        "k": args.k,
+        "inner": args.inner,
+        "args": vars(args),
+        "rows": rows,
+    }
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps(out, indent=2))
     print(f"\nwrote {args.output}")

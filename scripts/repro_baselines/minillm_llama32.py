@@ -29,8 +29,12 @@ def main() -> int:
     p = argparse.ArgumentParser()
     add_common_args(p)
     p.add_argument("--temperature", type=float, default=1.0)
-    p.add_argument("--on-policy-ratio", type=float, default=0.5,
-                   help="Fraction of training batches that come from student rollouts.")
+    p.add_argument(
+        "--on-policy-ratio",
+        type=float,
+        default=0.5,
+        help="Fraction of training batches that come from student rollouts.",
+    )
     ns = p.parse_args()
     args = args_from_namespace(ns)
 

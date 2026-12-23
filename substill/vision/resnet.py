@@ -19,6 +19,7 @@ ReLU is element-wise — it does not commute with an arbitrary basis rotation. S
 the top-variance inner channels (one-hot bases) exactly as the transformer path does for
 the FFN intermediate dim. At full width the student reproduces the teacher bit-for-bit.
 """
+
 from __future__ import annotations
 
 import copy
@@ -76,10 +77,16 @@ def channel_variance_scores(
     caps: dict[str, dict[str, Tensor]] = {name: {} for name, _ in blocks}
     hooks = []
     for name, blk in blocks:
-        hooks.append(blk.conv1.register_forward_hook(
-            lambda m, i, o, n=name: caps[n].__setitem__("conv1", o.detach())))
-        hooks.append(blk.conv2.register_forward_hook(
-            lambda m, i, o, n=name: caps[n].__setitem__("conv2", o.detach())))
+        hooks.append(
+            blk.conv1.register_forward_hook(
+                lambda m, i, o, n=name: caps[n].__setitem__("conv1", o.detach())
+            )
+        )
+        hooks.append(
+            blk.conv2.register_forward_hook(
+                lambda m, i, o, n=name: caps[n].__setitem__("conv2", o.detach())
+            )
+        )
     try:
         for bi, batch in enumerate(loader):
             if bi >= n_batches:
@@ -154,19 +161,38 @@ def build_resnet_student(
 
         c1, c2, c3 = t_blk.conv1, t_blk.conv2, t_blk.conv3
         like = {"device": c1.weight.device, "dtype": c1.weight.dtype}
-        new_c1 = nn.Conv2d(c1.in_channels, s_width, c1.kernel_size, stride=c1.stride,
-                           padding=c1.padding, dilation=c1.dilation, bias=c1.bias is not None,
-                           **like)
-        new_bn1 = nn.BatchNorm2d(s_width, eps=t_blk.bn1.eps, momentum=t_blk.bn1.momentum,
-                                 **like)
-        new_c2 = nn.Conv2d(s_width, s_width, c2.kernel_size, stride=c2.stride,
-                           padding=c2.padding, dilation=c2.dilation, bias=c2.bias is not None,
-                           **like)
-        new_bn2 = nn.BatchNorm2d(s_width, eps=t_blk.bn2.eps, momentum=t_blk.bn2.momentum,
-                                 **like)
-        new_c3 = nn.Conv2d(s_width, c3.out_channels, c3.kernel_size, stride=c3.stride,
-                           padding=c3.padding, dilation=c3.dilation, bias=c3.bias is not None,
-                           **like)
+        new_c1 = nn.Conv2d(
+            c1.in_channels,
+            s_width,
+            c1.kernel_size,
+            stride=c1.stride,
+            padding=c1.padding,
+            dilation=c1.dilation,
+            bias=c1.bias is not None,
+            **like,
+        )
+        new_bn1 = nn.BatchNorm2d(s_width, eps=t_blk.bn1.eps, momentum=t_blk.bn1.momentum, **like)
+        new_c2 = nn.Conv2d(
+            s_width,
+            s_width,
+            c2.kernel_size,
+            stride=c2.stride,
+            padding=c2.padding,
+            dilation=c2.dilation,
+            bias=c2.bias is not None,
+            **like,
+        )
+        new_bn2 = nn.BatchNorm2d(s_width, eps=t_blk.bn2.eps, momentum=t_blk.bn2.momentum, **like)
+        new_c3 = nn.Conv2d(
+            s_width,
+            c3.out_channels,
+            c3.kernel_size,
+            stride=c3.stride,
+            padding=c3.padding,
+            dilation=c3.dilation,
+            bias=c3.bias is not None,
+            **like,
+        )
 
         if absorbed_init:
             E1, E2 = _onehot(idx1, width), _onehot(idx2, width)
@@ -183,7 +209,8 @@ def build_resnet_student(
         raise ValueError(
             f"{type(teacher).__name__} has no torchvision Bottleneck blocks (conv1-conv3 with "
             f"bn1-bn3), so there is nothing to narrow. ResNet-18/34 BasicBlocks and HF "
-            f"ResNetForImageClassification are not supported.")
+            f"ResNetForImageClassification are not supported."
+        )
     # The student is fully trainable even if ``teacher`` was frozen (we deepcopy it).
     student.requires_grad_(True)
     return student, info
@@ -194,8 +221,9 @@ def _classifier_logits(out) -> Tensor:
 
 
 @torch.no_grad()
-def top1_accuracy(model: nn.Module, loader: Iterable, *, device=None,
-                  max_batches: int | None = None) -> float:
+def top1_accuracy(
+    model: nn.Module, loader: Iterable, *, device=None, max_batches: int | None = None
+) -> float:
     """Compute top-1 classification accuracy of ``model`` over ``loader``."""
     if device is None:
         device = next(model.parameters()).device
@@ -251,8 +279,11 @@ def distill_classifier(
                 t_logits = _classifier_logits(teacher(x))
             s_logits = _classifier_logits(student(x))
             kd = kd_fn(s_logits, t_logits, temperature=temperature)
-            ce = (F.cross_entropy(s_logits, y) if (y is not None and ce_weight > 0)
-                  else torch.zeros((), device=device))
+            ce = (
+                F.cross_entropy(s_logits, y)
+                if (y is not None and ce_weight > 0)
+                else torch.zeros((), device=device)
+            )
             loss = kd + ce_weight * ce
             opt.zero_grad()
             loss.backward()
@@ -260,8 +291,10 @@ def distill_classifier(
             opt.step()
             history.append({"step": step, "kd": float(kd.item()), "ce": float(ce.item())})
             if log_every and step % log_every == 0:
-                print(f"[substill.vision] step={step}/{total_steps} kd={float(kd.item()):.4f}",
-                      flush=True)
+                print(
+                    f"[substill.vision] step={step}/{total_steps} kd={float(kd.item()):.4f}",
+                    flush=True,
+                )
             step += 1
         if step == start:
             raise ValueError("train_loader yielded no batches")

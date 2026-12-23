@@ -64,9 +64,7 @@ def _weighted_kl(
 ) -> float:
     """Token-weighted KL(ref || pat) averaged over tokens."""
     if ref_logits.shape != pat_logits.shape:
-        raise ValueError(
-            f"logits shape mismatch: {ref_logits.shape} vs {pat_logits.shape}"
-        )
+        raise ValueError(f"logits shape mismatch: {ref_logits.shape} vs {pat_logits.shape}")
     logp_ref = F.log_softmax(ref_logits, dim=-1)
     logp_pat = F.log_softmax(pat_logits, dim=-1)
     p_ref = logp_ref.exp()
@@ -86,8 +84,10 @@ def _patch_hook(spec: BranchSpec, V_k: Tensor):
     """Build a forward hook that projects the branch activation through V_k V_k^T."""
 
     def hook(mod, inputs, output):
-        V = V_k.to(device=output[0].device if isinstance(output, (tuple, list)) else output.device,
-                  dtype=output[0].dtype if isinstance(output, (tuple, list)) else output.dtype)
+        V = V_k.to(
+            device=output[0].device if isinstance(output, (tuple, list)) else output.device,
+            dtype=output[0].dtype if isinstance(output, (tuple, list)) else output.dtype,
+        )
 
         if isinstance(output, Tensor):
             out = output
@@ -211,9 +211,7 @@ def choose_behavioral_rank(
         max_rank = K_full
     max_rank = int(min(max_rank, K_full))
     if max_rank < min_rank:
-        raise ValueError(
-            f"max_rank ({max_rank}) must be >= min_rank ({min_rank})"
-        )
+        raise ValueError(f"max_rank ({max_rank}) must be >= min_rank ({min_rank})")
 
     teacher.eval()
     if device is None:
@@ -225,9 +223,7 @@ def choose_behavioral_rank(
     if token_weights is not None:
         weights_list = list(token_weights)
         if len(weights_list) != len(calib_list):
-            raise ValueError(
-                "token_weights must have the same length as calib_batches"
-            )
+            raise ValueError("token_weights must have the same length as calib_batches")
     else:
         weights_list = None
 
@@ -237,9 +233,7 @@ def choose_behavioral_rank(
         ref_logits.append(_run_teacher(teacher, batch, device).detach())
 
     def eval_k(k: int) -> float:
-        return _score_rank(
-            teacher, spec, basis, k, calib_list, device, ref_logits, weights_list
-        )
+        return _score_rank(teacher, spec, basis, k, calib_list, device, ref_logits, weights_list)
 
     kl_curve: list[tuple[int, float]] = []
 

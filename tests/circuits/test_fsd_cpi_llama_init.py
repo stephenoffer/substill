@@ -5,6 +5,7 @@ the re-init runs with correct shapes and yields finite output. (Whether it beats
 disjoint baseline on PPL is an empirical question tested at real scale on a pretrained
 GQA model — see scripts/cpsd/cpsd_cpi_init_eval.py.)
 """
+
 from __future__ import annotations
 
 import pytest
@@ -18,9 +19,15 @@ def _tiny_llama(hidden=128, heads=4, kv=2, layers=2):
         from transformers import LlamaConfig, LlamaForCausalLM
     except ImportError:
         return None
-    cfg = LlamaConfig(vocab_size=64, hidden_size=hidden, intermediate_size=2 * hidden,
-                      num_hidden_layers=layers, num_attention_heads=heads,
-                      num_key_value_heads=kv, max_position_embeddings=64)
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=hidden,
+        intermediate_size=2 * hidden,
+        num_hidden_layers=layers,
+        num_attention_heads=heads,
+        num_key_value_heads=kv,
+        max_position_embeddings=64,
+    )
     return LlamaForCausalLM(cfg)
 
 

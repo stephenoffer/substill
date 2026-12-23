@@ -178,8 +178,10 @@ def allocate_ranks(
             relative_error=(total - target_params) / max(1, target_params),
             total_q=total_q,
             iterations=0,
-            log=[f"infeasible: min-rank allocation costs {int(total):,} > "
-                 f"target {target_params:,} * (1+{tol})"],
+            log=[
+                f"infeasible: min-rank allocation costs {int(total):,} > "
+                f"target {target_params:,} * (1+{tol})"
+            ],
         )
 
     # Priority queue of (negative q/cost ratio, edge_name, next_rank).
@@ -277,8 +279,10 @@ def edges_from_profile(
         if direction_scores is not None and b.name in direction_scores:
             q = direction_scores[b.name].q
         else:
-            ev = b.eigenvalues if b.eigenvalues is not None else torch.ones(
-                b.principal_components.shape[1]
+            ev = (
+                b.eigenvalues
+                if b.eigenvalues is not None
+                else torch.ones(b.principal_components.shape[1])
             )
             q = ev.detach().clone()
         if max_rank is not None:

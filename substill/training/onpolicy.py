@@ -100,8 +100,11 @@ def generate_rollouts(
             return_dict_in_generate=True,
         )
     except (RuntimeError, ValueError, IndexError) as e:
-        warnings.warn(f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); "
-                      f"skipping this rollout", RuntimeWarning, stacklevel=2)
+        warnings.warn(
+            f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); skipping this rollout",
+            RuntimeWarning,
+            stacklevel=2,
+        )
         return None
     sequences = gen.sequences.to(device)
     # Post-hoc safety: if generation produced an out-of-vocab token (can happen
@@ -114,9 +117,7 @@ def generate_rollouts(
     if pad_token_id is not None:
         attention_mask = (sequences != pad_token_id).long()
         attention_mask[:, :T_p] = 1  # prompts are always attended to
-    return RolloutBatch(
-        sequences=sequences, prompt_lens=prompt_lens, attention_mask=attention_mask
-    )
+    return RolloutBatch(sequences=sequences, prompt_lens=prompt_lens, attention_mask=attention_mask)
 
 
 # -- replay buffer ----------------------------------------------------
@@ -209,9 +210,7 @@ class HybridCollator:
     def __iter__(self) -> Iterator[dict]:
         off_iter = iter(self.off_policy_loader)
         while True:
-            draw_on = (
-                self._rng.random() < self.ratio and len(self.replay_buffer) >= self.on_batch
-            )
+            draw_on = self._rng.random() < self.ratio and len(self.replay_buffer) >= self.on_batch
             if draw_on:
                 batch = self.replay_buffer.sample(self.on_batch)
                 if batch is None:

@@ -34,9 +34,7 @@ def entropy_weights(teacher_logits: Tensor, *, temperature: float = 1.0) -> Tens
     them emphasizes tokens where the student has more to learn.
     """
     if teacher_logits.dim() < 2:
-        raise ValueError(
-            f"teacher_logits must be at least (T, V), got {teacher_logits.shape}"
-        )
+        raise ValueError(f"teacher_logits must be at least (T, V), got {teacher_logits.shape}")
     logp = F.log_softmax(teacher_logits / temperature, dim=-1)
     p = logp.exp()
     # entropy = -sum p log p  (nats)
@@ -79,9 +77,7 @@ def completion_mask(
     """
     B, T = shape
     if prompt_lens.shape != (B,):
-        raise ValueError(
-            f"prompt_lens must have shape ({B},), got {tuple(prompt_lens.shape)}"
-        )
+        raise ValueError(f"prompt_lens must have shape ({B},), got {tuple(prompt_lens.shape)}")
     idx = torch.arange(T, device=device).unsqueeze(0).expand(B, T)
     lens = prompt_lens.to(device=device).unsqueeze(1)
     return (idx >= lens).to(dtype)
@@ -127,9 +123,7 @@ def compute_weights(
             raise ValueError(
                 "completion weights require shape= (or teacher_logits=) and prompt_lens="
             )
-        w = completion_mask(
-            (shape[0], shape[1]), prompt_lens, device=device, dtype=dtype
-        )
+        w = completion_mask((shape[0], shape[1]), prompt_lens, device=device, dtype=dtype)
     else:
         raise ValueError(f"unknown method: {method!r}")
 

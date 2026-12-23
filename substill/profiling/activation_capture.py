@@ -66,9 +66,7 @@ class CovarianceAccumulator:
         if mode not in ("per_pixel", "gap"):
             raise ValueError(f"mode must be 'per_pixel' or 'gap', got {mode!r}")
         if spatial_subsample < 1:
-            raise ValueError(
-                f"spatial_subsample must be >= 1, got {spatial_subsample}"
-            )
+            raise ValueError(f"spatial_subsample must be >= 1, got {spatial_subsample}")
         if source not in VALID_SOURCES:
             raise ValueError(f"source must be one of {VALID_SOURCES}, got {source!r}")
         self.num_channels = num_channels
@@ -87,7 +85,10 @@ class CovarianceAccumulator:
         self.device = dev
         self.sum_x = torch.zeros(self.num_channels, device=dev, dtype=torch.float64)
         self.sum_xx = torch.zeros(
-            self.num_channels, self.num_channels, device=dev, dtype=torch.float64,
+            self.num_channels,
+            self.num_channels,
+            device=dev,
+            dtype=torch.float64,
         )
 
     def update(self, activation: Tensor) -> None:
@@ -131,7 +132,6 @@ class CovarianceAccumulator:
         if self.sum_x is None or self.n == 0:
             return torch.zeros(self.num_channels)
         return (self.sum_x / self.n).float().cpu()
-
 
 
 def _residual_shortcut(module: nn.Module) -> Callable[[Tensor], Tensor]:
@@ -265,7 +265,6 @@ class ActivationCaptureEngine:
         self._hooks.clear()
 
 
-
 def _as_output_tensor(out) -> Tensor:
     """Pull the activation tensor out of a module's forward output.
 
@@ -327,9 +326,7 @@ class BranchCaptureEngine:
             hook = self._make_hook(module, specs)
             self._handles.append(module.register_forward_hook(hook))
 
-    def _make_hook(
-        self, module: nn.Module, specs: list[BranchSpec]
-    ) -> Callable:
+    def _make_hook(self, module: nn.Module, specs: list[BranchSpec]) -> Callable:
         def hook(mod, inputs, output):
             for spec in specs:
                 if spec.hook_point == "input":

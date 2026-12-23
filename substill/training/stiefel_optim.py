@@ -196,9 +196,7 @@ class StiefelAdam(Optimizer):
             )
         n, k = p.shape
         if n < k:
-            raise ValueError(
-                f"Stiefel param shape ({n}, {k}) requires n ≥ k; transpose if needed."
-            )
+            raise ValueError(f"Stiefel param shape ({n}, {k}) requires n ≥ k; transpose if needed.")
 
         # State init.
         if "momentum" not in state:
@@ -225,7 +223,7 @@ class StiefelAdam(Optimizer):
         C_stat.mul_(beta2).add_(m_sq.mean(dim=0), alpha=1.0 - beta2)
 
         # Bias correction (Adafactor-lite): scale by 1 / (1 - β₂^t) once for both.
-        bias_correction = 1.0 - beta2 ** step
+        bias_correction = 1.0 - beta2**step
         R_hat = R_stat / bias_correction
         C_hat = C_stat / bias_correction
 
@@ -272,8 +270,8 @@ class StiefelAdam(Optimizer):
 
         m.mul_(beta1).add_(grad, alpha=1.0 - beta1)
         v.mul_(beta2).addcmul_(grad, grad, value=1.0 - beta2)
-        m_hat = m / (1.0 - beta1 ** step)
-        v_hat = v / (1.0 - beta2 ** step)
+        m_hat = m / (1.0 - beta1**step)
+        v_hat = v / (1.0 - beta2**step)
         p.data.addcdiv_(m_hat, v_hat.sqrt().add_(eps), value=-lr)
 
 

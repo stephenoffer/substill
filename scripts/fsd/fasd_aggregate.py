@@ -33,8 +33,9 @@ def _list_s3_keys(prefix: str) -> list[str]:
 
 
 def _read_s3(path: str) -> str:
-    r = subprocess.run(["aws", "s3", "cp", "--quiet", path, "-"],
-                       capture_output=True, text=True, check=True)
+    r = subprocess.run(
+        ["aws", "s3", "cp", "--quiet", path, "-"], capture_output=True, text=True, check=True
+    )
     return r.stdout
 
 
@@ -48,8 +49,11 @@ def main():
     p.add_argument("tag")
     p.add_argument("--base", default=os.environ.get("ANYSCALE_ARTIFACT_STORAGE", ""))
     p.add_argument("--markdown", action="store_true")
-    p.add_argument("--csv", default=None,
-                   help="Optional path to write a flat CSV summary (one row per result).")
+    p.add_argument(
+        "--csv",
+        default=None,
+        help="Optional path to write a flat CSV summary (one row per result).",
+    )
     args = p.parse_args()
 
     base = args.base.rstrip("/")
@@ -62,6 +66,7 @@ def main():
 
     if is_s3:
         names = _list_s3_keys(results_dir)
+
         def loader(n):
             return _read_s3(f"{results_dir}{n}")
     else:
@@ -69,6 +74,7 @@ def main():
             print(f"no results dir at {results_dir}", file=sys.stderr)
             sys.exit(1)
         names = [n for n in sorted(os.listdir(results_dir)) if n.endswith(".json")]
+
         def loader(n):
             return _read_local(os.path.join(results_dir, n))
 
@@ -103,15 +109,17 @@ def main():
         )
         print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for r in sorted(rs, key=lambda x: x.get("rung", "")):
+
             def fmt(k, spec=".2f", d="—", r=r):
                 v = r.get(k)
                 try:
                     return format(v, spec)
                 except (TypeError, ValueError):
                     return d
+
             pra = r.get("reabsorb_every_steps") or 0
             print(
-                f"| {r.get('rung','?'):<22s} | "
+                f"| {r.get('rung', '?'):<22s} | "
                 f"{fmt('final_student_ppl')} | "
                 f"{fmt('best_student_ppl')} | "
                 f"{fmt('teacher_ppl')} | "
@@ -126,11 +134,21 @@ def main():
 
     if args.csv:
         fields = [
-            "tag", "rung", "target_compression", "compression_ratio",
-            "student_params_M", "teacher_params_M",
-            "final_student_ppl", "best_student_ppl", "teacher_ppl",
-            "initial_student_ppl", "val_kl_forward", "val_kl_reverse",
-            "reabsorb_every_steps", "total_steps", "train_time_s",
+            "tag",
+            "rung",
+            "target_compression",
+            "compression_ratio",
+            "student_params_M",
+            "teacher_params_M",
+            "final_student_ppl",
+            "best_student_ppl",
+            "teacher_ppl",
+            "initial_student_ppl",
+            "val_kl_forward",
+            "val_kl_reverse",
+            "reabsorb_every_steps",
+            "total_steps",
+            "train_time_s",
         ]
         with open(args.csv, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")

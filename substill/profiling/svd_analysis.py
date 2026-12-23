@@ -87,21 +87,15 @@ class SVDAnalyzer:
         n_effective: int | None = None,
     ):
         if definition not in self._DEFINITIONS:
-            raise ValueError(
-                f"definition must be one of {self._DEFINITIONS}, got {definition!r}"
-            )
+            raise ValueError(f"definition must be one of {self._DEFINITIONS}, got {definition!r}")
         if noise_model not in self._NOISE_MODELS:
             raise ValueError(
                 f"noise_model must be one of {self._NOISE_MODELS}, got {noise_model!r}"
             )
         if shrinkage not in self._SHRINKAGE:
-            raise ValueError(
-                f"shrinkage must be one of {self._SHRINKAGE}, got {shrinkage!r}"
-            )
+            raise ValueError(f"shrinkage must be one of {self._SHRINKAGE}, got {shrinkage!r}")
         if not 0 < variance_threshold < 1:
-            raise ValueError(
-                f"variance_threshold must be in (0, 1), got {variance_threshold}"
-            )
+            raise ValueError(f"variance_threshold must be in (0, 1), got {variance_threshold}")
         self.variance_threshold = variance_threshold
         self.definition = definition
         self.eps_relative = eps_relative
@@ -203,8 +197,7 @@ class SVDAnalyzer:
         if not 0 < beta <= 1:
             return self.eps_relative * lam_max
         omega = math.sqrt(
-            2 * (beta + 1)
-            + 8 * beta / ((beta + 1) + math.sqrt(beta * beta + 14 * beta + 1))
+            2 * (beta + 1) + 8 * beta / ((beta + 1) + math.sqrt(beta * beta + 14 * beta + 1))
         )
         lower_half = eigenvalues[eigenvalues.shape[0] // 2 :]
         lower_half = lower_half[lower_half > 0]
@@ -227,7 +220,9 @@ class SVDAnalyzer:
         C = covariance.shape[0]
         trace = torch.diagonal(covariance).sum()
         target = (trace / C) * torch.eye(
-            C, device=covariance.device, dtype=covariance.dtype,
+            C,
+            device=covariance.device,
+            dtype=covariance.dtype,
         )
         alpha = 0.1
         return (1 - alpha) * covariance + alpha * target
@@ -256,7 +251,7 @@ class SVDAnalyzer:
 
     @staticmethod
     def _participation_rank(eigenvalues: Tensor) -> int:
-        denom = (eigenvalues ** 2).sum()
+        denom = (eigenvalues**2).sum()
         if denom < 1e-20:
             return 1
         k = int(math.ceil(((eigenvalues.sum() ** 2) / denom).item()))

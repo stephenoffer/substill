@@ -4,6 +4,7 @@
 loss by log(1/0.9) and leaving it with ~1.6% of forward-KL's gradient signal. These tests
 pin each divergence to its definition so that cannot recur silently.
 """
+
 from __future__ import annotations
 
 import math
@@ -35,8 +36,9 @@ def test_all_divergences_are_nonnegative(dists):
 
 def test_forward_and_reverse_kl_are_asymmetric(dists):
     s, t = dists
-    assert not torch.isclose(divergence(s, t, "forward_kl"),
-                             divergence(s, t, "reverse_kl"), atol=1e-3)
+    assert not torch.isclose(
+        divergence(s, t, "forward_kl"), divergence(s, t, "reverse_kl"), atol=1e-3
+    )
 
 
 def test_forward_kl_matches_manual(dists):
@@ -56,8 +58,7 @@ def test_skew_kl_mixes_toward_the_student_not_the_teacher(dists):
     assert val <= math.log(1 / a) + 1e-4
     # and it must be far above the value the reversed mixture would give
     ls, lt = F.log_softmax(s, -1), F.log_softmax(t, -1)
-    reversed_mix = torch.logsumexp(
-        torch.stack([lt + math.log(1 - a), ls + math.log(a)]), 0)
+    reversed_mix = torch.logsumexp(torch.stack([lt + math.log(1 - a), ls + math.log(a)]), 0)
     reversed_val = float(F.kl_div(reversed_mix, lt, reduction="batchmean", log_target=True))
     assert reversed_val <= math.log(1 / (1 - a)) + 1e-4
     assert val > 5 * reversed_val, (val, reversed_val)
@@ -76,7 +77,8 @@ def test_skew_kl_approaches_forward_kl_as_skew_goes_to_zero(dists):
 def test_jsd_is_symmetric_at_beta_half(dists):
     s, t = dists
     assert divergence(s, t, "jsd", beta=0.5) == pytest.approx(
-        float(divergence(t, s, "jsd", beta=0.5)), rel=1e-5)
+        float(divergence(t, s, "jsd", beta=0.5)), rel=1e-5
+    )
 
 
 def test_jsd_is_bounded_by_log_two(dists):

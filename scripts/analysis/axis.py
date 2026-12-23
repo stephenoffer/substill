@@ -19,6 +19,7 @@ depth reduction (d=768, 3 layers, zero truncation) to near-pure width reduction 
 11 layers). Layers are taken evenly spaced across the teacher's depth, including the
 first and last -- the standard choice, and the one DistilBERT uses.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -78,9 +79,12 @@ def parse_args():
     p.add_argument("--steps", type=int, default=2000)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    p.add_argument("--random-init", action="store_true",
-                   help="also run each rung from a random init, to separate the axis "
-                        "effect from the initialization effect")
+    p.add_argument(
+        "--random-init",
+        action="store_true",
+        help="also run each rung from a random init, to separate the axis "
+        "effect from the initialization effect",
+    )
     p.add_argument("--output", default="runs/axis.json")
     p.add_argument("--device", default="cuda")
     p.add_argument("--seed", type=int, default=0)
@@ -108,23 +112,46 @@ def main():
                 sp = sum(p.numel() for p in st.parameters())
                 ip = eval_ppl(st, val, args.device)
                 if args.list:
-                    print(f"d={d:<4} L={L:<3} params={sp:,} ({t_params/sp:.2f}x) "
-                          f"layers={lmap}", flush=True)
+                    print(
+                        f"d={d:<4} L={L:<3} params={sp:,} ({t_params / sp:.2f}x) layers={lmap}",
+                        flush=True,
+                    )
                     break
                 for p in st.parameters():
                     p.requires_grad_(True)
                 t0 = time.time()
                 torch.manual_seed(seed)
-                distill(teacher, st, train, args, args.device, kd="forward_kl",
-                        feat=0.0, V=None, Mk=None, steps=args.steps)
+                distill(
+                    teacher,
+                    st,
+                    train,
+                    args,
+                    args.device,
+                    kd="forward_kl",
+                    feat=0.0,
+                    V=None,
+                    Mk=None,
+                    steps=args.steps,
+                )
                 fp = eval_ppl(st, val, args.device)
                 tag = "absorbed" if absorbed else "random  "
-                print(f"d={d:<4} L={L:<3} {tag} seed={seed}  params={sp/1e6:.1f}M  "
-                      f"init={ip:>13,.1f}  final={fp:>8.2f}  ({time.time()-t0:.0f}s)",
-                      flush=True)
-                rows.append({"d": d, "L": L, "absorbed": absorbed, "seed": seed,
-                             "params": sp, "init_ppl": ip, "final_ppl": fp,
-                             "seconds": time.time() - t0})
+                print(
+                    f"d={d:<4} L={L:<3} {tag} seed={seed}  params={sp / 1e6:.1f}M  "
+                    f"init={ip:>13,.1f}  final={fp:>8.2f}  ({time.time() - t0:.0f}s)",
+                    flush=True,
+                )
+                rows.append(
+                    {
+                        "d": d,
+                        "L": L,
+                        "absorbed": absorbed,
+                        "seed": seed,
+                        "params": sp,
+                        "init_ppl": ip,
+                        "final_ppl": fp,
+                        "seconds": time.time() - t0,
+                    }
+                )
                 del st
                 torch.cuda.empty_cache()
         if args.list:
@@ -133,9 +160,12 @@ def main():
     if args.list:
         return
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps(
-        {"teacher_ppl": t_ppl, "teacher_params": t_params, "args": vars(args),
-         "rows": rows}, indent=2))
+    Path(args.output).write_text(
+        json.dumps(
+            {"teacher_ppl": t_ppl, "teacher_params": t_params, "args": vars(args), "rows": rows},
+            indent=2,
+        )
+    )
 
     print("\n" + "=" * 72)
     header = f"{'student':<16}{'params':>10}{'absorbed init':>22}"
@@ -146,7 +176,7 @@ def main():
     for d, L in LADDER:
         line = f"d={d}, L={L}".ljust(16)
         r0 = [x for x in rows if x["d"] == d and x["absorbed"]]
-        line += f"{r0[0]['params']/1e6:>9.1f}M"
+        line += f"{r0[0]['params'] / 1e6:>9.1f}M"
         sd = stats.stdev([x["final_ppl"] for x in r0]) if len(r0) > 1 else 0.0
         line += f"{stats.mean([x['final_ppl'] for x in r0]):>15.2f} +/- {sd:<5.2f}"
         if args.random_init:

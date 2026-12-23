@@ -69,7 +69,9 @@ def _round_nearest(x: int, multiple: int) -> int:
 
 
 def _branch_rank_by_kind(
-    branches: Iterable, kind: str, reducer: str = "max",
+    branches: Iterable,
+    kind: str,
+    reducer: str = "max",
     rank_map: dict[str, int] | None = None,
 ) -> int | None:
     """Aggregate behavioral rank across branches matching ``kind``.
@@ -80,10 +82,7 @@ def _branch_rank_by_kind(
     ranks while preserving the existing aggregation logic.
     """
     if rank_map is not None:
-        values = [
-            int(rank_map.get(b.name, b.behavioral_rank))
-            for b in branches if b.kind == kind
-        ]
+        values = [int(rank_map.get(b.name, b.behavioral_rank)) for b in branches if b.kind == kind]
     else:
         values = [int(b.behavioral_rank) for b in branches if b.kind == kind]
     if not values:
@@ -182,9 +181,7 @@ def profile_to_student_config(
     t_heads = int(getattr(teacher_config, "num_attention_heads", 0)) or int(
         getattr(teacher_config, "n_head", 1)
     )
-    t_kv_heads = int(
-        getattr(teacher_config, "num_key_value_heads", t_heads) or t_heads
-    )
+    t_kv_heads = int(getattr(teacher_config, "num_key_value_heads", t_heads) or t_heads)
     t_layers = int(getattr(teacher_config, "num_hidden_layers", 0)) or int(
         getattr(teacher_config, "n_layer", 1)
     )
@@ -209,9 +206,7 @@ def profile_to_student_config(
     if resid <= 0:
         resid = t_hidden  # unable to determine → keep teacher size
     _round = _round_nearest if preserve_head_dim else _round_up
-    hidden_size = min(
-        t_hidden, _round(int(round(resid * arch_multiplier)), head_multiple)
-    )
+    hidden_size = min(t_hidden, _round(int(round(resid * arch_multiplier)), head_multiple))
     # Floor at min_hidden, but never exceed the teacher (a compression method must
     # not inflate). On tiny teachers (hidden < min_hidden) the cap wins, which also
     # keeps the absorbed bases V_in/V_out valid Stiefel points (n >= k).

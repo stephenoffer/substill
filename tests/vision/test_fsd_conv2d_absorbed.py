@@ -9,6 +9,7 @@ preserves the projected operator exactly:
 These tests check the full-rank identity (reproduces the teacher) and the reduced-rank
 projected-operator identity.
 """
+
 from __future__ import annotations
 
 import torch
@@ -47,12 +48,14 @@ def test_conv2d_reduced_rank_matches_projected_operator():
     P_in = V_in @ V_in.T  # (in_ch, in_ch) channel projector
     with torch.no_grad():
         x_proj = torch.einsum("bihw,ij->bjhw", x, P_in)
-        y_full = teacher(x_proj)                                  # (B, out_ch, H, W)
-        expected = torch.einsum("bohw,oc->bchw", y_full, V_out)   # project output channels
-        x_s = torch.einsum("bihw,ir->brhw", x, V_in)              # compress input channels
+        y_full = teacher(x_proj)  # (B, out_ch, H, W)
+        expected = torch.einsum("bohw,oc->bchw", y_full, V_out)  # project output channels
+        x_s = torch.einsum("bihw,ir->brhw", x, V_in)  # compress input channels
         actual = student(x_s)
-    assert torch.allclose(actual, expected, atol=1e-4), \
+    assert torch.allclose(actual, expected, atol=1e-4), (
         f"max diff {(actual - expected).abs().max().item():.3e}"
+    )
     # Rank-reduced student is strictly smaller in parameters.
-    assert sum(p.numel() for p in student.parameters()) < \
-        sum(p.numel() for p in teacher.parameters())
+    assert sum(p.numel() for p in student.parameters()) < sum(
+        p.numel() for p in teacher.parameters()
+    )

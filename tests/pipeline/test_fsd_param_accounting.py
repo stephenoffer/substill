@@ -99,9 +99,8 @@ def test_breakdown_on_real_gpt2_small_smoke():
     """Smoke test on a small HF GPT-2 (2 layers)."""
     pytest.importorskip("transformers")
     from transformers import GPT2Config, GPT2LMHeadModel
-    cfg = GPT2Config(
-        vocab_size=512, n_embd=64, n_layer=2, n_head=4, n_inner=128, n_positions=64
-    )
+
+    cfg = GPT2Config(vocab_size=512, n_embd=64, n_layer=2, n_head=4, n_inner=128, n_positions=64)
     m = GPT2LMHeadModel(cfg)
     bd = breakdown(m)
     naive = sum(p.numel() for p in m.parameters())
@@ -119,8 +118,9 @@ def test_gpt2_mlp_output_projection_is_counted_as_ffn_down():
     transformers = pytest.importorskip("transformers")
     from substill.util.param_accounting import breakdown
 
-    m = transformers.GPT2LMHeadModel(transformers.GPT2Config(
-        n_layer=1, n_embd=32, n_head=2, vocab_size=64, n_positions=32))
+    m = transformers.GPT2LMHeadModel(
+        transformers.GPT2Config(n_layer=1, n_embd=32, n_head=2, vocab_size=64, n_positions=32)
+    )
     block = m.transformer.h[0]
     b = breakdown(m).by_bucket
     assert b["ffn.down"] == sum(p.numel() for p in block.mlp.c_proj.parameters())

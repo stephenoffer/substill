@@ -28,8 +28,12 @@ def main() -> int:
     add_common_args(p)
     p.add_argument("--alpha", type=float, default=0.1)
     p.add_argument("--temperature", type=float, default=1.0)
-    p.add_argument("--direction", type=str, default="student_to_mix",
-                   choices=["student_to_mix", "teacher_to_mix"])
+    p.add_argument(
+        "--direction",
+        type=str,
+        default="student_to_mix",
+        choices=["student_to_mix", "teacher_to_mix"],
+    )
     ns = p.parse_args()
     args = args_from_namespace(ns)
 
@@ -40,8 +44,9 @@ def main() -> int:
     train_loader = load_corpus(args, tok)
 
     def loss_fn(s_logits, t_logits, batch):
-        return skew_kl(s_logits, t_logits, alpha=ns.alpha,
-                       direction=ns.direction, temperature=ns.temperature)
+        return skew_kl(
+            s_logits, t_logits, alpha=ns.alpha, direction=ns.direction, temperature=ns.temperature
+        )
 
     train_loop(student, teacher, train_loader, args, loss_fn)
     save_run(student, args)

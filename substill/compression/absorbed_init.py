@@ -131,9 +131,7 @@ def absorbed_linear_init(
     layout_t = _infer_layout(teacher_module)
     layout_s = _infer_layout(student_module)
     if layout_t != layout_s:
-        raise ValueError(
-            f"teacher and student module layouts differ: {layout_t!r} vs {layout_s!r}"
-        )
+        raise ValueError(f"teacher and student module layouts differ: {layout_t!r} vs {layout_s!r}")
     W_t = teacher_module.weight.detach()
     b_t = getattr(teacher_module, "bias", None)
     b_t = b_t.detach() if b_t is not None else None

@@ -56,10 +56,14 @@ CPSD_VARIANTS = ("cpsd_mt", "cpsd_full")
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--teacher", default="gpt2",
-                   help="HF model id (default gpt2 = 124M). Try gpt2-medium for 354M.")
-    p.add_argument("--target-compression", type=float, default=1.5,
-                   help="Teacher / student parameter ratio.")
+    p.add_argument(
+        "--teacher",
+        default="gpt2",
+        help="HF model id (default gpt2 = 124M). Try gpt2-medium for 354M.",
+    )
+    p.add_argument(
+        "--target-compression", type=float, default=1.5, help="Teacher / student parameter ratio."
+    )
     p.add_argument("--seq-len", type=int, default=128)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--lr", type=float, default=3e-4)
@@ -67,9 +71,12 @@ def parse_args():
     p.add_argument("--calib-batches", type=int, default=8)
     p.add_argument("--eval-batches", type=int, default=64)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--variants", type=str,
-                   default="r0_random,r1_kd_random,r2_fasd,r3_fsd",
-                   help="Comma-separated list of variants to run.")
+    p.add_argument(
+        "--variants",
+        type=str,
+        default="r0_random,r1_kd_random,r2_fasd,r3_fsd",
+        help="Comma-separated list of variants to run.",
+    )
     p.add_argument("--output", type=str, default="runs/headline.json")
     p.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
     return p.parse_args()
@@ -90,14 +97,16 @@ def load_teacher_and_data(args):
     """
     if args.teacher == "tiny":
         from transformers import GPT2Config, GPT2LMHeadModel
-        cfg = GPT2Config(vocab_size=128, n_positions=args.seq_len, n_embd=64,
-                         n_layer=2, n_head=4, n_inner=256)
+
+        cfg = GPT2Config(
+            vocab_size=128, n_positions=args.seq_len, n_embd=64, n_layer=2, n_head=4, n_inner=256
+        )
         cfg.pad_token_id = 0
         teacher = GPT2LMHeadModel(cfg).eval()
         torch.manual_seed(0)
         train_ids = torch.randint(5, 120, (64, args.seq_len))
         val_ids = torch.randint(5, 120, (16, args.seq_len))
-        print(f"[exp] TINY offline teacher: {count_params(teacher)/1e6:.2f}M params")
+        print(f"[exp] TINY offline teacher: {count_params(teacher) / 1e6:.2f}M params")
         return teacher, None, train_ids, val_ids
 
     from datasets import load_dataset
@@ -145,7 +154,7 @@ def make_loader(ids, batch_size, shuffle, seed=0):
         rng = random.Random(seed)
         rng.shuffle(indices)
     for i in range(0, n, batch_size):
-        batch_idx = indices[i:i + batch_size]
+        batch_idx = indices[i : i + batch_size]
         if not batch_idx:
             continue
         batch = ids[batch_idx]
@@ -184,8 +193,11 @@ def build_random_student(teacher, profile, args):
     """Same architecture as F-ASD student, but with random init."""
     # Use the same config the F-ASD path would produce.
     fasd_student = build_student(
-        teacher, profile, arch_multiplier=_arch_mult_for_compression(args.target_compression),
-        absorbed_init=False, template="gpt2",
+        teacher,
+        profile,
+        arch_multiplier=_arch_mult_for_compression(args.target_compression),
+        absorbed_init=False,
+        template="gpt2",
     )
     # GPT2LMHeadModel(config) gives random init.
     return fasd_student  # absorbed_init=False already gives random init
@@ -203,9 +215,11 @@ def _arch_mult_for_compression(ratio: float) -> float:
 def build_fasd_student(teacher, profile, args):
     """Existing F-ASD path: absorbed init via build_student, no other pillars."""
     return build_student(
-        teacher, profile,
+        teacher,
+        profile,
         arch_multiplier=_arch_mult_for_compression(args.target_compression),
-        absorbed_init=True, template="gpt2",
+        absorbed_init=True,
+        template="gpt2",
     )
 
 
@@ -233,19 +247,26 @@ def build_fsd_student(teacher, train_ids, args):
     print("[exp] FSD: re-profiling from γ-folded teacher...")
     folded_calib = calib_batches(train_ids, args)
     folded_profile = fasd_profile(
-        folded_teacher, folded_calib,
+        folded_teacher,
+        folded_calib,
         n_calib_batches=args.calib_batches,
         behavioral_calib_batches=min(4, args.calib_batches),
     )
 
     student = build_student(
-        folded_teacher, folded_profile,
+        folded_teacher,
+        folded_profile,
         arch_multiplier=_arch_mult_for_compression(args.target_compression),
-        absorbed_init=True, template="gpt2",
+        absorbed_init=True,
+        template="gpt2",
     )
     d_model = int(student.config.n_embd)
     n_replaced = replace_layernorm_with_rrnorm(
-        student, d_model=d_model, use_q=True, use_scale=True, center_for_layernorm=True,
+        student,
+        d_model=d_model,
+        use_q=True,
+        use_scale=True,
+        center_for_layernorm=True,
     )
     print(f"[exp] FSD: replaced {n_replaced} norm layers with RR-Norm")
     return student, folded_teacher
@@ -302,24 +323,30 @@ def build_cpsd_student(teacher, train_ids, args, *, use_ddr: bool):
 
     folded_calib = calib_batches(train_ids, args)
     folded_profile = fasd_profile(
-        folded_teacher, folded_calib,
+        folded_teacher,
+        folded_calib,
         n_calib_batches=args.calib_batches,
         behavioral_calib_batches=min(4, args.calib_batches),
     )
     student = build_student(
-        folded_teacher, folded_profile,
+        folded_teacher,
+        folded_profile,
         arch_multiplier=_arch_mult_for_compression(args.target_compression),
-        absorbed_init=True, template="gpt2",
+        absorbed_init=True,
+        template="gpt2",
     )
     d_model = int(student.config.n_embd)
     replace_layernorm_with_rrnorm(
-        student, d_model=d_model, use_q=True, use_scale=True, center_for_layernorm=True,
+        student,
+        d_model=d_model,
+        use_q=True,
+        use_scale=True,
+        center_for_layernorm=True,
     )
     # MT: convert absorbed linears to Stiefel-trainable factored modules. free_core
     # adds a zero-init Euclidean correction so the module has full fitting capacity
     # (basis rotation alone is too few DOF); preserves exact-at-init + compression.
-    n_conv = convert_gpt2_to_factored(
-        student, folded_teacher, folded_profile, free_core=True)
+    n_conv = convert_gpt2_to_factored(student, folded_teacher, folded_profile, free_core=True)
     print(f"[exp] CPSD: converted {n_conv} absorbed linears to TeacherFactoredLinear")
 
     controller = None
@@ -334,9 +361,12 @@ def build_cpsd_student(teacher, train_ids, args, *, use_ddr: bool):
                 costs[name] = torch.full((mod.k_in,), float(mod.d_in + mod.d_out))
         total_full = sum(float(c.sum()) for c in costs.values())
         controller = RankBudgetController(
-            gates, costs, target_params=0.7 * total_full, lam=1.0,
+            gates,
+            costs,
+            target_params=0.7 * total_full,
+            lam=1.0,
         )
-        print(f"[exp] CPSD-DDR: {len(gates)} rank gates, budget {0.7*total_full:.0f}")
+        print(f"[exp] CPSD-DDR: {len(gates)} rank gates, budget {0.7 * total_full:.0f}")
     return student, folded_teacher, controller
 
 
@@ -362,14 +392,19 @@ def variant_loss_fn(variant: str):
                 shift_logits.view(-1, shift_logits.size(-1)),
                 shift_labels.view(-1),
             )
+
         return f
     if variant in ("r1_kd_random", "r2_fasd", "r3_fsd_kd", "r3_fsd_kd_stiefel"):
+
         def f(s_logits, t_logits, ids):
             return forward_kl(s_logits, t_logits)
+
         return f
     if variant in ("r3_fsd", "r3_fsd_full"):
+
         def f(s_logits, t_logits, ids):
             return adaptive_skew_kl(s_logits, t_logits, tau=1.0)
+
         return f
     if variant in CPSD_VARIANTS:
         # Match the FSD baseline's KD loss (forward-KL) so the ONLY difference is the
@@ -377,6 +412,7 @@ def variant_loss_fn(variant: str):
         # objective. (skew-KL is a separate, known-weaker-at-low-steps axis.)
         def f(s_logits, t_logits, ids):
             return forward_kl(s_logits, t_logits)
+
         return f
     raise ValueError(f"unknown variant: {variant}")
 
@@ -405,7 +441,8 @@ def train_variant(variant, teacher, train_ids, val_ids, profile, args):
         # CPSD: circuit-preserving init + Stiefel-trained projection factors
         # (+ differentiable rank for cpsd_full). Trains V_in/V_out AND RR-Norm Q.
         student, folded, ddr_ctrl = build_cpsd_student(
-            teacher, train_ids, args, use_ddr=(variant == "cpsd_full"))
+            teacher, train_ids, args, use_ddr=(variant == "cpsd_full")
+        )
         teacher_for_kd = folded
         use_stiefel = True
     else:
@@ -417,12 +454,13 @@ def train_variant(variant, teacher, train_ids, val_ids, profile, args):
     n_teacher = count_params(teacher)
     # For CPSD, report the INFERENCE (folded) param count — factored V_in/V_out
     # collapse to W_S at deployment, so the training-time count overstates size.
-    n_student = count_folded_params(student) if variant in CPSD_VARIANTS \
-        else count_params(student)
+    n_student = count_folded_params(student) if variant in CPSD_VARIANTS else count_params(student)
     n_train = count_params(student)
-    extra = f" (train {n_train/1e6:.1f}M)" if n_train != n_student else ""
-    print(f"[exp] {variant}: student {n_student/1e6:.1f}M params{extra}, "
-          f"teacher {n_teacher/1e6:.1f}M, ratio {n_teacher/n_student:.2f}x")
+    extra = f" (train {n_train / 1e6:.1f}M)" if n_train != n_student else ""
+    print(
+        f"[exp] {variant}: student {n_student / 1e6:.1f}M params{extra}, "
+        f"teacher {n_teacher / 1e6:.1f}M, ratio {n_teacher / n_student:.2f}x"
+    )
 
     # Initial PPL.
     init_ppl, init_nll = eval_ppl(student, val_ids, args)
@@ -431,8 +469,12 @@ def train_variant(variant, teacher, train_ids, val_ids, profile, args):
     # Training.
     if use_stiefel:
         from substill.training.stiefel_optim import StiefelAdam, stiefel_param_groups
+
         groups = stiefel_param_groups(
-            student, base_lr=args.lr, stiefel_lr_ratio=0.1, weight_decay=0.01,
+            student,
+            base_lr=args.lr,
+            stiefel_lr_ratio=0.1,
+            weight_decay=0.01,
         )
         opt = StiefelAdam(groups)
         n_st = sum(1 for g in groups if g.get("stiefel"))
@@ -465,14 +507,17 @@ def train_variant(variant, teacher, train_ids, val_ids, profile, args):
             step += 1
             if step % 50 == 0 or step == args.steps:
                 elapsed = time.time() - t0
-                print(f"[exp] {variant} step {step}/{args.steps}  "
-                      f"loss={loss.item():.4f}  ({elapsed:.1f}s)")
+                print(
+                    f"[exp] {variant} step {step}/{args.steps}  "
+                    f"loss={loss.item():.4f}  ({elapsed:.1f}s)"
+                )
 
     # Final PPL.
     final_ppl, final_nll = eval_ppl(student, val_ids, args)
     elapsed = time.time() - t0
-    print(f"[exp] {variant}: final val PPL = {final_ppl:.2f}  (nll={final_nll:.3f})  "
-          f"[{elapsed:.1f}s]")
+    print(
+        f"[exp] {variant}: final val PPL = {final_ppl:.2f}  (nll={final_nll:.3f})  [{elapsed:.1f}s]"
+    )
 
     # Cleanup to free GPU memory before next variant.
     del student
@@ -503,7 +548,8 @@ def main() -> int:
     calib = calib_batches(train_ids, args)
     teacher.to(args.device)
     profile = fasd_profile(
-        teacher, calib,
+        teacher,
+        calib,
         n_calib_batches=args.calib_batches,
         behavioral_calib_batches=min(4, args.calib_batches),
     )
@@ -522,6 +568,7 @@ def main() -> int:
         except Exception as e:
             print(f"[exp] {variant} FAILED: {type(e).__name__}: {e}")
             import traceback
+
             traceback.print_exc()
             results.append({"variant": variant, "status": "failed", "error": str(e)})
 
@@ -551,9 +598,11 @@ def main() -> int:
         if r.get("status") == "failed":
             print(f"  {r['variant']:15s} FAILED: {r.get('error', '?')}")
         else:
-            print(f"  {r['variant']:15s} {r['student_params']/1e6:5.1f}M  "
-                  f"init={r['init_ppl']:.2e}  final={r['final_ppl']:7.2f}  "
-                  f"({r['wall_seconds']:.0f}s)")
+            print(
+                f"  {r['variant']:15s} {r['student_params'] / 1e6:5.1f}M  "
+                f"init={r['init_ppl']:.2e}  final={r['final_ppl']:7.2f}  "
+                f"({r['wall_seconds']:.0f}s)"
+            )
     return 0
 
 

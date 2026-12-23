@@ -1,4 +1,5 @@
 """Tests for distillation-driven differentiable rank (CPSD Phase 2-DDR)."""
+
 import torch
 
 from substill.compression.diff_rank import DifferentiableRankGate, RankBudgetController
@@ -32,12 +33,11 @@ def test_kd_driven_gate_selects_important_columns_under_budget():
     # the budgeted gate should keep the high-importance columns.
     torch.manual_seed(0)
     k = 128
-    s = torch.logspace(0, -3, k)              # decaying per-column importance
+    s = torch.logspace(0, -3, k)  # decaying per-column importance
     X = torch.randn(4096, k)
     target = X * s
     gate = DifferentiableRankGate(k, init_open=True)
-    ctrl = RankBudgetController({"e": gate}, {"e": torch.ones(k)},
-                                target_params=0.5 * k, lam=0.5)
+    ctrl = RankBudgetController({"e": gate}, {"e": torch.ones(k)}, target_params=0.5 * k, lam=0.5)
     opt = torch.optim.Adam(gate.parameters(), lr=5e-2)
     for _ in range(400):
         opt.zero_grad()
@@ -57,8 +57,9 @@ def test_kd_driven_gate_selects_important_columns_under_budget():
 
 def test_budget_penalty_zero_when_under_budget():
     gate = DifferentiableRankGate(10, init_open=False)  # ~half open
-    ctrl = RankBudgetController({"e": gate}, {"e": torch.ones(10)},
-                                target_params=100.0, lam=1.0)  # generous budget
+    ctrl = RankBudgetController(
+        {"e": gate}, {"e": torch.ones(10)}, target_params=100.0, lam=1.0
+    )  # generous budget
     assert ctrl.budget_penalty().item() == 0.0
 
 
@@ -66,11 +67,11 @@ def test_harden_returns_integer_rankmap():
     g1 = DifferentiableRankGate(16)
     g2 = DifferentiableRankGate(8)
     with torch.no_grad():
-        g1.alpha.copy_(torch.tensor([5.0] * 6 + [-5.0] * 10))   # 6 open
-        g2.alpha.copy_(torch.tensor([5.0] * 3 + [-5.0] * 5))    # 3 open
-    ctrl = RankBudgetController({"a": g1, "b": g2},
-                               {"a": torch.ones(16), "b": torch.ones(8)},
-                               target_params=20.0)
+        g1.alpha.copy_(torch.tensor([5.0] * 6 + [-5.0] * 10))  # 6 open
+        g2.alpha.copy_(torch.tensor([5.0] * 3 + [-5.0] * 5))  # 3 open
+    ctrl = RankBudgetController(
+        {"a": g1, "b": g2}, {"a": torch.ones(16), "b": torch.ones(8)}, target_params=20.0
+    )
     rm = ctrl.harden()
     assert rm == {"a": 6, "b": 3}
 

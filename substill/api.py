@@ -165,9 +165,12 @@ def profile(
     model.to(device)
 
     if pca_backend not in ("auto", "exact"):
-        warnings.warn(f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
-                      f"ignored. Use substill.StreamingPCA for streaming estimates.",
-                      UserWarning, stacklevel=2)
+        warnings.warn(
+            f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
+            f"ignored. Use substill.StreamingPCA for streaming estimates.",
+            UserWarning,
+            stacklevel=2,
+        )
     if branches is None:
         branches = autodetect_branches(model, mode=mode)
     branches = list(branches)
@@ -180,8 +183,9 @@ def profile(
     if not behavioral_batches:
         raise ValueError("dataloader yielded no batches")
     head = behavioral_batches if n_calib_batches is None else behavioral_batches[:n_calib_batches]
-    tail = it if n_calib_batches is None else itertools.islice(
-        it, max(0, n_calib_batches - len(head)))
+    tail = (
+        it if n_calib_batches is None else itertools.islice(it, max(0, n_calib_batches - len(head)))
+    )
 
     # PCA accumulation pass.
     engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
@@ -196,8 +200,8 @@ def profile(
                 if token_weighting == "entropy":
                     t_logits = logits_of(run(model, to_device(b, device)))
                     weight_list.append(
-                        compute_weights("entropy", teacher_logits=t_logits,
-                                        device=t_logits.device))
+                        compute_weights("entropy", teacher_logits=t_logits, device=t_logits.device)
+                    )
                 else:
                     # disagreement / completion need inputs profile() doesn't carry: uniform.
                     weight_list.append(None)

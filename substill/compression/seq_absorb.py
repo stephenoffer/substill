@@ -258,8 +258,9 @@ def residual_basis(
 # ---------------------------------------------------------------------------
 # Student construction
 # ---------------------------------------------------------------------------
-def grassmann_logit_basis(S: Tensor, M: Tensor, k: int, *, steps: int = 1200,
-                          lr: float = 2e-3, init: Tensor | None = None) -> Tensor:
+def grassmann_logit_basis(
+    S: Tensor, M: Tensor, k: int, *, steps: int = 1200, lr: float = 2e-3, init: Tensor | None = None
+) -> Tensor:
     """The rank-``k`` residual subspace minimizing the projection's *logit* error.
 
     PCA minimizes ``E||(I - P)h||^2`` -- error in the residual stream. What a compressed
@@ -358,8 +359,9 @@ def gamma_fold_gpt2(teacher: nn.Module) -> nn.Module:
 
 
 @torch.no_grad()
-def build_narrow_gpt2(teacher: nn.Module, k: int, inner: int, *,
-                      n_head: int | None = None, n_layer: int | None = None):
+def build_narrow_gpt2(
+    teacher: nn.Module, k: int, inner: int, *, n_head: int | None = None, n_layer: int | None = None
+):
     """Build a stock narrow ``GPT2LMHeadModel``.
 
     Has residual width ``k``, FFN width ``inner``, and optionally fewer layers
@@ -474,10 +476,13 @@ def head_similarity(teacher: nn.Module, calib: list[dict], *, device="cuda") -> 
     def mk(li):
         def hook(_mod, inp, _out):
             ctxs[li].append(inp[0].detach().reshape(-1, d))
+
         return hook
 
-    hooks = [blk.attn.c_proj.register_forward_hook(mk(li))
-             for li, blk in enumerate(teacher.transformer.h)]
+    hooks = [
+        blk.attn.c_proj.register_forward_hook(mk(li))
+        for li, blk in enumerate(teacher.transformer.h)
+    ]
     for b in calib:
         teacher(input_ids=b["input_ids"].to(device))
     for h in hooks:
@@ -485,12 +490,17 @@ def head_similarity(teacher: nn.Module, calib: list[dict], *, device="cuda") -> 
 
     sims = torch.zeros(n_layer, n_head, n_head)
     for li in range(n_layer):
-        ctx = torch.cat(ctxs[li], 0)                       # (N, d)
-        W = teacher.transformer.h[li].attn.c_proj.weight   # (d_in, d_out)
-        contrib = torch.stack([
-            (ctx[:, h * head_dim:(h + 1) * head_dim]
-             @ W[h * head_dim:(h + 1) * head_dim, :]).flatten()
-            for h in range(n_head)])                       # (n_head, N*d)
+        ctx = torch.cat(ctxs[li], 0)  # (N, d)
+        W = teacher.transformer.h[li].attn.c_proj.weight  # (d_in, d_out)
+        contrib = torch.stack(
+            [
+                (
+                    ctx[:, h * head_dim : (h + 1) * head_dim]
+                    @ W[h * head_dim : (h + 1) * head_dim, :]
+                ).flatten()
+                for h in range(n_head)
+            ]
+        )  # (n_head, N*d)
         cn = F.normalize(contrib, dim=1)
         sims[li] = (cn @ cn.T).abs().cpu()
     return sims
@@ -506,9 +516,9 @@ def _greedy_coverage(sim: Tensor, n_keep: int) -> list[int]:
     keep: list[int] = []
     best = torch.zeros(n)
     for _ in range(n_keep):
-        gains = torch.tensor([
-            -1.0 if c in keep else float(torch.maximum(best, sim[:, c]).sum())
-            for c in range(n)])
+        gains = torch.tensor(
+            [-1.0 if c in keep else float(torch.maximum(best, sim[:, c]).sum()) for c in range(n)]
+        )
         keep.append(int(torch.argmax(gains)))
         best = torch.maximum(best, sim[:, keep[-1]])
     return keep
@@ -524,11 +534,15 @@ def _greedy_diverse(sim: Tensor, n_keep: int) -> list[int]:
     return keep
 
 
-def head_selection_bases(scores: Tensor, k: int, head_dim: int, *,
-                         mode: Literal["important", "first", "random",
-                                       "coverage", "diverse"] = "important",
-                         sims: Tensor | None = None,
-                         seed: int = 0) -> list[Tensor]:
+def head_selection_bases(
+    scores: Tensor,
+    k: int,
+    head_dim: int,
+    *,
+    mode: Literal["important", "first", "random", "coverage", "diverse"] = "important",
+    sims: Tensor | None = None,
+    seed: int = 0,
+) -> list[Tensor]:
     """Per-layer ``(d, k)`` selection of whole head blocks.
 
     ``first`` / ``random`` ignore ``scores`` entirely. ``important`` takes the top of
@@ -560,8 +574,9 @@ def head_selection_bases(scores: Tensor, k: int, head_dim: int, *,
             keep = torch.argsort(scores[li], descending=True)[:n_keep].tolist()
         E = torch.zeros(d, k)
         for j, h in enumerate(sorted(keep)):
-            E[h * head_dim:(h + 1) * head_dim, j * head_dim:(j + 1) * head_dim] = \
-                torch.eye(head_dim)
+            E[h * head_dim : (h + 1) * head_dim, j * head_dim : (j + 1) * head_dim] = torch.eye(
+                head_dim
+            )
         out.append(E)
     return out
 
@@ -594,9 +609,14 @@ def _teacher_tail_logits(teacher: nn.Module, h: Tensor, start: int) -> Tensor:
 
 
 @torch.no_grad()
-def absorb_gpt2(teacher, student, V: Tensor, ffn_bases: list[Tensor],
-                layer_map: list[int] | None = None,
-                head_bases: list[Tensor] | None = None) -> None:
+def absorb_gpt2(
+    teacher,
+    student,
+    V: Tensor,
+    ffn_bases: list[Tensor],
+    layer_map: list[int] | None = None,
+    head_bases: list[Tensor] | None = None,
+) -> None:
     """Plain absorbed init ``V_out^T W V_in`` for every weight of a narrow GPT-2.
 
     This is the *starting point* the sequential fit refines (and, on its own, the
@@ -741,8 +761,8 @@ class SeqAbsorbConfig:
 
     steps_per_block: int = 300
     lr: float = 1e-3
-    mid_weight: float = 0.5          # weight on the post-attention residual target
-    batch_seqs: int = 8              # sequences per fit minibatch
+    mid_weight: float = 0.5  # weight on the post-attention residual target
+    batch_seqs: int = 8  # sequences per fit minibatch
     # Fraction of calibration sequences withheld from the fit, used only to report
     # the fit's generalization gap. A block fit has ~1e6 free parameters; with a
     # small calibration set it will memorize, and train-drift will diverge from
@@ -790,16 +810,17 @@ def sequential_absorb_gpt2(
     V = residual_basis(S, cfg.k, method=cfg.basis, M=M_full).to(device)
 
     ffn_bases = [
-        _ffn_basis(teacher, i, calib, cfg.inner, device)
-        for i in range(teacher.config.n_layer)
+        _ffn_basis(teacher, i, calib, cfg.inner, device) for i in range(teacher.config.n_layer)
     ]
 
     student = build_narrow_gpt2(teacher, cfg.k, cfg.inner).to(device)
     absorb_gpt2(teacher, student, V, ffn_bases)
     if cfg.student_norm == "rms":
         if not cfg.gamma_fold:
-            raise ValueError("student_norm='rms' requires gamma_fold=True: the "
-                             "teacher's beta has nowhere to go otherwise.")
+            raise ValueError(
+                "student_norm='rms' requires gamma_fold=True: the "
+                "teacher's beta has nowhere to go otherwise."
+            )
         for sb in student.transformer.h:
             sb.ln_1 = RMSNorm(cfg.k).to(device)
             sb.ln_2 = RMSNorm(cfg.k).to(device)
@@ -852,12 +873,9 @@ def sequential_absorb_gpt2(
         # full (N, T, vocab) tensor would cap the calibration set, which is exactly
         # the knob that matters here.
         with torch.no_grad():
-            return F.log_softmax(
-                teacher.lm_head(teacher.transformer.ln_f(h_final[idx])), -1)
+            return F.log_softmax(teacher.lm_head(teacher.transformer.ln_f(h_final[idx])), -1)
 
-    for li, (tb, sb) in enumerate(
-        zip(teacher.transformer.h, student.transformer.h, strict=True)
-    ):
+    for li, (tb, sb) in enumerate(zip(teacher.transformer.h, student.transformer.h, strict=True)):
         with torch.no_grad():
             mid_t, out_t = _gpt2_block_parts(tb, H[li])
             x_in = X if cfg.input_mode == "student" else H[li] @ V
@@ -866,8 +884,7 @@ def sequential_absorb_gpt2(
             else:  # match each sublayer's own contribution, not the stream
                 y_mid, y_out = (mid_t - H[li]) @ V, (out_t - mid_t) @ V
 
-        params = [p for p in sb.parameters()
-                  if cfg.fit_params == "all" or p.dim() == 1]
+        params = [p for p in sb.parameters() if cfg.fit_params == "all" or p.dim() == 1]
         anchor = [p.detach().clone() for p in params] if cfg.prox > 0 else None
         for p in params:
             p.requires_grad_(True)
@@ -887,14 +904,15 @@ def sequential_absorb_gpt2(
             if cfg.objective in ("l2", "both"):
                 w = cfg.l2_weight if cfg.objective == "both" else 1.0
                 loss = loss + w * (
-                    _rel_mse(o_s, y_out[idx], Mk)
-                    + cfg.mid_weight * _rel_mse(m_s, y_mid[idx], Mk)
+                    _rel_mse(o_s, y_out[idx], Mk) + cfg.mid_weight * _rel_mse(m_s, y_mid[idx], Mk)
                 )
             if use_graft:
                 lg = _teacher_tail_logits(teacher, _graft(state, out_t[idx], V), li + 1)
                 loss = loss + F.kl_div(
-                    F.log_softmax(lg, -1), _teacher_logprobs(idx),
-                    reduction="batchmean", log_target=True,
+                    F.log_softmax(lg, -1),
+                    _teacher_logprobs(idx),
+                    reduction="batchmean",
+                    log_target=True,
                 )
             if anchor is not None:
                 num = sum((p - a).pow(2).sum() for p, a in zip(params, anchor, strict=True))
@@ -914,8 +932,11 @@ def sequential_absorb_gpt2(
         # l+1 is fit on exactly the drift it will face at inference.
         with torch.no_grad():
             X = torch.cat(
-                [_gpt2_block_parts(sb, X[i : i + cfg.batch_seqs])[1]
-                 for i in range(0, N, cfg.batch_seqs)], 0
+                [
+                    _gpt2_block_parts(sb, X[i : i + cfg.batch_seqs])[1]
+                    for i in range(0, N, cfg.batch_seqs)
+                ],
+                0,
             )
             state_t = out_t @ V
 
@@ -927,12 +948,15 @@ def sequential_absorb_gpt2(
 
             drift = _drift(torch.arange(N, device=device))
             d_fit, d_hold = _drift(fit_idx), _drift(hold_idx)
-        info["block_loss"].append({"block": li, "loss": last, "drift": drift,
-                                   "drift_fit": d_fit, "drift_holdout": d_hold})
+        info["block_loss"].append(
+            {"block": li, "loss": last, "drift": drift, "drift_fit": d_fit, "drift_holdout": d_hold}
+        )
         if cfg.verbose:
-            print(f"  [seq-absorb] block {li:>2}  fit_loss={last:.4f}  "
-                  f"drift={drift:.4f}  (fit {d_fit:.4f} / holdout {d_hold:.4f})",
-                  flush=True)
+            print(
+                f"  [seq-absorb] block {li:>2}  fit_loss={last:.4f}  "
+                f"drift={drift:.4f}  (fit {d_fit:.4f} / holdout {d_hold:.4f})",
+                flush=True,
+            )
 
     if cfg.fit_ln_f:
         _fit_ln_f(student, teacher, h_final, X, fit_idx, cfg, device)
@@ -960,8 +984,10 @@ def _fit_ln_f(student, teacher, h_last_t: Tensor, X: Tensor, fit_idx, cfg, devic
             tgt = teacher.lm_head(teacher.transformer.ln_f(h_last_t[idx]))
         logits = student.lm_head(lnf(X[idx]))
         loss = F.kl_div(
-            F.log_softmax(logits, -1), F.log_softmax(tgt, -1),
-            reduction="batchmean", log_target=True,
+            F.log_softmax(logits, -1),
+            F.log_softmax(tgt, -1),
+            reduction="batchmean",
+            log_target=True,
         )
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -1017,8 +1043,7 @@ def closed_form_absorb_gpt2(
     S = residual_second_moment(teacher, calib, device=device)
     M_full = logit_metric(teacher).to(device)
     V = residual_basis(S, cfg.k, method=cfg.basis, M=M_full).to(device)
-    ffn = [_ffn_basis(teacher, i, calib, cfg.inner, device)
-           for i in range(teacher.config.n_layer)]
+    ffn = [_ffn_basis(teacher, i, calib, cfg.inner, device) for i in range(teacher.config.n_layer)]
 
     student = build_narrow_gpt2(teacher, cfg.k, cfg.inner).to(device)
     absorb_gpt2(teacher, student, V, ffn)
@@ -1028,9 +1053,12 @@ def closed_form_absorb_gpt2(
     with torch.no_grad():
         # `teacher.transformer`, not `teacher`: the LM head would materialize a
         # (N, T, 50257) logit tensor we never use.
-        per = [teacher.transformer(input_ids=b["input_ids"].to(device),
-                                   output_hidden_states=True).hidden_states
-               for b in calib]
+        per = [
+            teacher.transformer(
+                input_ids=b["input_ids"].to(device), output_hidden_states=True
+            ).hidden_states
+            for b in calib
+        ]
         H = [torch.cat([p[li] for p in per], 0) for li in range(len(per[0]))]
         del per
         pos = torch.arange(ids_all.shape[1], device=device)
@@ -1040,9 +1068,7 @@ def closed_form_absorb_gpt2(
     lam = cfg.ridge_lambda
     info: dict = {"basis": cfg.basis, "block_loss": [], "V": V.cpu()}
 
-    for li, (tb, sb) in enumerate(
-        zip(teacher.transformer.h, student.transformer.h, strict=True)
-    ):
+    for li, (tb, sb) in enumerate(zip(teacher.transformer.h, student.transformer.h, strict=True)):
         h_t = H[li]
         mid_t, out_t = _gpt2_block_parts(tb, h_t)
 
@@ -1086,8 +1112,9 @@ def closed_form_absorb_gpt2(
 
         X = _gpt2_block_parts(sb, X)[1]
         state_t = out_t @ V
-        drift = float((X - state_t).pow(2).sum().sqrt()
-                      / state_t.pow(2).sum().sqrt().clamp_min(1e-12))
+        drift = float(
+            (X - state_t).pow(2).sum().sqrt() / state_t.pow(2).sum().sqrt().clamp_min(1e-12)
+        )
         info["block_loss"].append({"block": li, "loss": drift, "drift": drift})
         if cfg.verbose:
             print(f"  [closed-form] block {li:>2}  drift={drift:.4f}", flush=True)
@@ -1104,8 +1131,7 @@ def eval_ppl(model, val, device) -> float:
         ids = b["input_ids"].to(device)
         lg = model(input_ids=ids).logits[:, :-1]
         lab = ids[:, 1:]
-        nll += float(F.cross_entropy(lg.reshape(-1, lg.size(-1)), lab.reshape(-1),
-                                     reduction="sum"))
+        nll += float(F.cross_entropy(lg.reshape(-1, lg.size(-1)), lab.reshape(-1), reduction="sum"))
         ntok += lab.numel()
     # Report divergence as inf rather than clamping: a clamp at exp(20) silently
     # collapsed every broken cell of the init grid onto one identical number,

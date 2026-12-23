@@ -6,6 +6,7 @@ activations with real RoPE applied, whether the shared + RoPE-aware basis
 preserves attention scores better than the current disjoint per-branch basis
 (the builders.py:483-485 GQA bug). This is the cheap, decisive CPI test.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -17,9 +18,16 @@ def _tiny_llama(hidden=64, heads=4, kv=2, layers=1):
         from transformers import LlamaConfig, LlamaForCausalLM
     except ImportError:
         return None
-    cfg = LlamaConfig(vocab_size=64, hidden_size=hidden, intermediate_size=2 * hidden,
-                      num_hidden_layers=layers, num_attention_heads=heads,
-                      num_key_value_heads=kv, max_position_embeddings=64, rope_theta=10000.0)
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=hidden,
+        intermediate_size=2 * hidden,
+        num_hidden_layers=layers,
+        num_attention_heads=heads,
+        num_key_value_heads=kv,
+        max_position_embeddings=64,
+        rope_theta=10000.0,
+    )
     return LlamaForCausalLM(cfg)
 
 
@@ -64,7 +72,7 @@ def test_qk_ropeaware_basis_commutes_disjoint_does_not_on_real_llama():
         qh, kg = q[:, h, :], k[:, g, :]
         joint = torch.cat([qh, kg], 0)
         cov = joint.T @ joint
-        V_pca = torch.linalg.eigh(cov)[1][:, -keep:]          # cross-plane shared PCA
+        V_pca = torch.linalg.eigh(cov)[1][:, -keep:]  # cross-plane shared PCA
         V_plane = rope_aware_basis(cov, keep_planes=keep // 2)  # plane-aligned
         # inflation = post-RoPE residual / no-RoPE residual
         for V, bucket in ((V_pca, pca_inflation), (V_plane, plane_inflation)):
@@ -75,8 +83,9 @@ def test_qk_ropeaware_basis_commutes_disjoint_does_not_on_real_llama():
     plane_infl = float(sum(plane_inflation) / len(plane_inflation))
     # Plane-aligned commutes (≈1); cross-plane PCA is inflated by RoPE (>1).
     assert plane_infl < 1.25, f"plane-aligned should commute with RoPE, got {plane_infl:.2f}"
-    assert pca_infl > plane_infl, \
+    assert pca_infl > plane_infl, (
         f"RoPE should inflate cross-plane PCA more: pca={pca_infl:.2f} plane={plane_infl:.2f}"
+    )
 
 
 def test_ov_circuit_shared_basis_wins_on_real_llama():
@@ -96,7 +105,7 @@ def test_ov_circuit_shared_basis_wins_on_real_llama():
     shared_errs, disjoint_errs = [], []
     for g in range(G):
         vg = v[:, g, :]
-        V_shared = torch.linalg.eigh(vg.T @ vg)[1][:, -keep:]    # PCA of this group's v
+        V_shared = torch.linalg.eigh(vg.T @ vg)[1][:, -keep:]  # PCA of this group's v
         V_disjoint = torch.linalg.qr(torch.randn(d_h, d_h))[0][:, :keep]  # unrelated basis
         for V, bucket in ((V_shared, shared_errs), (V_disjoint, disjoint_errs)):
             P = V @ V.T

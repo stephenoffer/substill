@@ -81,10 +81,18 @@ def test_bootstrap_principal_angles_smoke():
     ds = _TinyDataset(n=32)
 
     out = bootstrap_principal_angles(
-        model, ds, ["block"],
-        n_boot=3, frac=0.5, variance_threshold=0.95,
-        activation_source="output", covariance_mode="per_pixel",
-        batch_size=8, num_workers=0, device="cpu", seed=42,
+        model,
+        ds,
+        ["block"],
+        n_boot=3,
+        frac=0.5,
+        variance_threshold=0.95,
+        activation_source="output",
+        covariance_mode="per_pixel",
+        batch_size=8,
+        num_workers=0,
+        device="cpu",
+        seed=42,
     )
     assert "block" in out
     stats = out["block"]

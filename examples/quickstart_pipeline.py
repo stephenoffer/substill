@@ -22,8 +22,16 @@ hf_logging.set_verbosity_error()
 
 def toy_teacher() -> GPT2LMHeadModel:
     torch.manual_seed(0)  # the same teacher, and the same printed numbers, every run
-    cfg = GPT2Config(vocab_size=64, n_positions=16, n_embd=64, n_layer=2, n_head=4,
-                     n_inner=256, bos_token_id=0, eos_token_id=0)
+    cfg = GPT2Config(
+        vocab_size=64,
+        n_positions=16,
+        n_embd=64,
+        n_layer=2,
+        n_head=4,
+        n_inner=256,
+        bos_token_id=0,
+        eos_token_id=0,
+    )
     cfg.pad_token_id = 0
     return GPT2LMHeadModel(cfg).eval()
 
@@ -33,8 +41,13 @@ def random_batches(n: int, batch: int = 2, seq: int = 8, vocab: int = 64) -> lis
     batches = []
     for _ in range(n):
         tokens = torch.randint(5, vocab - 1, (batch, seq))
-        batches.append({"input_ids": tokens, "labels": tokens,
-                        "attention_mask": torch.ones(batch, seq, dtype=torch.long)})
+        batches.append(
+            {
+                "input_ids": tokens,
+                "labels": tokens,
+                "attention_mask": torch.ones(batch, seq, dtype=torch.long),
+            }
+        )
     return batches
 
 
@@ -46,12 +59,15 @@ def main() -> None:
     teacher = toy_teacher()
     calib, train = random_batches(8), random_batches(8)
 
-    pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
-        arch_multiplier=0.5,      # student is half the teacher's width
-        total_steps=5,
-        lr=5e-4,
-        distill_kwargs={"teacher_correction_steps": 0, "quantize": False},
-    ))
+    pipe = substill.FSDPipeline(
+        teacher,
+        config=substill.FSDConfig(
+            arch_multiplier=0.5,  # student is half the teacher's width
+            total_steps=5,
+            lr=5e-4,
+            distill_kwargs={"teacher_correction_steps": 0, "quantize": False},
+        ),
+    )
     result = pipe.run(calib, train)
     student = result.student
 

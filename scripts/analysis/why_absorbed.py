@@ -25,6 +25,7 @@ per-matrix scale and the whole subspace-projection apparatus is measuring layer-
 weight scaling. If it lands near `random`, absorbed init carries real structure and
 the interesting question is which of spectrum / entries / alignment supplies it.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -91,10 +92,8 @@ def build(arm, teacher, calib, args, device):
         torch.manual_seed(args.seed)
         return build_narrow_gpt2(teacher, args.k, args.inner).to(device)
     S = residual_second_moment(teacher, calib, device=device)
-    V = residual_basis(S, args.k, method="identity",
-                       M=logit_metric(teacher).to(device)).to(device)
-    ffn = [_ffn_basis(teacher, i, calib, args.inner, device)
-           for i in range(teacher.config.n_layer)]
+    V = residual_basis(S, args.k, method="identity", M=logit_metric(teacher).to(device)).to(device)
+    ffn = [_ffn_basis(teacher, i, calib, args.inner, device) for i in range(teacher.config.n_layer)]
     st = build_narrow_gpt2(teacher, args.k, args.inner).to(device)
     absorb_gpt2(teacher, st, V, ffn)
     if arm != "absorbed":
@@ -114,8 +113,9 @@ def parse_args():
     p.add_argument("--steps", type=int, default=1999)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    p.add_argument("--arms", nargs="+",
-                   default=["absorbed", "permuted", "spectral", "scaled_random", "random"])
+    p.add_argument(
+        "--arms", nargs="+", default=["absorbed", "permuted", "spectral", "scaled_random", "random"]
+    )
     p.add_argument("--output", default="runs/why_absorbed.json")
     p.add_argument("--device", default="cuda")
     p.add_argument("--seed", type=int, default=0)
@@ -141,18 +141,32 @@ def main():
             for p in st.parameters():
                 p.requires_grad_(True)
             torch.manual_seed(seed)
-            distill(teacher, st, train, args, args.device, kd="forward_kl",
-                    feat=0.0, V=None, Mk=None, steps=args.steps)
+            distill(
+                teacher,
+                st,
+                train,
+                args,
+                args.device,
+                kd="forward_kl",
+                feat=0.0,
+                V=None,
+                Mk=None,
+                steps=args.steps,
+            )
             fp = eval_ppl(st, val, args.device)
-            print(f"{arm:<15} seed={seed}  init={ip:>13,.1f}  final={fp:>8.2f}  "
-                  f"({time.time() - t0:.0f}s)", flush=True)
+            print(
+                f"{arm:<15} seed={seed}  init={ip:>13,.1f}  final={fp:>8.2f}  "
+                f"({time.time() - t0:.0f}s)",
+                flush=True,
+            )
             rows.append({"arm": arm, "seed": seed, "init_ppl": ip, "final_ppl": fp})
             del st
             torch.cuda.empty_cache()
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps(
-        {"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2))
+    Path(args.output).write_text(
+        json.dumps({"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2)
+    )
     print("\n" + "=" * 62)
     print(f"{'arm':<16}{'final PPL':>24}")
     print("-" * 62)

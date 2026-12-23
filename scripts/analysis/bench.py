@@ -28,6 +28,7 @@ anchored       absorbed init + KD anchored to the teacher's residual stream, mea
 sgca           sequential drift-corrected fit + forward KL  (ours; costs fit time)
 sgca_anchored  both                                         (ours)
 """
+
 from __future__ import annotations
 
 import argparse
@@ -67,13 +68,18 @@ def build(arm, teacher, calib, args, device):
     M = logit_metric(teacher).to(device)
     V = residual_basis(S, k, method=basis, M=M).to(device)
     if not ARMS[arm]["fit"]:
-        ffn = [_ffn_basis(teacher, i, calib, inner, device)
-               for i in range(teacher.config.n_layer)]
+        ffn = [_ffn_basis(teacher, i, calib, inner, device) for i in range(teacher.config.n_layer)]
         st = build_narrow_gpt2(teacher, k, inner).to(device)
         absorb_gpt2(teacher, st, V, ffn)
         return st.eval(), V
-    cfg = SeqAbsorbConfig(k=k, inner=inner, basis=basis, objective="l2",
-                          steps_per_block=args.steps_per_block, verbose=False)
+    cfg = SeqAbsorbConfig(
+        k=k,
+        inner=inner,
+        basis=basis,
+        objective="l2",
+        steps_per_block=args.steps_per_block,
+        verbose=False,
+    )
     fit = ARMS[arm]["fit"]
     solver = closed_form_absorb_gpt2 if fit == "closed_form" else sequential_absorb_gpt2
     st, info = solver(teacher, calib, cfg, device=device)
@@ -81,19 +87,19 @@ def build(arm, teacher, calib, args, device):
 
 
 ARMS = {
-    "random":        {"basis": None,       "fit": False, "kd": "forward_kl", "feat": 0.0},
-    "select":        {"basis": "select",   "fit": False, "kd": "forward_kl", "feat": 0.0},
-    "random_sel":    {"basis": "random_sel", "fit": False, "kd": "forward_kl", "feat": 0.0},
-    "absorbed":      {"basis": "identity", "fit": False, "kd": "forward_kl", "feat": 0.0},
-    "absorbed_rkl":  {"basis": "identity", "fit": False, "kd": "reverse_kl", "feat": 0.0},
-    "absorbed_skl":  {"basis": "identity", "fit": False, "kd": "skew_kl",    "feat": 0.0},
-    "anchored":      {"basis": "identity", "fit": False, "kd": "forward_kl", "feat": 1.0},
-    "sgca":          {"basis": "identity", "fit": "adam", "kd": "forward_kl", "feat": 0.0},
+    "random": {"basis": None, "fit": False, "kd": "forward_kl", "feat": 0.0},
+    "select": {"basis": "select", "fit": False, "kd": "forward_kl", "feat": 0.0},
+    "random_sel": {"basis": "random_sel", "fit": False, "kd": "forward_kl", "feat": 0.0},
+    "absorbed": {"basis": "identity", "fit": False, "kd": "forward_kl", "feat": 0.0},
+    "absorbed_rkl": {"basis": "identity", "fit": False, "kd": "reverse_kl", "feat": 0.0},
+    "absorbed_skl": {"basis": "identity", "fit": False, "kd": "skew_kl", "feat": 0.0},
+    "anchored": {"basis": "identity", "fit": False, "kd": "forward_kl", "feat": 1.0},
+    "sgca": {"basis": "identity", "fit": "adam", "kd": "forward_kl", "feat": 0.0},
     "sgca_anchored": {"basis": "identity", "fit": "adam", "kd": "forward_kl", "feat": 1.0},
     # Same targets as `sgca`, solved in closed form instead of by 300 Adam steps per
     # block. The Adam fit's +11 PPL at equal steps was worth less than the ~23s it
     # cost; this asks whether the gain survives once the cost nearly vanishes.
-    "cfa":           {"basis": "identity", "fit": "closed_form", "kd": "forward_kl", "feat": 0.0},
+    "cfa": {"basis": "identity", "fit": "closed_form", "kd": "forward_kl", "feat": 0.0},
 }
 
 
@@ -133,8 +139,10 @@ def distill(teacher, student, train, args, device, *, kd, feat, V, Mk, steps):
         s_out = student(input_ids=ids, output_hidden_states=want_hidden)
         loss = kd_loss(s_out.logits[:, :-1], t_out.logits[:, :-1], kd)
         if want_hidden:
-            aux = sum(_rel(hs - ht @ V, ht @ V, Mk)
-                      for hs, ht in zip(s_out.hidden_states, t_out.hidden_states, strict=False))
+            aux = sum(
+                _rel(hs - ht @ V, ht @ V, Mk)
+                for hs, ht in zip(s_out.hidden_states, t_out.hidden_states, strict=False)
+            )
             loss = loss + feat * aux / len(s_out.hidden_states)
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -158,10 +166,14 @@ def parse_args():
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--arms", nargs="+", default=list(ARMS))
-    p.add_argument("--fit-ref", default="sgca",
-                   help="arm whose init cost sets the compute-match bonus")
-    p.add_argument("--compute-match", action="store_true",
-                   help="give cheap-init arms extra KD steps to equalize wall-clock")
+    p.add_argument(
+        "--fit-ref", default="sgca", help="arm whose init cost sets the compute-match bonus"
+    )
+    p.add_argument(
+        "--compute-match",
+        action="store_true",
+        help="give cheap-init arms extra KD steps to equalize wall-clock",
+    )
     p.add_argument("--output", default="runs/bench.json")
     p.add_argument("--device", default="cuda")
     p.add_argument("--seed", type=int, default=0)
@@ -173,8 +185,11 @@ def main():
     teacher, train, val = load(args)
     teacher.to(args.device)
     t_ppl = eval_ppl(teacher, val, args.device)
-    print(f"teacher PPL={t_ppl:.2f}  lr={args.lr:.0e}  steps={args.steps}  "
-          f"compute_match={args.compute_match}\n", flush=True)
+    print(
+        f"teacher PPL={t_ppl:.2f}  lr={args.lr:.0e}  steps={args.steps}  "
+        f"compute_match={args.compute_match}\n",
+        flush=True,
+    )
     calib = train[: args.calib_batches]
     Mk_cache = {}
 
@@ -190,12 +205,25 @@ def main():
         for p in st.parameters():
             p.requires_grad_(True)
         t0 = time.time()
-        distill(teacher, st, train, args, args.device, kd="forward_kl", feat=0.0,
-                V=None, Mk=None, steps=50)
+        distill(
+            teacher,
+            st,
+            train,
+            args,
+            args.device,
+            kd="forward_kl",
+            feat=0.0,
+            V=None,
+            Mk=None,
+            steps=50,
+        )
         per_step = (time.time() - t0) / 50
         bonus = int(round(fit_s / per_step))
-        print(f"[compute-match] fit={fit_s:.1f}s, KD={per_step * 1000:.0f}ms/step "
-              f"-> cheap-init arms get +{bonus} steps\n", flush=True)
+        print(
+            f"[compute-match] fit={fit_s:.1f}s, KD={per_step * 1000:.0f}ms/step "
+            f"-> cheap-init arms get +{bonus} steps\n",
+            flush=True,
+        )
         del st
         torch.cuda.empty_cache()
 
@@ -212,7 +240,7 @@ def main():
             Mk = None
             if spec["feat"] > 0 and V is not None:
                 if arm not in Mk_cache:
-                    Mk_cache[arm] = (V.T @ logit_metric(teacher).to(args.device) @ V)
+                    Mk_cache[arm] = V.T @ logit_metric(teacher).to(args.device) @ V
                 Mk = Mk_cache[arm]
             for p in st.parameters():
                 p.requires_grad_(True)
@@ -220,21 +248,44 @@ def main():
             steps = args.steps + (bonus if not spec["fit"] else 0)
             torch.manual_seed(seed)
             t_kd = time.time()
-            distill(teacher, st, train, args, args.device, kd=spec["kd"],
-                    feat=spec["feat"], V=V, Mk=Mk, steps=steps)
+            distill(
+                teacher,
+                st,
+                train,
+                args,
+                args.device,
+                kd=spec["kd"],
+                feat=spec["feat"],
+                V=V,
+                Mk=Mk,
+                steps=steps,
+            )
             kd_s = time.time() - t_kd
             fp = eval_ppl(st, val, args.device)
-            print(f"{arm:<14} seed={seed}  init={ip:>13,.1f}  final={fp:>8.2f}  "
-                  f"steps={steps:<5} init_s={init_s:>5.1f} kd_s={kd_s:>5.1f}", flush=True)
-            rows.append({"arm": arm, "seed": seed, "init_ppl": ip, "final_ppl": fp,
-                         "steps": steps, "init_s": init_s, "kd_s": kd_s,
-                         "total_s": init_s + kd_s})
+            print(
+                f"{arm:<14} seed={seed}  init={ip:>13,.1f}  final={fp:>8.2f}  "
+                f"steps={steps:<5} init_s={init_s:>5.1f} kd_s={kd_s:>5.1f}",
+                flush=True,
+            )
+            rows.append(
+                {
+                    "arm": arm,
+                    "seed": seed,
+                    "init_ppl": ip,
+                    "final_ppl": fp,
+                    "steps": steps,
+                    "init_s": init_s,
+                    "kd_s": kd_s,
+                    "total_s": init_s + kd_s,
+                }
+            )
             del st
             torch.cuda.empty_cache()
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps(
-        {"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2))
+    Path(args.output).write_text(
+        json.dumps({"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2)
+    )
 
     print("\n" + "=" * 72)
     print(f"{'arm':<15}{'final PPL':>22}{'total s':>12}")

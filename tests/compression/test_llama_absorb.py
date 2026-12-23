@@ -5,6 +5,7 @@ untied embeddings, so its own correctness has to be beyond doubt: if the gamma f
 changed the teacher's function, or full-width absorption did not reproduce it, the
 comparison it supports would be meaningless.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -26,9 +27,17 @@ def tiny():
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
-    cfg = LlamaConfig(vocab_size=64, hidden_size=32, intermediate_size=64,
-                      num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
-                      head_dim=8, max_position_embeddings=32, tie_word_embeddings=False)
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        max_position_embeddings=32,
+        tie_word_embeddings=False,
+    )
     model = LlamaForCausalLM(cfg).eval()
     # Non-trivial RMSNorm gains, else the fold is vacuous.
     for layer in model.model.layers:
@@ -47,10 +56,13 @@ def test_gamma_fold_preserves_logits(tiny):
         a, b = model(input_ids=ids).logits, folded(input_ids=ids).logits
     assert torch.allclose(a, b, atol=1e-4), (a - b).abs().max()
     for layer in folded.model.layers:
-        assert torch.allclose(layer.input_layernorm.weight,
-                              torch.ones_like(layer.input_layernorm.weight))
-        assert torch.allclose(layer.post_attention_layernorm.weight,
-                              torch.ones_like(layer.post_attention_layernorm.weight))
+        assert torch.allclose(
+            layer.input_layernorm.weight, torch.ones_like(layer.input_layernorm.weight)
+        )
+        assert torch.allclose(
+            layer.post_attention_layernorm.weight,
+            torch.ones_like(layer.post_attention_layernorm.weight),
+        )
     assert torch.allclose(folded.model.norm.weight, torch.ones_like(folded.model.norm.weight))
 
 
@@ -67,10 +79,16 @@ def test_full_width_absorb_reproduces_the_teacher(tiny):
     model, calib = tiny
     folded = gamma_fold_llama(model)
     d, di = folded.config.hidden_size, folded.config.intermediate_size
-    student = build_narrow_llama(folded, d, di, folded.config.num_attention_heads,
-                                 folded.config.num_key_value_heads)
-    absorb_llama(folded, student, torch.eye(d), [torch.eye(di)] * folded.config.num_hidden_layers,
-                 norm_gain=1.0)
+    student = build_narrow_llama(
+        folded, d, di, folded.config.num_attention_heads, folded.config.num_key_value_heads
+    )
+    absorb_llama(
+        folded,
+        student,
+        torch.eye(d),
+        [torch.eye(di)] * folded.config.num_hidden_layers,
+        norm_gain=1.0,
+    )
     ids = calib[0]["input_ids"]
     with torch.no_grad():
         a, b = folded(input_ids=ids).logits, student.eval()(input_ids=ids).logits
@@ -94,8 +112,7 @@ def test_narrow_absorb_is_finite_for_every_basis(tiny, basis):
     S = llama_residual_second_moment(folded, calib, device="cpu")
     V = residual_basis(S, d // 2, method=basis)
     student = build_narrow_llama(folded, d // 2, di // 2, 2, 1)
-    absorb_llama(folded, student, V, [torch.eye(di)[:, : di // 2]] * 2,
-                 norm_gain=rms_gain(S, V))
+    absorb_llama(folded, student, V, [torch.eye(di)[:, : di // 2]] * 2, norm_gain=rms_gain(S, V))
     with torch.no_grad():
         out = student.eval()(input_ids=calib[0]["input_ids"]).logits
     assert torch.isfinite(out).all()
@@ -134,8 +151,7 @@ def test_gap_fit_reduces_drift_uniformly_across_depth(tiny):
     S = llama_residual_second_moment(folded, calib, device="cpu")
     V = residual_basis(S, d // 2, method="pca")
     student = build_narrow_llama(folded, d // 2, di // 2, 2, 1)
-    absorb_llama(folded, student, V, [torch.eye(di)[:, : di // 2]] * 2,
-                 norm_gain=rms_gain(S, V))
+    absorb_llama(folded, student, V, [torch.eye(di)[:, : di // 2]] * 2, norm_gain=rms_gain(S, V))
     drifts = gap_fit_llama(folded, student, V, calib, device="cpu")
     assert len(drifts) == folded.config.num_hidden_layers
     assert all(0.0 <= x < 1.0 for x in drifts), drifts

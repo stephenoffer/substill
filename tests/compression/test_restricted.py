@@ -5,6 +5,7 @@ inside `RestrictedLlama` and then calling `fold()` yields a plain `LlamaForCausa
 computes the *same function*. If the two ever drift apart, phase 2 starts from a different
 model than phase 1 ended on and the whole comparison is meaningless.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -27,10 +28,16 @@ def _tiny_llama(hidden=32, interm=64, layers=2, heads=4, vocab=61):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
-    cfg = LlamaConfig(vocab_size=vocab, hidden_size=hidden, intermediate_size=interm,
-                      num_hidden_layers=layers, num_attention_heads=heads,
-                      num_key_value_heads=heads, max_position_embeddings=64,
-                      tie_word_embeddings=False)
+    cfg = LlamaConfig(
+        vocab_size=vocab,
+        hidden_size=hidden,
+        intermediate_size=interm,
+        num_hidden_layers=layers,
+        num_attention_heads=heads,
+        num_key_value_heads=heads,
+        max_position_embeddings=64,
+        tie_word_embeddings=False,
+    )
     m = LlamaForCausalLM(cfg).eval()
     # A freshly-initialised RMSNorm has weight == 1, which makes the gamma fold a no-op
     # and hides any bug in it. Give the norms real gains.
@@ -94,8 +101,9 @@ def test_full_width_restriction_reproduces_the_teacher():
     S = llama_residual_second_moment(t, calib, device="cpu")
     d = t.config.hidden_size
     idx = ffn_energy_indices(t, calib, t.config.intermediate_size, device="cpu")
-    rm = RestrictedLlama(t, S, torch.eye(d), idx, t.config.num_attention_heads,
-                         t.config.num_key_value_heads)
+    rm = RestrictedLlama(
+        t, S, torch.eye(d), idx, t.config.num_attention_heads, t.config.num_key_value_heads
+    )
     ids = calib[0]["input_ids"]
     with torch.no_grad():
         assert torch.allclose(rm(ids).logits, t(input_ids=ids).logits, atol=1e-4)
@@ -143,7 +151,7 @@ def test_hidden_and_logits_match_forward_and_expose_the_stream():
     ``(L, B, T, k)`` student stream used by the restriction-consistency aux loss."""
     rf, calib = _restricted_free()
     torch.manual_seed(4)
-    with torch.no_grad():          # a non-trivial residual so the two paths could diverge
+    with torch.no_grad():  # a non-trivial residual so the two paths could diverge
         for p in rf.D.values():
             p.normal_(0, 0.02)
         rf.D_emb.normal_(0, 0.02)
@@ -219,7 +227,7 @@ def test_load_student_residual_reproduces_the_student():
     an error the Euclidean loop then has to undo.
     """
     rf, calib = _restricted_free()
-    st = rf.fold()   # a plain student to stand in for the cheap loop's model
+    st = rf.fold()  # a plain student to stand in for the cheap loop's model
     torch.manual_seed(4)
     with torch.no_grad():
         for p in st.parameters():
@@ -245,6 +253,7 @@ def test_write_back_preserves_parameter_objects():
     assert {id(p) for p in st.parameters()} == ids_before
     # and the write actually took: st now equals the moved module
     import torch as _t
+
     with _t.no_grad():
         x = _t.randint(0, st.config.vocab_size, (1, 8))
         assert _t.allclose(rf(x).logits, st.eval()(input_ids=x).logits, atol=1e-4)
@@ -276,7 +285,7 @@ def test_bf16_teacher_matches_fp32_restriction():
         b = rm16(ids).logits
     # bf16 has ~3 significant digits; a relaxed tolerance on a tiny net is expected.
     assert (a - b).abs().max() < 0.5, (a - b).abs().max()
-    assert rm16(ids).logits.dtype == torch.float32   # V trains in fp32 regardless
+    assert rm16(ids).logits.dtype == torch.float32  # V trains in fp32 regardless
 
 
 def test_qr_retract_returns_to_the_manifold_and_fixes_signs():
@@ -285,8 +294,9 @@ def test_qr_retract_returns_to_the_manifold_and_fixes_signs():
     Q = qr_retract(A)
     assert torch.allclose(Q.T @ Q, torch.eye(3), atol=1e-5)
     # sign convention: R's diagonal is positive, so Q's columns point "with" A's
-    assert (torch.linalg.qr(A)[1].diagonal().sign()
-            * (Q * torch.linalg.qr(A)[0]).sum(0).sign() > 0).all()
+    assert (
+        torch.linalg.qr(A)[1].diagonal().sign() * (Q * torch.linalg.qr(A)[0]).sum(0).sign() > 0
+    ).all()
 
 
 def test_bf16_restriction_saves_no_fp32_teacher_copies_and_keeps_its_gradient():
@@ -305,19 +315,32 @@ def test_bf16_restriction_saves_no_fp32_teacher_copies_and_keeps_its_gradient():
         out = []
         for i, tl in enumerate(teacher.model.layers):
             a, m, ix = tl.self_attn, tl.mlp, rm.idx[i]
-            out += [a.q_proj.weight[: rm.q_rows].float() @ V,
-                    a.k_proj.weight[: rm.kv_rows].float() @ V,
-                    a.v_proj.weight[: rm.kv_rows].float() @ V,
-                    V.T @ a.o_proj.weight[:, : rm.q_rows].float(),
-                    m.gate_proj.weight[ix].float() @ V, m.up_proj.weight[ix].float() @ V,
-                    V.T @ m.down_proj.weight[:, ix].float()]
+            out += [
+                a.q_proj.weight[: rm.q_rows].float() @ V,
+                a.k_proj.weight[: rm.kv_rows].float() @ V,
+                a.v_proj.weight[: rm.kv_rows].float() @ V,
+                V.T @ a.o_proj.weight[:, : rm.q_rows].float(),
+                m.gate_proj.weight[ix].float() @ V,
+                m.up_proj.weight[ix].float() @ V,
+                V.T @ m.down_proj.weight[:, ix].float(),
+            ]
         return out
 
     def library():
         p = rm._restriction()
-        return [p[f"layers.{i}.{n}.weight"] for i in range(len(teacher.model.layers))
-                for n in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj",
-                          "self_attn.o_proj", "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")]
+        return [
+            p[f"layers.{i}.{n}.weight"]
+            for i in range(len(teacher.model.layers))
+            for n in (
+                "self_attn.q_proj",
+                "self_attn.k_proj",
+                "self_attn.v_proj",
+                "self_attn.o_proj",
+                "mlp.gate_proj",
+                "mlp.up_proj",
+                "mlp.down_proj",
+            )
+        ]
 
     def run(build):
         saved = []

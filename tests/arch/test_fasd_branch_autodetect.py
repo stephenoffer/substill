@@ -13,9 +13,7 @@ def _try_gpt2_tiny():
         from transformers import GPT2Config, GPT2LMHeadModel
     except ImportError:
         return None
-    cfg = GPT2Config(
-        vocab_size=50, n_positions=16, n_embd=24, n_layer=2, n_head=3, n_inner=48
-    )
+    cfg = GPT2Config(vocab_size=50, n_positions=16, n_embd=24, n_layer=2, n_head=3, n_inner=48)
     return GPT2LMHeadModel(cfg)
 
 

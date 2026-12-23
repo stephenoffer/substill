@@ -16,6 +16,7 @@ Usage:
         --teacher TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T \
         --steps 200 --output runs/cpi_init.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -63,9 +64,16 @@ def load(args):
     if args.teacher == "tiny":
         # Offline smoke: small random GQA+RoPE Llama + synthetic data (no download).
         from transformers import LlamaConfig, LlamaForCausalLM
-        cfg = LlamaConfig(vocab_size=128, hidden_size=128, intermediate_size=256,
-                          num_hidden_layers=2, num_attention_heads=4,
-                          num_key_value_heads=2, max_position_embeddings=args.seq_len)
+
+        cfg = LlamaConfig(
+            vocab_size=128,
+            hidden_size=128,
+            intermediate_size=256,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            max_position_embeddings=args.seq_len,
+        )
         teacher = LlamaForCausalLM(cfg).eval()
         torch.manual_seed(0)
         tr = torch.randint(5, 120, (64, args.seq_len))
@@ -74,9 +82,9 @@ def load(args):
 
     from datasets import load_dataset
     from transformers import AutoModelForCausalLM, AutoTokenizer
+
     tok = AutoTokenizer.from_pretrained(args.teacher)
-    teacher = AutoModelForCausalLM.from_pretrained(
-        args.teacher, torch_dtype=torch.float32).eval()
+    teacher = AutoModelForCausalLM.from_pretrained(args.teacher, torch_dtype=torch.float32).eval()
     raw = None
     for ds_id in ("Salesforce/wikitext", "wikitext"):
         try:
@@ -84,11 +92,13 @@ def load(args):
             break
         except Exception as e:  # noqa: BLE001
             print(f"[cpi]   load_dataset({ds_id!r}) failed: {e}")
+
     def chunk(split):
         text = "\n".join(t for t in raw[split]["text"] if t.strip())
         ids = tok(text, return_tensors="pt").input_ids[0]
         n = ids.numel() // args.seq_len
         return ids[: n * args.seq_len].view(n, args.seq_len)
+
     return teacher, chunk("train"), chunk("validation")
 
 
@@ -97,7 +107,7 @@ def loader(ids, bs, shuffle, seed=0):
     if shuffle:
         random.Random(seed).shuffle(idx)
     for i in range(0, len(idx), bs):
-        b = idx[i:i + bs]
+        b = idx[i : i + bs]
         if b:
             yield {"input_ids": ids[b]}
 
@@ -111,8 +121,9 @@ def eval_ppl(model, val_ids, args):
         ids = batch["input_ids"].to(dev)
         lg = model(input_ids=ids).logits
         sl, slab = lg[..., :-1, :].contiguous(), ids[..., 1:].contiguous()
-        nll += float(F.cross_entropy(sl.view(-1, sl.size(-1)), slab.view(-1),
-                                     reduction="sum").item())
+        nll += float(
+            F.cross_entropy(sl.view(-1, sl.size(-1)), slab.view(-1), reduction="sum").item()
+        )
         ntok += slab.numel()
     avg = nll / max(1, ntok)
     return math.exp(min(avg, 20)), avg
@@ -146,14 +157,20 @@ def main():
     set_seed(args.seed)
     teacher, train_ids, val_ids = load(args)
     teacher.to(args.device)
-    print(f"[cpi] teacher {args.teacher}: H={teacher.config.num_attention_heads} "
-          f"G={teacher.config.num_key_value_heads} hidden={teacher.config.hidden_size}")
+    print(
+        f"[cpi] teacher {args.teacher}: H={teacher.config.num_attention_heads} "
+        f"G={teacher.config.num_key_value_heads} hidden={teacher.config.hidden_size}"
+    )
     t_ppl, _ = eval_ppl(teacher, val_ids, args)
     print(f"[cpi] teacher val PPL = {t_ppl:.2f}")
 
     calib = list(loader(train_ids, args.batch_size, False))[: args.calib_batches]
-    profile = substill.profile(teacher, calib, n_calib_batches=args.calib_batches,
-                           behavioral_calib_batches=min(4, args.calib_batches))
+    profile = substill.profile(
+        teacher,
+        calib,
+        n_calib_batches=args.calib_batches,
+        behavioral_calib_batches=min(4, args.calib_batches),
+    )
     rm = cpi_rank_map(teacher, profile, head_dim_ratio=args.head_dim_ratio)
 
     # Three matched-architecture variants: disjoint baseline vs the two CPI bases.
@@ -166,20 +183,22 @@ def main():
     results = {}
     for variant in variants:
         set_seed(args.seed)
-        student = build_student(teacher, profile, template="llama", rank_map=rm,
-                                absorbed_init=True)
+        student = build_student(teacher, profile, template="llama", rank_map=rm, absorbed_init=True)
         if variant == "cpi_ov_align":
             apply_ov_align_init(student, teacher, profile, calib)
         elif variant == "cpi_crossplane":
             apply_cpi_attention_init(student, teacher, profile, calib, rope_aware=False)
         sp = sum(p.numel() for p in student.parameters())
         init_ppl, _ = eval_ppl(student.to(args.device), val_ids, args)
-        print(f"[cpi] {variant}: {sp/1e6:.1f}M params, init PPL = {init_ppl:.2f}")
+        print(f"[cpi] {variant}: {sp / 1e6:.1f}M params, init PPL = {init_ppl:.2f}")
         distill(student, teacher, train_ids, args)
         final_ppl, _ = eval_ppl(student, val_ids, args)
         print(f"[cpi] {variant}: final PPL = {final_ppl:.2f}")
-        results[variant] = {"params": int(sp), "init_ppl": float(init_ppl),
-                                "final_ppl": float(final_ppl)}
+        results[variant] = {
+            "params": int(sp),
+            "init_ppl": float(init_ppl),
+            "final_ppl": float(final_ppl),
+        }
         del student
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -188,18 +207,25 @@ def main():
     cpi_variants = {k: v for k, v in results.items() if k.startswith("cpi")}
     best_cpi = min(cpi_variants, key=lambda k: cpi_variants[k]["final_ppl"])
     bc = results[best_cpi]
-    summary = {"teacher": args.teacher, "teacher_ppl": float(t_ppl),
-                   "head_dim_ratio": args.head_dim_ratio, "steps": args.steps,
-                   "results": results, "best_cpi": best_cpi,
-                   "final_delta": b["final_ppl"] - bc["final_ppl"]}
+    summary = {
+        "teacher": args.teacher,
+        "teacher_ppl": float(t_ppl),
+        "head_dim_ratio": args.head_dim_ratio,
+        "steps": args.steps,
+        "results": results,
+        "best_cpi": best_cpi,
+        "final_delta": b["final_ppl"] - bc["final_ppl"],
+    }
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     with open(args.output, "w") as f:
         json.dump(summary, f, indent=2)
     print("\n[cpi] === matched-architecture comparison (final PPL) ===")
     for k, v in results.items():
         print(f"  {k:<20} init {v['init_ppl']:.1f}  final {v['final_ppl']:.2f}")
-    print(f"  best CPI = {best_cpi}; Δ vs baseline = {summary['final_delta']:+.2f} "
-          f"-> {'CPI WINS' if summary['final_delta'] > 0 else 'baseline wins'}")
+    print(
+        f"  best CPI = {best_cpi}; Δ vs baseline = {summary['final_delta']:+.2f} "
+        f"-> {'CPI WINS' if summary['final_delta'] > 0 else 'baseline wins'}"
+    )
     print(f"[cpi] wrote {args.output}")
 
 

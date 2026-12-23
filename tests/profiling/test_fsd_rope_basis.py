@@ -3,6 +3,7 @@
 Codifies the de-risk finding: an arbitrary cross-plane PCA basis does NOT commute
 with RoPE (post-RoPE score error inflates), while the plane-aligned basis does.
 """
+
 import torch
 
 from substill.profiling.rope import (
@@ -29,8 +30,13 @@ def test_rope_preserves_inner_product_relative_position():
     kr = apply_rope(k, pos)
     # same-position dot products are preserved (rotation by same angle).
     for i in range(4):
-        assert torch.allclose((qr[i] * kr[i]).sum(), (apply_rope(q[i:i+1], pos[i:i+1])
-                               * apply_rope(k[i:i+1], pos[i:i+1])).sum(), atol=1e-4)
+        assert torch.allclose(
+            (qr[i] * kr[i]).sum(),
+            (
+                apply_rope(q[i : i + 1], pos[i : i + 1]) * apply_rope(k[i : i + 1], pos[i : i + 1])
+            ).sum(),
+            atol=1e-4,
+        )
 
 
 def test_rope_aware_basis_shape_and_plane_structure():
@@ -69,11 +75,13 @@ def test_arbitrary_pca_basis_breaks_under_rope_but_plane_aligned_commutes():
     rope_rope = qk_score_residual(q, k, V_rope, positions=pos)
 
     # PCA basis: RoPE substantially inflates the score error (does NOT commute).
-    assert pca_rope > 2 * pca_norope, \
+    assert pca_rope > 2 * pca_norope, (
         f"expected RoPE to break PCA basis: norope={pca_norope}, rope={pca_rope}"
+    )
     # Plane-aligned basis: RoPE barely changes the error (commutes).
-    assert rope_rope < 1.25 * rope_norope + 1e-6, \
+    assert rope_rope < 1.25 * rope_norope + 1e-6, (
         f"plane-aligned should commute: norope={rope_norope}, rope={rope_rope}"
+    )
 
 
 def test_full_rank_rope_aware_basis_is_exact_post_rope():

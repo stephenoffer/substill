@@ -57,8 +57,13 @@ def test_allocator_respects_min_rank():
 def test_allocator_respects_step_size():
     """Step size > 1 means rank moves in discrete chunks."""
     edges = [
-        EdgeSpec(name="head_grouped", q=torch.tensor([10.0, 9.0, 8.0, 7.0]),
-                 cost_per_rank=1.0, step=2, min_rank=2),
+        EdgeSpec(
+            name="head_grouped",
+            q=torch.tensor([10.0, 9.0, 8.0, 7.0]),
+            cost_per_rank=1.0,
+            step=2,
+            min_rank=2,
+        ),
     ]
     res = allocate_ranks(edges, target_params=4, tol=0.0)
     assert res.ranks["head_grouped"] in (2, 4)  # only legal
@@ -78,10 +83,12 @@ def test_allocator_total_q_monotone_in_budget():
 def test_allocator_prefers_higher_q_per_cost():
     """If two edges have different q's at the same cost, allocate to the higher one."""
     edges = [
-        EdgeSpec(name="cheap_high_q", q=torch.tensor([100.0, 50.0, 10.0]),
-                 cost_per_rank=1.0, min_rank=1),
-        EdgeSpec(name="cheap_low_q", q=torch.tensor([1.0, 0.5, 0.1]),
-                 cost_per_rank=1.0, min_rank=1),
+        EdgeSpec(
+            name="cheap_high_q", q=torch.tensor([100.0, 50.0, 10.0]), cost_per_rank=1.0, min_rank=1
+        ),
+        EdgeSpec(
+            name="cheap_low_q", q=torch.tensor([1.0, 0.5, 0.1]), cost_per_rank=1.0, min_rank=1
+        ),
     ]
     # target = 4: starts at min_rank=1 each (total=2), can add 2 more.
     # Both extra steps should go to cheap_high_q (q=50, q=10) before cheap_low_q.
@@ -93,10 +100,12 @@ def test_allocator_prefers_higher_q_per_cost():
 def test_allocator_with_mixed_costs():
     """An edge with high cost but high q-per-cost should still win."""
     edges = [
-        EdgeSpec(name="big_costly", q=torch.tensor([1000.0, 100.0]),
-                 cost_per_rank=10.0, min_rank=1),
-        EdgeSpec(name="small_cheap", q=torch.tensor([5.0, 4.0, 3.0]),
-                 cost_per_rank=1.0, min_rank=1),
+        EdgeSpec(
+            name="big_costly", q=torch.tensor([1000.0, 100.0]), cost_per_rank=10.0, min_rank=1
+        ),
+        EdgeSpec(
+            name="small_cheap", q=torch.tensor([5.0, 4.0, 3.0]), cost_per_rank=1.0, min_rank=1
+        ),
     ]
     # min total = 10 + 1 = 11. Target 21.
     # Big_costly: ratio at next step = 100/10 = 10. Small_cheap: 4/1 = 4. Big wins first.

@@ -28,7 +28,7 @@ exclude_patterns = [
     "_build",
     "Thumbs.db",
     ".DS_Store",
-    "README.md",          # the GitHub-facing docs index; the site uses index.md
+    "README.md",  # the GitHub-facing docs index; the site uses index.md
     "legacy/**",  # earlier F-ASD and CPSD method docs (unverified numbers)
     "archive/**",  # project status snapshots and history
 ]

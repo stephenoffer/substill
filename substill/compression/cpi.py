@@ -21,6 +21,7 @@ RoPE caveat: the QK shared basis only commutes with RoPE when ``V`` respects RoP
 2D rotation planes — see :mod:`substill.profiling.gqa_basis` (RoPE-aware path). The OV/value
 circuit carries no RoPE, so the shared-subspace construction applies directly there.
 """
+
 from __future__ import annotations
 
 import torch
@@ -104,8 +105,9 @@ def ov_circuit_residual(
     return float((M - M_approx).norm() / M.norm().clamp_min(1e-9))
 
 
-def cpi_rank_map(teacher, profile, *, head_dim_ratio: float = 0.5,
-                 ffn_ratio: float = 0.5) -> dict[str, int]:
+def cpi_rank_map(
+    teacher, profile, *, head_dim_ratio: float = 0.5, ffn_ratio: float = 0.5
+) -> dict[str, int]:
     """Build a rank-map pinning a CPI-compatible student.
 
     Keeps the teacher's attention-head count H and KV-group count G, compressing
@@ -152,20 +154,33 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
     teacher.eval().to(device)
     cfg = gqa_config_from_model(teacher)
     layers = teacher.model.layers
-    acc = [torch.zeros(cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim,
-                       dtype=torch.float64, device=device) for _ in layers]
+    acc = [
+        torch.zeros(
+            cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim, dtype=torch.float64, device=device
+        )
+        for _ in layers
+    ]
 
     caps: dict[int, dict] = {}
     hooks = []
     for i, layer in enumerate(layers):
         a = layer.self_attn
         caps[i] = {}
-        hooks.append(a.q_proj.register_forward_hook(
-            lambda m, inp, o, i=i: caps[i].__setitem__("q", o.detach())))
-        hooks.append(a.k_proj.register_forward_hook(
-            lambda m, inp, o, i=i: caps[i].__setitem__("k", o.detach())))
-        hooks.append(a.v_proj.register_forward_hook(
-            lambda m, inp, o, i=i: caps[i].__setitem__("v", o.detach())))
+        hooks.append(
+            a.q_proj.register_forward_hook(
+                lambda m, inp, o, i=i: caps[i].__setitem__("q", o.detach())
+            )
+        )
+        hooks.append(
+            a.k_proj.register_forward_hook(
+                lambda m, inp, o, i=i: caps[i].__setitem__("k", o.detach())
+            )
+        )
+        hooks.append(
+            a.v_proj.register_forward_hook(
+                lambda m, inp, o, i=i: caps[i].__setitem__("v", o.detach())
+            )
+        )
     try:
         for batch in calib_batches:
             run(teacher, to_device(batch, device))
@@ -227,8 +242,12 @@ def apply_ov_align_init(
     layers = teacher.model.layers
     acc = [torch.zeros(G, d_h, d_h, dtype=torch.float64, device=device) for _ in layers]
     caps: dict[int, Tensor] = {}
-    hooks = [layers[i].self_attn.v_proj.register_forward_hook(
-        lambda m, inp, o, i=i: caps.__setitem__(i, o.detach())) for i in range(len(layers))]
+    hooks = [
+        layers[i].self_attn.v_proj.register_forward_hook(
+            lambda m, inp, o, i=i: caps.__setitem__(i, o.detach())
+        )
+        for i in range(len(layers))
+    ]
     try:
         for batch in calib_batches:
             run(teacher, to_device(batch, device))
@@ -236,7 +255,7 @@ def apply_ov_align_init(
                 v = caps.get(i)
                 if v is None:
                     continue
-                vh = v.float().reshape(-1, G, d_h)            # (N, G, d_h)
+                vh = v.float().reshape(-1, G, d_h)  # (N, G, d_h)
                 for g in range(G):
                     vg = vh[:, g, :]
                     acc[i][g] += (vg.T @ vg).double()
@@ -247,9 +266,10 @@ def apply_ov_align_init(
     V_r = _residual_basis(profile, t_hidden, s_hidden)
     for i, (tb, sb) in enumerate(zip(layers, student.model.layers, strict=True)):
         cov = acc[i].float().to(V_r.dtype)
-        v_basis = [torch.linalg.eigh(0.5 * (cov[g] + cov[g].T))[1][:, -s_d_h:]
-                   for g in range(G)]                          # (d_h, s_d_h) per group
-        Vv = torch.block_diag(*v_basis)                        # (t_kv, s_kv)
+        v_basis = [
+            torch.linalg.eigh(0.5 * (cov[g] + cov[g].T))[1][:, -s_d_h:] for g in range(G)
+        ]  # (d_h, s_d_h) per group
+        Vv = torch.block_diag(*v_basis)  # (t_kv, s_kv)
         Vo = torch.block_diag(*[v_basis[h // heads_per_group] for h in range(H)])
         absorbed_linear_init(tb.self_attn.v_proj, sb.self_attn.v_proj, V_in=V_r, V_out=Vv)
         absorbed_linear_init(tb.self_attn.o_proj, sb.self_attn.o_proj, V_in=Vo, V_out=V_r)
@@ -306,10 +326,10 @@ def apply_cpi_attention_init(
         for g in range(G):
             cg = 0.5 * (cov[g] + cov[g].T)
             if rope_aware:
-                qk_basis.append(rope_aware_basis(cg, s_d_h // 2))           # (d_h, s_d_h)
+                qk_basis.append(rope_aware_basis(cg, s_d_h // 2))  # (d_h, s_d_h)
             else:
                 qk_basis.append(torch.linalg.eigh(cg)[1][:, -s_d_h:])
-            v_basis.append(torch.linalg.eigh(cg)[1][:, -s_d_h:])           # cross-plane
+            v_basis.append(torch.linalg.eigh(cg)[1][:, -s_d_h:])  # cross-plane
         # Block-diagonal output bases (disjoint row support => orthonormal columns).
         # Block-diagonal output bases; shapes: Vq/Vo (t_hidden, s_hidden), Vk/Vv (t_kv, s_kv).
         Vq = torch.block_diag(*[qk_basis[h // heads_per_group] for h in range(H)])
@@ -323,5 +343,10 @@ def apply_cpi_attention_init(
     return len(s_layers)
 
 
-__all__ = ["block_diagonal_basis", "ov_circuit_residual", "apply_cpi_attention_init",
-           "apply_ov_align_init", "cpi_rank_map"]
+__all__ = [
+    "block_diagonal_basis",
+    "ov_circuit_residual",
+    "apply_cpi_attention_init",
+    "apply_ov_align_init",
+    "cpi_rank_map",
+]

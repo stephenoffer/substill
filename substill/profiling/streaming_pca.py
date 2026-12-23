@@ -63,7 +63,10 @@ class StreamingPCA:
         if power_iter:
             warnings.warn(
                 "StreamingPCA ignores power_iter: a power iteration needs another pass over "
-                "the data, which a one-pass sketch does not take.", UserWarning, stacklevel=2)
+                "the data, which a one-pass sketch does not take.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         self.channels = channels
         self.k = k
@@ -85,15 +88,13 @@ class StreamingPCA:
             self._acc = CovarianceAccumulator(channels)
         elif backend == "randomized":
             sketch_dim = k + oversample
-            self._omega = torch.randn(
-                channels, sketch_dim, generator=self._gen, dtype=dtype
-            ).to(self.device)
+            self._omega = torch.randn(channels, sketch_dim, generator=self._gen, dtype=dtype).to(
+                self.device
+            )
             self._Y = torch.zeros(channels, sketch_dim, device=self.device, dtype=dtype)
             self._C_times_omega_buf: Tensor | None = None
         elif backend == "oja":
-            u = torch.randn(channels, k, generator=self._gen, dtype=dtype).to(
-                self.device
-            )
+            u = torch.randn(channels, k, generator=self._gen, dtype=dtype).to(self.device)
             u, _ = torch.linalg.qr(u)
             self._U = u
         self._eigenvalues: Tensor | None = None
@@ -202,9 +203,7 @@ class StreamingPCA:
         if x.dim() == 4:
             # (B, C, H, W) → (B*H*W, C)
             return x.permute(0, 2, 3, 1).reshape(-1, x.shape[1])
-        raise ValueError(
-            f"StreamingPCA.update: expected 2/3/4D tensor, got {tuple(x.shape)}"
-        )
+        raise ValueError(f"StreamingPCA.update: expected 2/3/4D tensor, got {tuple(x.shape)}")
 
 
 def auto_backend(channels: int, teacher_params: int | None = None) -> Backend:

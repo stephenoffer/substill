@@ -249,15 +249,29 @@ class StiefelAdamV(torch.optim.Optimizer):
     preconditioner.
     """
 
-    def __init__(self, params, lr: float = 3e-3, betas=(0.9, 0.99), eps: float = 1e-8,
-                 trust_region: bool = True, gauge_invariant: bool = False,
-                 retraction: str = "polar"):
+    def __init__(
+        self,
+        params,
+        lr: float = 3e-3,
+        betas=(0.9, 0.99),
+        eps: float = 1e-8,
+        trust_region: bool = True,
+        gauge_invariant: bool = False,
+        retraction: str = "polar",
+    ):
         if retraction not in ("polar", "qr"):
             raise ValueError(f"retraction must be 'polar' or 'qr', got {retraction!r}")
-        super().__init__(list(params), {"lr": lr, "betas": betas, "eps": eps,
-                                        "trust_region": trust_region,
-                                        "gauge_invariant": gauge_invariant,
-                                        "retraction": retraction})
+        super().__init__(
+            list(params),
+            {
+                "lr": lr,
+                "betas": betas,
+                "eps": eps,
+                "trust_region": trust_region,
+                "gauge_invariant": gauge_invariant,
+                "retraction": retraction,
+            },
+        )
 
     @torch.no_grad()
     def step(self, closure=None):  # noqa: D102
@@ -273,10 +287,13 @@ class StiefelAdamV(torch.optim.Optimizer):
                 if not st:
                     st["t"] = 0
                     st["m"] = torch.zeros_like(p)
-                    st["v"] = (torch.zeros((), device=p.device, dtype=p.dtype) if gauge
-                               else torch.zeros_like(p))
+                    st["v"] = (
+                        torch.zeros((), device=p.device, dtype=p.dtype)
+                        if gauge
+                        else torch.zeros_like(p)
+                    )
                 st["t"] += 1
-                g = _tangent(p.grad, p)                     # Riemannian gradient
+                g = _tangent(p.grad, p)  # Riemannian gradient
                 st["m"].mul_(b1).add_(g, alpha=1 - b1)
                 if gauge:
                     st["v"].mul_(b2).add_(g.pow(2).sum(), alpha=1 - b2)
@@ -293,7 +310,7 @@ class StiefelAdamV(torch.optim.Optimizer):
                     # rotation; with a free core, part of the step is vertical (a re-basing
                     # of V against a fixed D, which is real motion), and lr bounds the total.
                     k = p.shape[-1]
-                    d = d * (k ** 0.5 / d.norm().clamp_min(eps))
+                    d = d * (k**0.5 / d.norm().clamp_min(eps))
                 p.copy_(retract(p - group["lr"] * d))
                 # Vector transport: m lived in the old tangent space; V has moved.
                 st["m"].copy_(_tangent(st["m"], p))
@@ -304,8 +321,9 @@ class StiefelAdamV(torch.optim.Optimizer):
 # FFN intermediate selection (fixed; SiLU is elementwise so only *selection* commutes)
 # ---------------------------------------------------------------------------
 @torch.no_grad()
-def ffn_energy_indices(teacher, calib, interm: int, device="cuda",
-                       V: Tensor | None = None) -> list[Tensor]:
+def ffn_energy_indices(
+    teacher, calib, interm: int, device="cuda", V: Tensor | None = None
+) -> list[Tensor]:
     """Indices of the ``interm`` FFN neurons that write the most into the residual stream.
 
     A neuron is one coordinate of ``silu(gate) * up``, i.e. one column of ``down_proj``. A
@@ -340,11 +358,14 @@ def ffn_energy_indices(teacher, calib, interm: int, device="cuda",
             a = inp[0].detach().double().reshape(-1, d_int)
             if keep:
                 a = a[keep[0]]
-            acc[li] += (a ** 2).sum(0)
+            acc[li] += (a**2).sum(0)
+
         return hook
 
-    hooks = [layer.mlp.down_proj.register_forward_hook(mk(li))
-             for li, layer in enumerate(teacher.model.layers)]
+    hooks = [
+        layer.mlp.down_proj.register_forward_hook(mk(li))
+        for li, layer in enumerate(teacher.model.layers)
+    ]
     try:
         for b in calib:
             mask = b.get("attention_mask") if isinstance(b, dict) else None
@@ -360,8 +381,8 @@ def ffn_energy_indices(teacher, calib, interm: int, device="cuda",
             out.append(torch.arange(d_int, device=device))
             continue
         W_d = teacher.model.layers[li].mlp.down_proj.weight.detach().to(device).double()
-        write = W_d if V is None else V.to(device).double().T @ W_d      # (d or k, d_int)
-        score = a * write.pow(2).sum(0)                                  # E[a_i^2]*||write_i||^2
+        write = W_d if V is None else V.to(device).double().T @ W_d  # (d or k, d_int)
+        score = a * write.pow(2).sum(0)  # E[a_i^2]*||write_i||^2
         out.append(torch.argsort(score, descending=True)[:interm])
     return out
 
@@ -460,12 +481,21 @@ class RestrictedLlama(nn.Module):
         layers and describes the raw embedding not at all.
     """
 
-    def __init__(self, folded, S: Tensor, V0: Tensor, idx: list[Tensor],
-                 n_head: int, n_kv: int, *, free: bool = False,
-                 norm_S: Tensor | None = None):
+    def __init__(
+        self,
+        folded,
+        S: Tensor,
+        V0: Tensor,
+        idx: list[Tensor],
+        n_head: int,
+        n_kv: int,
+        *,
+        free: bool = False,
+        norm_S: Tensor | None = None,
+    ):
         super().__init__()
         check_head_geometry(folded, n_head, n_kv)
-        self.teacher = [folded]              # hidden from `.parameters()` / `.to()`
+        self.teacher = [folded]  # hidden from `.parameters()` / `.to()`
         d, k = V0.shape
         self.d, self.k = d, k
         self.idx = idx
@@ -493,7 +523,8 @@ class RestrictedLlama(nn.Module):
             if norm_S.shape[0] != len(self.norm_names):
                 raise ValueError(
                     f"norm_S has {norm_S.shape[0]} second moments but the teacher has "
-                    f"{len(self.norm_names)} norms (2*{tc.num_hidden_layers}+1)")
+                    f"{len(self.norm_names)} norms (2*{tc.num_hidden_layers}+1)"
+                )
             nS = norm_S.detach().float()
             self.register_buffer("norm_S", nS)
             self.register_buffer("norm_trS", nS.diagonal(dim1=-2, dim2=-1).sum(-1))
@@ -507,8 +538,11 @@ class RestrictedLlama(nn.Module):
 
         if free:
             self.D = nn.ParameterDict(
-                {self._key(n): nn.Parameter(torch.zeros_like(t))
-                 for n, t in self._restriction(detach=True).items()})
+                {
+                    self._key(n): nn.Parameter(torch.zeros_like(t))
+                    for n, t in self._restriction(detach=True).items()
+                }
+            )
             vocab = int(tc.vocab_size)
             self.D_emb = nn.Parameter(torch.zeros(vocab, k))
             self.D_lm = nn.Parameter(torch.zeros(vocab, k))
@@ -559,7 +593,7 @@ class RestrictedLlama(nn.Module):
         """
         if not self.per_norm:
             return dict.fromkeys(self.norm_names, self.gain())
-        P = self.V @ self.V.T                                     # (d, d), rank-k projector
+        P = self.V @ self.V.T  # (d, d), rank-k projector
         # <S_l, P> for every l as one matrix-vector product: no (2L+1, d, d) temporary.
         rho = (self.norm_S.flatten(1) @ P.flatten()) / self.norm_trS.clamp_min(1e-12)
         g = ((self.d / self.k) ** 0.5) * rho.clamp_min(1e-12).sqrt()
@@ -582,19 +616,18 @@ class RestrictedLlama(nn.Module):
             pre = f"layers.{i}."
             p[pre + "input_layernorm.weight"] = gs[pre + "input_layernorm.weight"] * ones
             p[pre + "post_attention_layernorm.weight"] = (
-                gs[pre + "post_attention_layernorm.weight"] * ones)
+                gs[pre + "post_attention_layernorm.weight"] * ones
+            )
             # Each slice is upcast to fp32 for the product, so a teacher loaded in bf16 halves
             # its bulk storage while the matmul stays fp32-accurate. `_Restrict` keeps the
             # backward pass from holding fp32 copies; the peak transient is one weight slice.
             p[pre + "self_attn.q_proj.weight"] = _restrict_rows(a.q_proj.weight, q, V, detach)
             p[pre + "self_attn.k_proj.weight"] = _restrict_rows(a.k_proj.weight, kv, V, detach)
             p[pre + "self_attn.v_proj.weight"] = _restrict_rows(a.v_proj.weight, kv, V, detach)
-            p[pre + "self_attn.o_proj.weight"] = _restrict_rows(
-                a.o_proj.weight.T, q, V, detach).T
+            p[pre + "self_attn.o_proj.weight"] = _restrict_rows(a.o_proj.weight.T, q, V, detach).T
             p[pre + "mlp.gate_proj.weight"] = _restrict_rows(m.gate_proj.weight, ix, V, detach)
             p[pre + "mlp.up_proj.weight"] = _restrict_rows(m.up_proj.weight, ix, V, detach)
-            p[pre + "mlp.down_proj.weight"] = _restrict_rows(
-                m.down_proj.weight.T, ix, V, detach).T
+            p[pre + "mlp.down_proj.weight"] = _restrict_rows(m.down_proj.weight.T, ix, V, detach).T
         return p
 
     def restricted_params(self) -> dict[str, Tensor]:
@@ -619,19 +652,22 @@ class RestrictedLlama(nn.Module):
         """
         t = self.teacher[0]
         # `.float()` no-ops on an fp32 teacher and up-casts a bf16 one (see `_restriction`).
-        emb = t.model.embed_tokens.weight[input_ids].float() @ self.V     # (B, T, k)
+        emb = t.model.embed_tokens.weight[input_ids].float() @ self.V  # (B, T, k)
         if self.free:
             emb = emb + self.D_emb[input_ids]
-        h = functional_call(self.skeleton.model, self.restricted_params(),
-                            kwargs={"inputs_embeds": emb,
-                                    "attention_mask": attention_mask}).last_hidden_state
+        h = functional_call(
+            self.skeleton.model,
+            self.restricted_params(),
+            kwargs={"inputs_embeds": emb, "attention_mask": attention_mask},
+        ).last_hidden_state
         logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
         if self.free:
             logits = logits + h @ self.D_lm.T
         return _Out(logits)
 
-    def hidden_and_logits(self, input_ids: Tensor, *, stream: str = "residual",
-                          attention_mask: Tensor | None = None):
+    def hidden_and_logits(
+        self, input_ids: Tensor, *, stream: str = "residual", attention_mask: Tensor | None = None
+    ):
         """Like :meth:`forward`, but also return the per-layer stream the aux loss matches.
 
         Returns ``(logits, hs)`` with ``hs`` a ``(L, B, T, k)`` stack in the same ``k``-space as
@@ -671,14 +707,16 @@ class RestrictedLlama(nn.Module):
 
         hooks = [layer.register_forward_hook(grab) for layer in self.skeleton.model.layers]
         try:
-            out = functional_call(self.skeleton.model, params,
-                                  kwargs={"inputs_embeds": emb,
-                                          "attention_mask": attention_mask})
+            out = functional_call(
+                self.skeleton.model,
+                params,
+                kwargs={"inputs_embeds": emb, "attention_mask": attention_mask},
+            )
         finally:
             for h_ in hooks:
                 h_.remove()
 
-        h = out.last_hidden_state                     # already post-`model.norm`
+        h = out.last_hidden_state  # already post-`model.norm`
         logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
         if self.free:
             logits = logits + h @ self.D_lm.T
@@ -691,8 +729,11 @@ class RestrictedLlama(nn.Module):
     # -- optimization -------------------------------------------------------
     def param_groups(self):
         """``(stiefel, euclidean)`` -- ``V`` needs a retraction, ``D`` does not."""
-        euc = [p for n, p in self.named_parameters()
-               if p.requires_grad and not n.endswith("V") and not n.startswith("skeleton")]
+        euc = [
+            p
+            for n, p in self.named_parameters()
+            if p.requires_grad and not n.endswith("V") and not n.startswith("skeleton")
+        ]
         return [self.V], euc
 
     # -- diagnostics --------------------------------------------------------

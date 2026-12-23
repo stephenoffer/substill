@@ -105,7 +105,8 @@ def _path_exists(path: str) -> bool:
         # 1 (or 0 with no output) otherwise.
         r = subprocess.run(
             ["aws", "s3", "ls", path],
-            capture_output=True, text=True,
+            capture_output=True,
+            text=True,
         )
         return r.returncode == 0 and bool(r.stdout.strip())
     return os.path.exists(path)
@@ -133,7 +134,9 @@ def _read_text(path: str) -> str:
     if _is_s3(path):
         r = subprocess.run(
             ["aws", "s3", "cp", "--quiet", path, "-"],
-            capture_output=True, text=True, check=True,
+            capture_output=True,
+            text=True,
+            check=True,
         )
         return r.stdout
     with open(path) as f:
@@ -221,8 +224,7 @@ def _render_progress_md(output_dir: str, tag: str) -> str:
         elif _path_exists(running_path):
             r = json.loads(_read_text(running_path))
             rows.append(
-                f"| {rung} | running | — | — | — | — | "
-                f"started {r.get('started_at', '?')} |"
+                f"| {rung} | running | — | — | — | — | started {r.get('started_at', '?')} |"
             )
         else:
             rows.append(f"| {rung} | pending | — | — | — | — | — |")
@@ -305,41 +307,76 @@ RUNG_CONFIGS = {
     },
     # v10 rungs retained for backward-compat re-runs of old tags.
     "0_baseline": {
-        "use_behavioral": False, "objective": "gram", "generative_kd": "forward_kl",
-        "absorbed_init": False, "on_policy_start": 2.0, "quantize": False,
+        "use_behavioral": False,
+        "objective": "gram",
+        "generative_kd": "forward_kl",
+        "absorbed_init": False,
+        "on_policy_start": 2.0,
+        "quantize": False,
         "reabsorb_every_steps": 0,
     },
     "1_behavioral": {
-        "use_behavioral": True, "objective": "gram", "generative_kd": "forward_kl",
-        "absorbed_init": False, "on_policy_start": 2.0, "quantize": False,
+        "use_behavioral": True,
+        "objective": "gram",
+        "generative_kd": "forward_kl",
+        "absorbed_init": False,
+        "on_policy_start": 2.0,
+        "quantize": False,
         "reabsorb_every_steps": 0,
     },
     "2_procrustes": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "forward_kl",
-        "absorbed_init": False, "on_policy_start": 2.0, "quantize": False,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "forward_kl",
+        "absorbed_init": False,
+        "on_policy_start": 2.0,
+        "quantize": False,
         "reabsorb_every_steps": 0,
     },
     "3_skewkl": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "skew_kl",
-        "absorbed_init": False, "on_policy_start": 2.0, "quantize": False,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "skew_kl",
+        "absorbed_init": False,
+        "on_policy_start": 2.0,
+        "quantize": False,
         "reabsorb_every_steps": 0,
     },
     "4_absorbed": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "skew_kl",
-        "absorbed_init": True, "on_policy_start": 2.0, "quantize": False,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "skew_kl",
+        "absorbed_init": True,
+        "on_policy_start": 2.0,
+        "quantize": False,
         "reabsorb_every_steps": 0,
     },
     "5_onpolicy": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "skew_kl",
-        "absorbed_init": True, "on_policy_start": 0.5, "quantize": False, "reabsorb_every_steps": 0,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "skew_kl",
+        "absorbed_init": True,
+        "on_policy_start": 0.5,
+        "quantize": False,
+        "reabsorb_every_steps": 0,
     },
     "6_quantize": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "skew_kl",
-        "absorbed_init": True, "on_policy_start": 2.0, "quantize": True, "reabsorb_every_steps": 0,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "skew_kl",
+        "absorbed_init": True,
+        "on_policy_start": 2.0,
+        "quantize": True,
+        "reabsorb_every_steps": 0,
     },
     "7_full": {
-        "use_behavioral": True, "objective": "schedule", "generative_kd": "skew_kl",
-        "absorbed_init": True, "on_policy_start": 0.5, "quantize": True, "reabsorb_every_steps": 0,
+        "use_behavioral": True,
+        "objective": "schedule",
+        "generative_kd": "skew_kl",
+        "absorbed_init": True,
+        "on_policy_start": 0.5,
+        "quantize": True,
+        "reabsorb_every_steps": 0,
     },
 }
 
@@ -354,9 +391,7 @@ def get_dataloaders(batch_size: int, seq_len: int):
             texts = [t for t in ds["text"] if t.strip()]
             ids = tokenizer.encode("\n\n".join(texts))
             n = len(ids) // seq_len
-            self.tokens = torch.tensor(
-                ids[: n * seq_len], dtype=torch.long
-            ).view(n, seq_len)
+            self.tokens = torch.tensor(ids[: n * seq_len], dtype=torch.long).view(n, seq_len)
 
         def __len__(self):
             return self.tokens.shape[0]
@@ -410,24 +445,27 @@ def main():
     parser.add_argument("--max-rank", type=int, default=512)
     parser.add_argument("--calib-batches", type=int, default=8)
     parser.add_argument(
-        "--arch-multiplier", type=float,
+        "--arch-multiplier",
+        type=float,
         default=float(os.environ.get("FASD_ARCH_MULT", 1.0)),
         help="Scale all behavioral ranks by this factor before student-config "
-             "derivation. <1.0 compresses the residual stream and FFN intermediate. "
-             "Ignored if --target-compression is provided.",
+        "derivation. <1.0 compresses the residual stream and FFN intermediate. "
+        "Ignored if --target-compression is provided.",
     )
     parser.add_argument(
-        "--target-compression", type=float,
+        "--target-compression",
+        type=float,
         default=float(os.environ.get("FASD_TARGET_COMPRESSION", 0.0)) or None,
         help="If set (e.g. 2.0 or 4.0), binary-search arch_multiplier to hit "
-             "this teacher/student parameter ratio. Replaces --arch-multiplier.",
+        "this teacher/student parameter ratio. Replaces --arch-multiplier.",
     )
     parser.add_argument(
-        "--reabsorb-every-steps", type=int,
+        "--reabsorb-every-steps",
+        type=int,
         default=int(os.environ.get("FASD_REABSORB_EVERY", 0)) or 0,
         help="If >0, refresh teacher PCA and re-project student weights every N "
-             "steps (Periodic Re-Absorption). 0 disables. Per-rung default in "
-             "RUNG_CONFIGS may override this when the CLI value is 0.",
+        "steps (Periodic Re-Absorption). 0 disables. Per-rung default in "
+        "RUNG_CONFIGS may override this when the CLI value is 0.",
     )
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
@@ -510,7 +548,10 @@ def _find_arch_multiplier(teacher, profile, target_compression: float) -> float:
     for _ in range(20):
         mid = (lo + hi) / 2
         trial = substill.build_student(
-            teacher, profile, absorbed_init=False, template="gpt2",
+            teacher,
+            profile,
+            absorbed_init=False,
+            template="gpt2",
             arch_multiplier=mid,
         )
         n = sum(p.numel() for p in trial.parameters())
@@ -525,8 +566,8 @@ def _find_arch_multiplier(teacher, profile, target_compression: float) -> float:
     achieved = teacher_params / max(1, best_n)
     print(
         f"[substill-ablation] matched-compression search: target={target_compression:.2f}x "
-        f"target_params={target_params/1e6:.1f}M  chosen mult={best_mult:.4f}  "
-        f"n={best_n/1e6:.1f}M  actual={achieved:.2f}x  "
+        f"target_params={target_params / 1e6:.1f}M  chosen mult={best_mult:.4f}  "
+        f"n={best_n / 1e6:.1f}M  actual={achieved:.2f}x  "
         f"(search range=[0.05,{upper:.2f}])",
         flush=True,
     )
@@ -591,8 +632,7 @@ def _run_rung(args, config, result_path: str) -> None:
         import dataclasses
 
         new_branches = [
-            dataclasses.replace(b, behavioral_rank=int(b.variance_rank))
-            for b in profile.branches
+            dataclasses.replace(b, behavioral_rank=int(b.variance_rank)) for b in profile.branches
         ]
         profile = substill.TeacherProfile(branches=new_branches, meta=profile.meta)
 
@@ -607,7 +647,10 @@ def _run_rung(args, config, result_path: str) -> None:
     _stage(f"build_student arch_mult={arch_mult:.4f} absorbed={config['absorbed_init']}", stage_t)
     t0 = time.time()
     student = substill.build_student(
-        teacher, profile, absorbed_init=config["absorbed_init"], template="gpt2",
+        teacher,
+        profile,
+        absorbed_init=config["absorbed_init"],
+        template="gpt2",
         arch_multiplier=arch_mult,
     ).to(args.device)
     build_time = time.time() - t0
@@ -616,9 +659,9 @@ def _run_rung(args, config, result_path: str) -> None:
     teacher_params = sum(p.numel() for p in teacher.parameters())
     student_params = sum(p.numel() for p in student.parameters())
     print(
-        f"[substill-ablation] teacher_params={teacher_params/1e6:.1f}M  "
-        f"student_params={student_params/1e6:.1f}M  "
-        f"cmp={teacher_params/student_params:.2f}x",
+        f"[substill-ablation] teacher_params={teacher_params / 1e6:.1f}M  "
+        f"student_params={student_params / 1e6:.1f}M  "
+        f"cmp={teacher_params / student_params:.2f}x",
         flush=True,
     )
 
@@ -697,12 +740,8 @@ def _run_rung(args, config, result_path: str) -> None:
         "val_kl_forward": result.val_kl_forward,
         "val_kl_reverse": result.val_kl_reverse,
         "total_steps": args.total_steps,
-        "behavioral_rank_sample": {
-            b.name: int(b.behavioral_rank) for b in profile.branches[:6]
-        },
-        "variance_rank_sample": {
-            b.name: int(b.variance_rank) for b in profile.branches[:6]
-        },
+        "behavioral_rank_sample": {b.name: int(b.behavioral_rank) for b in profile.branches[:6]},
+        "variance_rank_sample": {b.name: int(b.variance_rank) for b in profile.branches[:6]},
     }
     print(f"[substill-ablation-result] {json.dumps(summary)}")
     _write_json(result_path, summary)

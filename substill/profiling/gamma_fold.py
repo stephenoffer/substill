@@ -81,9 +81,7 @@ def fold_pair(norm: nn.Module, linear: nn.Module) -> None:
     layout = _infer_linear_layout(linear)
     d_in = _linear_in_features(linear, layout)
     if int(gamma.numel()) != d_in:
-        raise ValueError(
-            f"gamma has {gamma.numel()} elements; linear expects in_features={d_in}"
-        )
+        raise ValueError(f"gamma has {gamma.numel()} elements; linear expects in_features={d_in}")
 
     g = gamma.detach().to(device=W.device, dtype=W.dtype)
 
@@ -215,9 +213,7 @@ def llama_fold_edges(model: nn.Module) -> list[FoldEdge]:
 
 
 @torch.no_grad()
-def fold_shared_norm(
-    model: nn.Module, norm_path: str, linear_paths: list[str]
-) -> None:
+def fold_shared_norm(model: nn.Module, norm_path: str, linear_paths: list[str]) -> None:
     """Fold a single norm's γ/β into MULTIPLE downstream linears.
 
     The pre-norm pattern in Llama-style models has one RMSNorm feeding three

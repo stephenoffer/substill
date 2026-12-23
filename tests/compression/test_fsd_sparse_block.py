@@ -59,7 +59,10 @@ def test_corrected_linear_matches_linear_at_zero_correction():
     torch.manual_seed(0)
     H, D = 4, 8
     cl = CorrectedLinear(
-        in_features=H * D, out_features=H * D, num_heads=H, d_head=D,
+        in_features=H * D,
+        out_features=H * D,
+        num_heads=H,
+        d_head=D,
         correction_init="zero",
     )
     x = torch.randn(3, H * D)
@@ -72,7 +75,10 @@ def test_corrected_linear_with_active_correction():
     torch.manual_seed(0)
     H, D = 2, 3
     cl = CorrectedLinear(
-        in_features=H * D, out_features=H * D, num_heads=H, d_head=D,
+        in_features=H * D,
+        out_features=H * D,
+        num_heads=H,
+        d_head=D,
         correction_init="zero",
     )
     with torch.no_grad():
@@ -124,7 +130,7 @@ def test_folds_reproduce_forward_with_an_asymmetric_correction():
 
     torch.manual_seed(0)
     corr = BlockDiagonalCorrection(num_heads=2, d_head=4, init="random")
-    corr.weight.data.normal_()                       # far from symmetric
+    corr.weight.data.normal_()  # far from symmetric
     x = torch.randn(5, 8)
     assert torch.allclose(x @ corr.dense().T, corr(x), atol=1e-5)
 
@@ -134,8 +140,7 @@ def test_folds_reproduce_forward_with_an_asymmetric_correction():
 
     w = torch.randn(8, 8)
     basis = torch.linalg.qr(torch.randn(8, 8))[0]
-    tfl = TeacherFactoredLinear(w, basis, basis, torch.randn(8), use_sparse_block=True,
-                                num_heads=2)
+    tfl = TeacherFactoredLinear(w, basis, basis, torch.randn(8), use_sparse_block=True, num_heads=2)
     tfl.correction.weight.data.normal_()
     assert torch.allclose(tfl.fold()(x), tfl(x), atol=1e-4)
 

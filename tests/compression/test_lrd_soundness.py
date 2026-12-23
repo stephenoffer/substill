@@ -23,6 +23,7 @@ These are silent-wrongness bugs: nothing raises, the loss still descends, and th
 still folds. They only show up as quality that is worse than it should be, on exactly the
 architectures (Llama-3, Mistral, Qwen-family GQA decoders) the library advertises.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -50,10 +51,16 @@ def _llama(*, hidden=32, interm=64, layers=2, heads=4, kv_heads=4, vocab=61, tie
     from transformers import LlamaConfig, LlamaForCausalLM
 
     torch.manual_seed(0)
-    cfg = LlamaConfig(vocab_size=vocab, hidden_size=hidden, intermediate_size=interm,
-                      num_hidden_layers=layers, num_attention_heads=heads,
-                      num_key_value_heads=kv_heads, max_position_embeddings=64,
-                      tie_word_embeddings=tied)
+    cfg = LlamaConfig(
+        vocab_size=vocab,
+        hidden_size=hidden,
+        intermediate_size=interm,
+        num_hidden_layers=layers,
+        num_attention_heads=heads,
+        num_key_value_heads=kv_heads,
+        max_position_embeddings=64,
+        tie_word_embeddings=tied,
+    )
     m = LlamaForCausalLM(cfg).eval()
     for layer in m.model.layers:
         layer.input_layernorm.weight.data.uniform_(0.5, 1.5)
@@ -149,11 +156,12 @@ def test_the_prefix_rule_is_coherent_for_every_gqa_geometry():
                 n_head = group * n_kv
                 for i in range(n_head):
                     # student q head i is teacher q head i; student kv head j is teacher kv j.
-                    student_reads = i // (n_head // n_kv)   # what the student's attention does
-                    teacher_trained = i // group            # what that q head was trained with
+                    student_reads = i // (n_head // n_kv)  # what the student's attention does
+                    teacher_trained = i // group  # what that q head was trained with
                     assert student_reads == teacher_trained, (
                         f"H={heads} KV={kv_heads} n_kv={n_kv}: q head {i} would read kv head "
-                        f"{student_reads}, trained against {teacher_trained}")
+                        f"{student_reads}, trained against {teacher_trained}"
+                    )
                     assert student_reads < n_kv, "group index fell outside the kept kv heads"
                 checked += 1
     assert checked > 500, f"expected a broad sweep, only checked {checked} geometries"
@@ -166,11 +174,12 @@ def test_check_head_geometry_accepts_whole_groups_and_rejects_the_rest():
     from substill.compression.llama_absorb import check_head_geometry
 
     for heads, kv_heads in ((8, 8), (8, 4), (8, 2), (32, 8), (12, 3)):
-        teacher = SimpleNamespace(config=SimpleNamespace(num_attention_heads=heads,
-                                                         num_key_value_heads=kv_heads))
+        teacher = SimpleNamespace(
+            config=SimpleNamespace(num_attention_heads=heads, num_key_value_heads=kv_heads)
+        )
         group = heads // kv_heads
         for n_kv in range(1, kv_heads + 1):
-            check_head_geometry(teacher, group * n_kv, n_kv)          # whole groups: fine
+            check_head_geometry(teacher, group * n_kv, n_kv)  # whole groups: fine
             for n_head in range(1, heads + 1):
                 if n_head != group * n_kv:
                     with pytest.raises(ValueError):
@@ -194,12 +203,12 @@ def test_restricted_attention_matches_the_teacher_s_kept_heads_under_gqa():
     d, H, KV = 64, 8, 2
     head_dim = d // H
     G = H // KV
-    n_head, n_kv = 4, 4 // G          # 4 q heads => exactly 1 whole kv group
+    n_head, n_kv = 4, 4 // G  # 4 q heads => exactly 1 whole kv group
     assert n_head // n_kv == G
 
     calib = [{"input_ids": _ids()}]
     S = llama_residual_second_moment(teacher, calib, device="cpu")
-    V = torch.eye(d)                                     # full width: no truncation at all
+    V = torch.eye(d)  # full width: no truncation at all
     idx = ffn_energy_indices(teacher, calib, 64, device="cpu")
     rm = RestrictedLlama(teacher, S, V, idx, n_head, n_kv).eval()
 
@@ -207,14 +216,16 @@ def test_restricted_attention_matches_the_teacher_s_kept_heads_under_gqa():
     # Teacher's attention output with only the first n_head heads contributing.
     t_attn = {}
     hook = teacher.model.layers[0].self_attn.o_proj.register_forward_pre_hook(
-        lambda _m, i: t_attn.__setitem__("ctx", i[0].detach()))
+        lambda _m, i: t_attn.__setitem__("ctx", i[0].detach())
+    )
     s_attn = {}
     with torch.no_grad():
         teacher(input_ids=ids)
     hook.remove()
 
     hs = rm.skeleton.model.layers[0].self_attn.o_proj.register_forward_pre_hook(
-        lambda _m, i: s_attn.__setitem__("ctx", i[0].detach()))
+        lambda _m, i: s_attn.__setitem__("ctx", i[0].detach())
+    )
     with torch.no_grad():
         rm(ids)
     hs.remove()
@@ -267,13 +278,15 @@ def test_rms_gain_is_calibrated_per_norm_not_globally():
             hv = h @ V
             rms_s = hv.pow(2).mean(-1).sqrt()
             wanted[name] = float((rms_s / rms_t.clamp_min(1e-9)).mean())
+
         return mod.register_forward_pre_hook(pre)
 
     h_d = teacher.config.hidden_size
     for li, layer in enumerate(teacher.model.layers):
         hooks.append(cap(f"layers.{li}.input_layernorm.weight", layer.input_layernorm))
-        hooks.append(cap(f"layers.{li}.post_attention_layernorm.weight",
-                         layer.post_attention_layernorm))
+        hooks.append(
+            cap(f"layers.{li}.post_attention_layernorm.weight", layer.post_attention_layernorm)
+        )
     hooks.append(cap("norm.weight", teacher.model.norm))
     with torch.no_grad():
         teacher(input_ids=_ids(b=4, seq=32))
@@ -388,13 +401,12 @@ def test_balanced_pooling_gives_every_layer_a_vote():
     balanced one is not, and (b) the balanced basis retains far more of the *quiet* layers'
     energy.
     """
-    teacher = gamma_fold_llama(
-        _llama(hidden=32, interm=64, layers=4, heads=4, kv_heads=4)).eval()
+    teacher = gamma_fold_llama(_llama(hidden=32, interm=64, layers=4, heads=4, kv_heads=4)).eval()
     # Make the residual stream grow with depth, as a trained transformer's does.
     with torch.no_grad():
         for li, layer in enumerate(teacher.model.layers):
-            layer.self_attn.o_proj.weight.mul_(3.0 ** li)
-            layer.mlp.down_proj.weight.mul_(3.0 ** li)
+            layer.self_attn.o_proj.weight.mul_(3.0**li)
+            layer.mlp.down_proj.weight.mul_(3.0**li)
 
     calib = [{"input_ids": _ids(b=4, seq=32)}]
     nS = llama_norm_input_second_moments(teacher, calib, device="cpu")
@@ -410,27 +422,30 @@ def test_balanced_pooling_gives_every_layer_a_vote():
     assert share > 0.33, f"fixture is not depth-imbalanced enough (loudest layer = {share:.0%})"
 
     k = 8
+
     def top_k(S):
         return torch.linalg.eigh(S.double())[1][:, -k:].flip(-1).float()
 
     V_pool, V_bal = top_k(pooled), top_k(balanced)
 
-    def retained(V, S):                       # fraction of S's energy inside span(V)
+    def retained(V, S):  # fraction of S's energy inside span(V)
         return float(torch.trace(V.T @ S @ V) / torch.trace(S).clamp_min(1e-12))
 
-    quiet = nS[0]                              # layer 0's norm input -- the embedding
+    quiet = nS[0]  # layer 0's norm input -- the embedding
     r_pool, r_bal = retained(V_pool, quiet), retained(V_bal, quiet)
     assert r_bal > r_pool + 0.02, (
         f"balanced pooling did not help the quiet layers: it retains {r_bal:.1%} of layer 0's "
         f"energy against the pooled basis's {r_pool:.1%}. The pooled basis is supposed to be "
-        f"the one that ignores them.")
+        f"the one that ignores them."
+    )
 
     # (c) and the pooled basis must still look *fine* by its own statistic -- that is what makes
     # the failure silent. It reports near-perfect retention while half-destroying layer 0.
     r_pool_self = retained(V_pool, pooled)
     assert r_pool_self > r_pool + 0.1, (
         "the pooled basis is supposed to flatter itself: it should retain far more of the "
-        "*pooled* energy than of the quiet layers' -- that gap is the whole bug")
+        "*pooled* energy than of the quiet layers' -- that gap is the whole bug"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -450,12 +465,20 @@ def test_end_to_end_on_a_tied_gqa_teacher():
     """
     import substill
 
-    teacher = _llama(hidden=64, interm=128, layers=3, heads=8, kv_heads=2,   # G = 4
-                     vocab=128, tied=True)
+    teacher = _llama(
+        hidden=64,
+        interm=128,
+        layers=3,
+        heads=8,
+        kv_heads=2,  # G = 4
+        vocab=128,
+        tied=True,
+    )
     data = [{"input_ids": _ids(vocab=128, b=2, seq=16, seed=s)} for s in range(8)]
 
-    cfg = substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=15,
-                                       calib_batches=4, device="cpu")
+    cfg = substill.LRDConfig.for_ratio(
+        teacher, width_ratio=0.5, steps=15, calib_batches=4, device="cpu"
+    )
     assert cfg.n_head // cfg.n_kv == 8 // 2, "planned geometry broke the GQA group size"
 
     result = substill.learned_restriction_distill(teacher, data, config=cfg)
@@ -491,7 +514,8 @@ def test_fold_is_exact_on_a_tied_gqa_teacher_with_per_norm_gains(free):
     configuration a real Llama-3.2 user would hit.
     """
     teacher = gamma_fold_llama(
-        _llama(hidden=32, interm=64, layers=3, heads=4, kv_heads=2, tied=True)).eval()
+        _llama(hidden=32, interm=64, layers=3, heads=4, kv_heads=2, tied=True)
+    ).eval()
     calib = [{"input_ids": _ids()}]
     S = llama_residual_second_moment(teacher, calib, device="cpu")
     V = torch.linalg.eigh(S.double())[1][:, -16:].flip(-1).float()
@@ -538,8 +562,7 @@ def test_aux_stream_options_are_what_they_say_they_are():
     both are real options (``stream="residual"`` / ``"prelogit"``), the default is decided by
     measurement (§9f), and this test pins that each option returns the state it names.
     """
-    teacher = gamma_fold_llama(
-        _llama(hidden=32, interm=64, layers=3, heads=4, kv_heads=4)).eval()
+    teacher = gamma_fold_llama(_llama(hidden=32, interm=64, layers=3, heads=4, kv_heads=4)).eval()
     calib = [{"input_ids": _ids()}]
     S = llama_residual_second_moment(teacher, calib, device="cpu")
     V = torch.linalg.eigh(S.double())[1][:, -16:].flip(-1).float()
@@ -562,18 +585,22 @@ def test_aux_stream_options_are_what_they_say_they_are():
     # The raw last-layer residual, straight from the module.
     raw: list[torch.Tensor] = []
     hook = rm.skeleton.model.layers[-1].register_forward_hook(
-        lambda _m, _i, o: raw.append((o[0] if isinstance(o, tuple) else o).detach()))
+        lambda _m, _i, o: raw.append((o[0] if isinstance(o, tuple) else o).detach())
+    )
     rm.hidden_and_logits(ids)
     hook.remove()
 
     assert (hs_res[-1].detach() - raw[-1]).abs().max() < 1e-5, (
-        "stream='residual' did not return the raw post-layer residual")
+        "stream='residual' did not return the raw post-layer residual"
+    )
     # 'prelogit' is the normed state, so it must NOT equal the raw one...
     assert not torch.allclose(hs_pre[-1].detach(), raw[-1], atol=1e-3), (
-        "stream='prelogit' returned the raw residual -- the two options are the same thing")
+        "stream='prelogit' returned the raw residual -- the two options are the same thing"
+    )
     # ...and the two agree everywhere except the last layer.
     assert torch.allclose(hs_res[:-1], hs_pre[:-1], atol=1e-6), (
-        "the streams must differ only at the final layer")
+        "the streams must differ only at the final layer"
+    )
 
     with pytest.raises(ValueError, match="stream"):
         rm.hidden_and_logits(ids, stream="nonsense")
@@ -615,7 +642,7 @@ def test_pure_restriction_is_a_grassmann_function():
     # (a) gauge invariance of the function
     torch.manual_seed(11)
     A = torch.randn(k, k)
-    R = torch.linalg.qr(A)[0]                                  # an orthogonal re-basing
+    R = torch.linalg.qr(A)[0]  # an orthogonal re-basing
     with torch.no_grad():
         base = rm(ids).logits.clone()
     rm2 = RestrictedLlama(teacher, S, V0 @ R, idx, 2, 2, free=False, norm_S=norm_S).eval()
@@ -624,15 +651,19 @@ def test_pure_restriction_is_a_grassmann_function():
     rel = ((rot - base).norm() / base.norm()).item()
     assert rel < 1e-4, (
         f"the restricted student changed under V -> VR (rel {rel:.2e}); it is then NOT a "
-        f"function of the subspace alone and the Grassmann framing is wrong")
+        f"function of the subspace alone and the Grassmann framing is wrong"
+    )
 
     # (b) hence the Riemannian gradient has no vertical component
     rm.train()
     with torch.no_grad():
         t_logits = teacher(input_ids=ids).logits[:, :-1]
     loss = torch.nn.functional.kl_div(
-        rm(ids).logits[:, :-1].log_softmax(-1), t_logits.log_softmax(-1),
-        log_target=True, reduction="batchmean")
+        rm(ids).logits[:, :-1].log_softmax(-1),
+        t_logits.log_softmax(-1),
+        log_target=True,
+        reduction="batchmean",
+    )
     loss.backward()
     g = _tangent(rm.V.grad, rm.V.detach())
     vert = g - _horizontal(g, rm.V.detach())
@@ -640,4 +671,5 @@ def test_pure_restriction_is_a_grassmann_function():
     assert frac < 0.05, (
         f"{frac:.1%} of the gradient is vertical -- it spins the basis without moving the "
         f"subspace, which a subspace-only loss cannot do. Either the model is not gauge "
-        f"invariant, or the tangent decomposition is wrong.")
+        f"invariant, or the tangent decomposition is wrong."
+    )

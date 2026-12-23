@@ -183,9 +183,7 @@ def test_fold_gpt2_full_model_preserves_output():
     from transformers import GPT2Config, GPT2LMHeadModel
 
     torch.manual_seed(0)
-    cfg = GPT2Config(
-        vocab_size=128, n_embd=32, n_layer=2, n_head=4, n_inner=64, n_positions=32
-    )
+    cfg = GPT2Config(vocab_size=128, n_embd=32, n_layer=2, n_head=4, n_inner=64, n_positions=32)
     m = GPT2LMHeadModel(cfg).eval()
 
     # Inject non-trivial γ/β so the fold has something real to do.
@@ -277,9 +275,15 @@ def test_llama_fold_edges_preserve_the_model_through_make_folded_copy():
     from substill.profiling.gamma_fold import llama_fold_edges
 
     torch.manual_seed(0)
-    cfg = transformers.LlamaConfig(vocab_size=50, hidden_size=16, intermediate_size=32,
-                                   num_hidden_layers=2, num_attention_heads=4,
-                                   num_key_value_heads=4, max_position_embeddings=32)
+    cfg = transformers.LlamaConfig(
+        vocab_size=50,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+    )
     m = transformers.LlamaForCausalLM(cfg).eval()
     for layer in m.model.layers:
         layer.input_layernorm.weight.data.uniform_(0.5, 1.5)

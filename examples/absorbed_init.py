@@ -24,8 +24,16 @@ hf_logging.set_verbosity_error()
 
 def toy_teacher() -> GPT2LMHeadModel:
     torch.manual_seed(0)  # the same teacher, and the same printed numbers, every run
-    cfg = GPT2Config(vocab_size=64, n_positions=16, n_embd=64, n_layer=2, n_head=4,
-                     n_inner=256, bos_token_id=0, eos_token_id=0)
+    cfg = GPT2Config(
+        vocab_size=64,
+        n_positions=16,
+        n_embd=64,
+        n_layer=2,
+        n_head=4,
+        n_inner=256,
+        bos_token_id=0,
+        eos_token_id=0,
+    )
     cfg.pad_token_id = 0
     return GPT2LMHeadModel(cfg).eval()
 
@@ -35,8 +43,13 @@ def random_batches(n: int, batch: int = 2, seq: int = 8, vocab: int = 64) -> lis
     batches = []
     for _ in range(n):
         tokens = torch.randint(5, vocab - 1, (batch, seq))
-        batches.append({"input_ids": tokens, "labels": tokens,
-                        "attention_mask": torch.ones(batch, seq, dtype=torch.long)})
+        batches.append(
+            {
+                "input_ids": tokens,
+                "labels": tokens,
+                "attention_mask": torch.ones(batch, seq, dtype=torch.long),
+            }
+        )
     return batches
 
 
@@ -55,8 +68,9 @@ def main() -> None:
     holdout = random_batches(1)[0]
 
     absorbed = substill.build_student(teacher, profile, arch_multiplier=0.5, absorbed_init=True)
-    random_student = substill.build_student(teacher, profile, arch_multiplier=0.5,
-                                        absorbed_init=False)
+    random_student = substill.build_student(
+        teacher, profile, arch_multiplier=0.5, absorbed_init=False
+    )
 
     print(f"KD(absorbed -> teacher): {kd_to_teacher(absorbed, teacher, holdout):.3f}")
     print(f"KD(random   -> teacher): {kd_to_teacher(random_student, teacher, holdout):.3f}")

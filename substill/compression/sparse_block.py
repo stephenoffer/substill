@@ -75,9 +75,7 @@ class BlockDiagonalCorrection(nn.Module):
     ):
         super().__init__()
         if num_heads < 1 or d_head < 1:
-            raise ValueError(
-                f"num_heads and d_head must be >= 1, got {num_heads}, {d_head}"
-            )
+            raise ValueError(f"num_heads and d_head must be >= 1, got {num_heads}, {d_head}")
         self.num_heads = num_heads
         self.d_head = d_head
         self.weight = nn.Parameter(torch.empty(num_heads, d_head, d_head))

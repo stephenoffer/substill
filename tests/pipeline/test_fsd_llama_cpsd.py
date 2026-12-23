@@ -4,6 +4,7 @@ GPT-2 has no GQA/RoPE, so CPSD's circuit-preserving components never engage ther
 This validates the Llama MT path: convert absorbed Llama linears to Stiefel-trainable
 factored modules, preserving the forward exactly at conversion.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -17,9 +18,15 @@ def _tiny_llama(n_layer=2, hidden=32, heads=4, kv=2):
         from transformers import LlamaConfig, LlamaForCausalLM
     except ImportError:
         return None
-    cfg = LlamaConfig(vocab_size=64, hidden_size=hidden, intermediate_size=2 * hidden,
-                      num_hidden_layers=n_layer, num_attention_heads=heads,
-                      num_key_value_heads=kv, max_position_embeddings=32)
+    cfg = LlamaConfig(
+        vocab_size=64,
+        hidden_size=hidden,
+        intermediate_size=2 * hidden,
+        num_hidden_layers=n_layer,
+        num_attention_heads=heads,
+        num_key_value_heads=kv,
+        max_position_embeddings=32,
+    )
     return LlamaForCausalLM(cfg)
 
 
@@ -34,8 +41,9 @@ def test_llama_cpsd_conversion_preserves_forward_gqa():
     from substill.compression.factored_linear import TeacherFactoredLinear
     from substill.training.stiefel_optim import stiefel_param_groups
 
-    pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
-        arch_multiplier=0.5, template="llama"))
+    pipe = substill.FSDPipeline(
+        teacher, config=substill.FSDConfig(arch_multiplier=0.5, template="llama")
+    )
     pipe.run_profile(_loader())
     student = pipe.build()
 
@@ -49,8 +57,9 @@ def test_llama_cpsd_conversion_preserves_forward_gqa():
     assert any(isinstance(m, TeacherFactoredLinear) for m in student.modules())
     with torch.no_grad():
         after = student(**batch).logits
-    assert torch.allclose(before, after, atol=1e-3), \
-        f"conversion changed forward: max diff {(before-after).abs().max().item():.3e}"
+    assert torch.allclose(before, after, atol=1e-3), (
+        f"conversion changed forward: max diff {(before - after).abs().max().item():.3e}"
+    )
 
     # Stiefel groups now include the factored bases.
     groups = stiefel_param_groups(student, base_lr=1e-3)
@@ -65,8 +74,9 @@ def test_llama_cpsd_free_core_trains():
     import substill
     from substill.compression.factored_linear import TeacherFactoredLinear
 
-    pipe = substill.FSDPipeline(teacher, config=substill.FSDConfig(
-        arch_multiplier=0.5, template="llama"))
+    pipe = substill.FSDPipeline(
+        teacher, config=substill.FSDConfig(arch_multiplier=0.5, template="llama")
+    )
     pipe.run_profile(_loader())
     student = pipe.build()
     substill.convert_llama_to_factored(student, teacher, pipe.profile, free_core=True)
@@ -75,8 +85,11 @@ def test_llama_cpsd_free_core_trains():
     # (StiefelAdam manifold preservation is covered on GPT-2 + synthetic tests; here
     # the toy profile can inflate student dims so V may be (n<k) — not a valid Stiefel
     # point — so we train with plain AdamW, which exercises the Llama factored path.)
-    bfree = [m.B_free for m in student.modules()
-             if isinstance(m, TeacherFactoredLinear) and m.B_free is not None]
+    bfree = [
+        m.B_free
+        for m in student.modules()
+        if isinstance(m, TeacherFactoredLinear) and m.B_free is not None
+    ]
     assert bfree, "no free-core params created"
     opt = torch.optim.AdamW(student.parameters(), lr=1e-3)
     batch = _loader(n=1)[0]

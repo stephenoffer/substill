@@ -198,8 +198,10 @@ class _AttnHook:
     def install(self, layer_self_attn: nn.Module):
         def fwd_q(_mod, _inp, out):
             self.q = out.detach() if isinstance(out, Tensor) else out[0].detach()
+
         def fwd_k(_mod, _inp, out):
             self.k = out.detach() if isinstance(out, Tensor) else out[0].detach()
+
         def fwd_v(_mod, _inp, out):
             self.v = out.detach() if isinstance(out, Tensor) else out[0].detach()
 
@@ -239,8 +241,9 @@ def collect_gqa_bases(
 
     # Per-layer accumulator for the (G, d_h, d_h) joint covariance.
     accumulators: list[Tensor] = [
-        torch.zeros(cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim,
-                    dtype=torch.float64, device=device)
+        torch.zeros(
+            cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim, dtype=torch.float64, device=device
+        )
         for _ in range(n_layers)
     ]
 
@@ -272,9 +275,7 @@ def collect_gqa_bases(
 
 
 @torch.no_grad()
-def attention_score_residual(
-    q: Tensor, k: Tensor, V: Tensor
-) -> float:
+def attention_score_residual(q: Tensor, k: Tensor, V: Tensor) -> float:
     """Diagnostic: how well does basis V preserve attention scores?
 
     Computes per-head attention scores under

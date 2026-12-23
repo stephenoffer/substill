@@ -7,6 +7,7 @@ Two invariants make `substill/vision/gated.py` a valid vision analog of LRD:
 2. Selection commutes with ReLU, so hardening the learned gates to the top-k channels is
    function-preserving on those channels — the CNN counterpart of `RestrictedLlama.fold()`.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -40,7 +41,7 @@ def test_open_gate_reproduces_the_block():
     blk = next(b for b in m.modules() if isinstance(b, Bottleneck))
     g = GatedBottleneck(blk).eval()
     with torch.no_grad():
-        g.g1.fill_(50.0)   # sigmoid(50) == 1
+        g.g1.fill_(50.0)  # sigmoid(50) == 1
         g.g2.fill_(50.0)
         x = torch.randn(2, blk.conv1.in_channels, 8, 8)
         assert torch.allclose(g(x), blk(x), atol=1e-5), (g(x) - blk(x)).abs().max()
@@ -65,14 +66,16 @@ def test_install_gates_preserves_the_forward():
 def test_gates_receive_gradient_from_kd():
     """The gate logits must get a gradient from the KD loss, or phase 1 learns nothing."""
     import torch.nn.functional as F
+
     teacher = _tiny()
     student = _tiny()
     gated = install_channel_gates(student)
     x = torch.randn(2, 3, 32, 32)
     with torch.no_grad():
         tl = teacher(x)
-    loss = F.kl_div(F.log_softmax(student(x), -1), F.log_softmax(tl, -1),
-                    reduction="batchmean", log_target=True)
+    loss = F.kl_div(
+        F.log_softmax(student(x), -1), F.log_softmax(tl, -1), reduction="batchmean", log_target=True
+    )
     loss.backward()
     assert all(g.g1.grad is not None and g.g1.grad.abs().sum() > 0 for g in gated.values())
 
@@ -97,8 +100,15 @@ def test_pipeline_returns_matched_width_student():
     """The hardened student must have the width the ratio asks for, and run end to end."""
     teacher = _tiny()
     train = [(torch.randn(4, 3, 32, 32), torch.randint(0, 10, (4,))) for _ in range(4)]
-    out = distill_gated_then_harden(teacher, train, width_ratio=0.5, gate_steps=3,
-                                    finetune_steps=3, device="cpu", val_loader=train[:1])
+    out = distill_gated_then_harden(
+        teacher,
+        train,
+        width_ratio=0.5,
+        gate_steps=3,
+        finetune_steps=3,
+        device="cpu",
+        val_loader=train[:1],
+    )
     assert out["final_top1"] is not None
     # every compressed bottleneck kept half (rounded) of its inner channels
     narrowed = [i for i in out["info"].values() if i["s_width"] != i["width"]]
@@ -113,13 +123,15 @@ def test_gating_trains_weights_and_leaves_the_teacher_as_it_was():
     teacher = _tiny()
     teacher.requires_grad_(True)
     train = [(torch.randn(4, 3, 32, 32), torch.randint(0, 10, (4,))) for _ in range(2)]
-    out = distill_gated_then_harden(teacher, train, width_ratio=0.5, gate_steps=2,
-                                    finetune_steps=1, device="cpu")
+    out = distill_gated_then_harden(
+        teacher, train, width_ratio=0.5, gate_steps=2, finetune_steps=1, device="cpu"
+    )
     assert all(p.requires_grad for p in teacher.parameters())
     assert isinstance(out["student"], torch.nn.Module)
     with pytest.raises(ValueError, match="no batches"):
-        distill_gated_then_harden(teacher, [], width_ratio=0.5, gate_steps=1, finetune_steps=1,
-                                  device="cpu")
+        distill_gated_then_harden(
+            teacher, [], width_ratio=0.5, gate_steps=1, finetune_steps=1, device="cpu"
+        )
 
 
 def test_a_resnet_without_bottlenecks_is_an_error_not_a_silent_copy():

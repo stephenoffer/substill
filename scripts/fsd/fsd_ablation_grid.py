@@ -44,27 +44,52 @@ from pathlib import Path
 # This isolates each pillar's contribution as you stack them.
 CUMULATIVE_LADDER = [
     # name             flags
-    ("baseline",       []),
-    ("+rr_norm",       ["--use-rr-norm"]),
-    ("+fisher",        ["--use-rr-norm", "--use-fisher-score"]),
-    ("+allocator",     ["--use-rr-norm", "--use-fisher-score", "--use-exact-allocator"]),
-    ("+sparse",        [
-        "--use-rr-norm", "--use-fisher-score", "--use-exact-allocator",
-        "--use-sparse-block",
-    ]),
-    ("+stiefel",       [
-        "--use-rr-norm", "--use-fisher-score", "--use-exact-allocator",
-        "--use-sparse-block", "--use-stiefel-optim",
-    ]),
-    ("+adaptive_skewkl", [
-        "--use-rr-norm", "--use-fisher-score", "--use-exact-allocator",
-        "--use-sparse-block", "--use-stiefel-optim", "--use-adaptive-skew-kl",
-    ]),
-    ("full_fsd",       [
-        "--use-rr-norm", "--use-fisher-score", "--use-exact-allocator",
-        "--use-sparse-block", "--use-stiefel-optim", "--use-adaptive-skew-kl",
-        "--use-plateau-trigger",
-    ]),
+    ("baseline", []),
+    ("+rr_norm", ["--use-rr-norm"]),
+    ("+fisher", ["--use-rr-norm", "--use-fisher-score"]),
+    ("+allocator", ["--use-rr-norm", "--use-fisher-score", "--use-exact-allocator"]),
+    (
+        "+sparse",
+        [
+            "--use-rr-norm",
+            "--use-fisher-score",
+            "--use-exact-allocator",
+            "--use-sparse-block",
+        ],
+    ),
+    (
+        "+stiefel",
+        [
+            "--use-rr-norm",
+            "--use-fisher-score",
+            "--use-exact-allocator",
+            "--use-sparse-block",
+            "--use-stiefel-optim",
+        ],
+    ),
+    (
+        "+adaptive_skewkl",
+        [
+            "--use-rr-norm",
+            "--use-fisher-score",
+            "--use-exact-allocator",
+            "--use-sparse-block",
+            "--use-stiefel-optim",
+            "--use-adaptive-skew-kl",
+        ],
+    ),
+    (
+        "full_fsd",
+        [
+            "--use-rr-norm",
+            "--use-fisher-score",
+            "--use-exact-allocator",
+            "--use-sparse-block",
+            "--use-stiefel-optim",
+            "--use-adaptive-skew-kl",
+            "--use-plateau-trigger",
+        ],
+    ),
 ]
 
 ALL_PILLAR_FLAGS = [
@@ -88,16 +113,26 @@ def run_cell(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cmd_train = [
-        sys.executable, str(Path(__file__).with_name("distill_llama32_fsd.py")),
-        "--teacher", args.teacher,
-        "--corpus", args.corpus,
-        "--tokens-per-rung", str(args.tokens_per_rung),
-        "--student-target-params", str(args.target_params),
-        "--seq-len", str(args.seq_len),
-        "--per-gpu-batch", str(args.per_gpu_batch),
-        "--lr", str(args.lr),
-        "--seed", str(args.seed),
-        "--output-dir", str(out_dir),
+        sys.executable,
+        str(Path(__file__).with_name("distill_llama32_fsd.py")),
+        "--teacher",
+        args.teacher,
+        "--corpus",
+        args.corpus,
+        "--tokens-per-rung",
+        str(args.tokens_per_rung),
+        "--student-target-params",
+        str(args.target_params),
+        "--seq-len",
+        str(args.seq_len),
+        "--per-gpu-batch",
+        str(args.per_gpu_batch),
+        "--lr",
+        str(args.lr),
+        "--seed",
+        str(args.seed),
+        "--output-dir",
+        str(out_dir),
     ] + flags
 
     print(f"\n[ablation] === Cell: {cell_name} ===")
@@ -113,10 +148,14 @@ def run_cell(
     # Run eval.
     eval_path = out_dir / "eval.json"
     cmd_eval = [
-        sys.executable, str(Path(__file__).with_name("eval_harness.py")),
-        "--student-dir", str(out_dir),
-        "--tokenizer", args.teacher,
-        "--output", str(eval_path),
+        sys.executable,
+        str(Path(__file__).with_name("eval_harness.py")),
+        "--student-dir",
+        str(out_dir),
+        "--tokenizer",
+        args.teacher,
+        "--output",
+        str(eval_path),
     ]
     rc = subprocess.call(cmd_eval)
     if rc != 0 or not eval_path.exists():
@@ -143,8 +182,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--output-dir", type=str, default="ablation/")
-    p.add_argument("--full-grid", action="store_true",
-                   help="Run all 2^7 combinations (expensive). Default: cumulative ladder only.")
+    p.add_argument(
+        "--full-grid",
+        action="store_true",
+        help="Run all 2^7 combinations (expensive). Default: cumulative ladder only.",
+    )
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--csv", type=str, default="ablation/summary.csv")
     return p.parse_args()

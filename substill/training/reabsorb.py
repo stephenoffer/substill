@@ -220,9 +220,7 @@ def reabsorb_gpt2(
     if device is None:
         device = next(student.parameters()).device
 
-    profile_new = recompute_principal_components(
-        teacher, profile_old, calib_batches, device=device
-    )
+    profile_new = recompute_principal_components(teacher, profile_old, calib_batches, device=device)
 
     # Old / new V tuples per absorbed module.
     old_targets = list(gpt2_absorb_targets(teacher, student, profile_old))
@@ -232,7 +230,11 @@ def reabsorb_gpt2(
 
     # Per-weight rotation.
     for (name_o, t_mod, s_mod, V_in_old, V_out_old), (
-        name_n, _t2, _s2, V_in_new, V_out_new,
+        name_n,
+        _t2,
+        _s2,
+        V_in_new,
+        V_out_new,
     ) in zip(old_targets, new_targets, strict=False):
         assert name_o == name_n, f"target order mismatch: {name_o} vs {name_n}"
         layout = _infer_layout(s_mod)
@@ -242,16 +244,14 @@ def reabsorb_gpt2(
         W_init_old = absorbed_weight(W_T, V_in_old.to(W_T), V_out_old.to(W_T), layout=layout)
         W_init_new = absorbed_weight(W_T, V_in_new.to(W_T), V_out_new.to(W_T), layout=layout)
         W_s = s_mod.weight.data
-        Delta = (W_s.to(W_init_old) - W_init_old)
+        Delta = W_s.to(W_init_old) - W_init_old
 
         R_in = _rotation_in(V_in_new, V_in_old)
         R_out = _rotation_out(V_out_new, V_out_old)
         Delta_new = _rotate_2d(Delta, R_out, R_in, layout)
         W_new = (W_init_new + Delta_new).to(W_s.dtype).to(W_s.device)
         if W_new.shape != W_s.shape:
-            raise RuntimeError(
-                f"reabsorb {name_o}: shape mismatch {W_new.shape} vs {W_s.shape}"
-            )
+            raise RuntimeError(f"reabsorb {name_o}: shape mismatch {W_new.shape} vs {W_s.shape}")
         W_s.copy_(W_new)
 
         # Bias.
@@ -261,7 +261,7 @@ def reabsorb_gpt2(
             b_t_d = b_t.detach()
             b_init_old = absorbed_bias(b_t_d, V_out_old.to(b_t_d))
             b_init_new = absorbed_bias(b_t_d, V_out_new.to(b_t_d))
-            db = (b_s.data.to(b_init_old) - b_init_old)
+            db = b_s.data.to(b_init_old) - b_init_old
             db_new = _rotate_1d(db, R_out)
             b_s.data.copy_((b_init_new + db_new).to(b_s.dtype).to(b_s.device))
         elif b_s is not None and b_t is not None and layout == "conv1d_gpt2":
@@ -269,7 +269,7 @@ def reabsorb_gpt2(
             b_t_d = b_t.detach()
             b_init_old = absorbed_bias(b_t_d, V_out_old.to(b_t_d))
             b_init_new = absorbed_bias(b_t_d, V_out_new.to(b_t_d))
-            db = (b_s.data.to(b_init_old) - b_init_old)
+            db = b_s.data.to(b_init_old) - b_init_old
             db_new = _rotate_1d(db, R_out)
             b_s.data.copy_((b_init_new + db_new).to(b_s.dtype).to(b_s.device))
 
@@ -293,16 +293,12 @@ def reabsorb_gpt2(
     wte_init_old = W_emb_t @ Vr_old_e
     wte_init_new = W_emb_t @ Vr_new_e
     d_wte = wte.data.to(wte_init_old) - wte_init_old
-    wte.data.copy_(
-        (wte_init_new + d_wte @ R_r_e.T).to(wte.dtype).to(wte.device)
-    )
+    wte.data.copy_((wte_init_new + d_wte @ R_r_e.T).to(wte.dtype).to(wte.device))
 
     wpe_init_old = W_pos_t @ Vr_old_e
     wpe_init_new = W_pos_t @ Vr_new_e
     d_wpe = wpe.data.to(wpe_init_old) - wpe_init_old
-    wpe.data.copy_(
-        (wpe_init_new + d_wpe @ R_r_e.T).to(wpe.dtype).to(wpe.device)
-    )
+    wpe.data.copy_((wpe_init_new + d_wpe @ R_r_e.T).to(wpe.dtype).to(wpe.device))
 
     # Embeddings: zero m, zero v, reset step — same policy as the linear path
     # (_rotate_optim_state_for). The previous rotate-m + zero-v + no-step-reset

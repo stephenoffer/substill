@@ -13,6 +13,7 @@ step 2000 of a 20000-step run is not the same object as the endpoint of a 2000-s
 run. The absolute numbers are therefore slightly worse than the cosine runs; the
 *gap between arms at a given step* is the quantity of interest.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,8 +41,7 @@ def build(arm, teacher, calib, args, device):
         return build_narrow_gpt2(teacher, args.k, args.inner).to(device)
     S = residual_second_moment(teacher, calib, device=device)
     V = residual_basis(S, args.k, method=arm, M=logit_metric(teacher).to(device)).to(device)
-    ffn = [_ffn_basis(teacher, i, calib, args.inner, device)
-           for i in range(teacher.config.n_layer)]
+    ffn = [_ffn_basis(teacher, i, calib, args.inner, device) for i in range(teacher.config.n_layer)]
     st = build_narrow_gpt2(teacher, args.k, args.inner).to(device)
     absorb_gpt2(teacher, st, V, ffn)
     return st
@@ -59,8 +59,9 @@ def parse_args():
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--warmup", type=int, default=200)
     p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--evals", nargs="+", type=int,
-                   default=[500, 1000, 2000, 4000, 8000, 14000, 20000])
+    p.add_argument(
+        "--evals", nargs="+", type=int, default=[500, 1000, 2000, 4000, 8000, 14000, 20000]
+    )
     p.add_argument("--arms", nargs="+", default=["random", "select", "identity"])
     p.add_argument("--seeds", nargs="+", type=int, default=[0])
     p.add_argument("--output", default="runs/budget_scaling.json")
@@ -75,8 +76,11 @@ def main():
     teacher.to(args.device)
     t_ppl = eval_ppl(teacher, val, args.device)
     calib = train[: args.calib_batches]
-    print(f"teacher PPL={t_ppl:.2f}  lr={args.lr:.0e} (constant after {args.warmup} "
-          f"warmup steps)  max_steps={args.steps}\n", flush=True)
+    print(
+        f"teacher PPL={t_ppl:.2f}  lr={args.lr:.0e} (constant after {args.warmup} "
+        f"warmup steps)  max_steps={args.steps}\n",
+        flush=True,
+    )
     evals = sorted(set(args.evals))
 
     rows = []
@@ -89,7 +93,8 @@ def main():
                 p.requires_grad_(True)
             opt = torch.optim.AdamW(st.parameters(), lr=args.lr, weight_decay=0.01)
             sched = torch.optim.lr_scheduler.LambdaLR(
-                opt, lambda s: min(1.0, (s + 1) / args.warmup))
+                opt, lambda s: min(1.0, (s + 1) / args.warmup)
+            )
             g = torch.Generator().manual_seed(seed)
             order = torch.randperm(len(train), generator=g)
             st.train()
@@ -108,13 +113,26 @@ def main():
                 if step in evals:
                     ppl = eval_ppl(st, val, args.device)
                     st.train()
-                    print(f"{arm:<10} seed={seed} step={step:<6} PPL={ppl:>8.2f}  "
-                          f"({time.time() - t0:.0f}s)", flush=True)
-                    rows.append({"arm": arm, "seed": seed, "step": step,
-                                 "ppl": ppl, "seconds": time.time() - t0})
+                    print(
+                        f"{arm:<10} seed={seed} step={step:<6} PPL={ppl:>8.2f}  "
+                        f"({time.time() - t0:.0f}s)",
+                        flush=True,
+                    )
+                    rows.append(
+                        {
+                            "arm": arm,
+                            "seed": seed,
+                            "step": step,
+                            "ppl": ppl,
+                            "seconds": time.time() - t0,
+                        }
+                    )
                     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-                    Path(args.output).write_text(json.dumps(
-                        {"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2))
+                    Path(args.output).write_text(
+                        json.dumps(
+                            {"teacher_ppl": t_ppl, "args": vars(args), "rows": rows}, indent=2
+                        )
+                    )
             del st, opt
             torch.cuda.empty_cache()
 
@@ -126,7 +144,7 @@ def main():
         cells = []
         for s in evals:
             v = [r["ppl"] for r in rows if r["arm"] == arm and r["step"] == s]
-            cells.append(f"{sum(v)/len(v):>9.1f}" if v else f"{'-':>9}")
+            cells.append(f"{sum(v) / len(v):>9.1f}" if v else f"{'-':>9}")
         print(f"{arm:<12}{''.join(cells)}")
     print(f"\nteacher PPL={t_ppl:.2f}\nwrote {args.output}")
 

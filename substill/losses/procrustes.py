@@ -68,8 +68,11 @@ def _whiten(Z: Tensor, *, eps: float = 1e-5) -> Tensor:
         try:
             inv_sqrt = _inv_sqrt_via_eigh(cov, eps)
         except torch.linalg.LinAlgError:
-            warnings.warn("procrustes: whitening eigh failed; comparing un-whitened features",
-                          RuntimeWarning, stacklevel=3)
+            warnings.warn(
+                "procrustes: whitening eigh failed; comparing un-whitened features",
+                RuntimeWarning,
+                stacklevel=3,
+            )
             return Z
     return Z @ inv_sqrt
 
@@ -96,8 +99,11 @@ def _optimal_rotation(M: Tensor, eps: float) -> Tensor:
             U_half = U_half / U_half.norm(dim=0, keepdim=True).clamp_min(eps)
             return (U_half @ V.T).contiguous()
         except torch.linalg.LinAlgError:
-            warnings.warn("procrustes: SVD and eigh both failed; using the identity rotation",
-                          RuntimeWarning, stacklevel=3)
+            warnings.warn(
+                "procrustes: SVD and eigh both failed; using the identity rotation",
+                RuntimeWarning,
+                stacklevel=3,
+            )
             return torch.eye(k, dtype=M.dtype, device=M.device)
 
 
@@ -118,9 +124,7 @@ def procrustes_distance(
     Returns a 0-dim scalar (``requires_grad`` if inputs do).
     """
     if Z_s.shape != Z_t.shape:
-        raise ValueError(
-            f"Procrustes requires equal shapes, got {Z_s.shape} vs {Z_t.shape}"
-        )
+        raise ValueError(f"Procrustes requires equal shapes, got {Z_s.shape} vs {Z_t.shape}")
     if Z_s.dim() != 2:
         raise ValueError(f"Procrustes requires 2D (N, k), got {Z_s.shape}")
     N = Z_s.shape[0]
@@ -154,9 +158,7 @@ def covariance_calibration(
 ) -> Tensor:
     """``||Cov(Z_s) - Cov(Z_t)||_F^2 / k^2`` — second-moment calibration."""
     if Z_s.shape != Z_t.shape:
-        raise ValueError(
-            f"covariance_calibration shapes differ: {Z_s.shape} vs {Z_t.shape}"
-        )
+        raise ValueError(f"covariance_calibration shapes differ: {Z_s.shape} vs {Z_t.shape}")
     k = Z_s.shape[-1]
     if Z_s.shape[0] < 2:
         return Z_s.new_zeros(())

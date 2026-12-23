@@ -23,6 +23,7 @@ matched on **wall-clock**, not steps: a restricted step costs more than a free o
 it re-materializes ``V^T W V`` every forward, so the baselines are given the difference
 back as extra KD steps. `--calibrate` measures both per-step costs before committing.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -40,6 +41,7 @@ def _disable_triton_overrides() -> None:
     C compiler at runtime. Dropping the override falls back to eager -- same numerics."""
     try:
         from torch._native import registry
+
         registry.deregister_op_overrides(disable_dsl_names="triton")
     except Exception:  # noqa: BLE001
         pass
@@ -73,18 +75,19 @@ def load(args):
     # bf16 halves its storage; the restriction up-casts each small weight slice at the matmul
     # site (`RestrictedLlama._restriction`), so V trains in fp32 and only the teacher's bulk
     # is halved. Default stays fp32 so the small-model numbers are bit-for-bit unchanged.
-    tdtype = {"float32": torch.float32, "bfloat16": torch.bfloat16,
-              "float16": torch.float16}[getattr(args, "teacher_dtype", "float32")]
+    tdtype = {"float32": torch.float32, "bfloat16": torch.bfloat16, "float16": torch.float16}[
+        getattr(args, "teacher_dtype", "float32")
+    ]
     teacher = AutoModelForCausalLM.from_pretrained(args.teacher, dtype=tdtype).eval()
     raw = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")
 
     def chunk(split):
-        ids = tok("\n".join(t for t in raw[split]["text"] if t.strip()),
-                  return_tensors="pt").input_ids[0]
+        ids = tok(
+            "\n".join(t for t in raw[split]["text"] if t.strip()), return_tensors="pt"
+        ).input_ids[0]
         n = ids.numel() // args.seq_len
         ids = ids[: n * args.seq_len].view(n, args.seq_len)
-        return [{"input_ids": ids[i:i + args.batch_size]}
-                for i in range(0, n, args.batch_size)]
+        return [{"input_ids": ids[i : i + args.batch_size]} for i in range(0, n, args.batch_size)]
 
     return teacher, chunk("train"), chunk("validation")[: args.eval_batches]
 
@@ -125,8 +128,7 @@ def _batches(train, steps, seed, offset=0):
 
 
 # ---------------------------------------------------------------------------
-def train_restriction(teacher, rm, train, *, steps, lr, seed, device, kd="forward_kl",
-                      offset=0):
+def train_restriction(teacher, rm, train, *, steps, lr, seed, device, kd="forward_kl", offset=0):
     """Phase 1: descend the KD loss on the Grassmannian. ``V`` is the only parameter."""
     rm.train()
     opt = StiefelAdamV([rm.V], lr=lr, **_LEGACY_STIEFEL)
@@ -154,13 +156,26 @@ def _restriction_consistency(rm, hs_s, t_hidden):
     seen through the subspace) is matched. Differentiable in ``V`` on both sides.
     """
     V = rm.V
-    t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)   # (L, B, T, k)
-    cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)    # (L, B, T)
+    t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)  # (L, B, T, k)
+    cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)  # (L, B, T)
     return 1.0 - cos.mean()
 
 
-def train_joint(teacher, rm, train, *, steps, lr, v_lr, seed, device, kd="forward_kl",
-                tau=1.0, v_floor=0.0, aux_w=0.0):
+def train_joint(
+    teacher,
+    rm,
+    train,
+    *,
+    steps,
+    lr,
+    v_lr,
+    seed,
+    device,
+    kd="forward_kl",
+    tau=1.0,
+    v_floor=0.0,
+    aux_w=0.0,
+):
     """Ours: descend in *both* coordinates at once.
 
     The student is ``W_s = V^T W_T V + D`` with ``D`` zero-initialized, so step 0 is exactly
@@ -205,8 +220,9 @@ def train_joint(teacher, rm, train, *, steps, lr, v_lr, seed, device, kd="forwar
     return rm
 
 
-def train_amortized(teacher, student, rm, train, *, steps, lr, v_lr, refresh_every,
-                    seed, device, kd="forward_kl"):
+def train_amortized(
+    teacher, student, rm, train, *, steps, lr, v_lr, refresh_every, seed, device, kd="forward_kl"
+):
     """Ours, made cheap: a plain student trained every step; V refreshed rarely.
 
     The student is an ordinary folded `LlamaForCausalLM`, so its forward is exactly the
@@ -246,8 +262,7 @@ def train_amortized(teacher, student, rm, train, *, steps, lr, v_lr, refresh_eve
     return student
 
 
-def train_free(teacher, student, train, *, steps, lr, seed, device, kd="forward_kl",
-               offset=0):
+def train_free(teacher, student, train, *, steps, lr, seed, device, kd="forward_kl", offset=0):
     """Phase 2 / the baselines: ordinary KD on every student weight."""
     student.train()
     opt = torch.optim.AdamW(student.parameters(), lr=lr, weight_decay=0.01)
@@ -272,14 +287,14 @@ def make_restricted(folded, S, V0, idx, args, device, free=False):
 
 def absorbed_student(folded, S, V, idx, device):
     from substill.compression.llama_absorb import build_narrow_llama
+
     E = indices_to_bases(idx, folded.config.intermediate_size)
-    st = build_narrow_llama(folded, V.shape[1], idx[0].numel(),
-                            _NH[0], _NKV[0]).to(device)
+    st = build_narrow_llama(folded, V.shape[1], idx[0].numel(), _NH[0], _NKV[0]).to(device)
     absorb_llama(folded, st, V, E, norm_gain=float(rms_gain(S, V)))
     return st
 
 
-_NH, _NKV = [0], [0]   # set from args in main(); keeps `absorbed_student` a pure helper
+_NH, _NKV = [0], [0]  # set from args in main(); keeps `absorbed_student` a pure helper
 
 
 # ---------------------------------------------------------------------------
@@ -293,17 +308,27 @@ def run_arm(arm, folded, S, idx, train, val, args, seed, device):
         st = absorbed_student(folded, S, V, idx, device)
         init = eval_ppl(st.eval(), val, device)
         st.requires_grad_(True)
-        train_free(folded, st, train, steps=args.steps + args.bonus, lr=args.lr,
-                   seed=seed, device=device)
+        train_free(
+            folded, st, train, steps=args.steps + args.bonus, lr=args.lr, seed=seed, device=device
+        )
         final = eval_ppl(st, val, device)
-        return {"arm": arm, "seed": seed, "v_steps": 0, "kd_steps": args.steps + args.bonus,
-                    "init_ppl": init, "mid_ppl": init, "final_ppl": final, "secs": time.time() - t0}
+        return {
+            "arm": arm,
+            "seed": seed,
+            "v_steps": 0,
+            "kd_steps": args.steps + args.bonus,
+            "init_ppl": init,
+            "mid_ppl": init,
+            "final_ppl": final,
+            "secs": time.time() - t0,
+        }
 
     if arm in ("lrb_joint", "pca_reparam", "lrb_joint_id", "lrb_joint_gn"):
         if arm == "lrb_joint_gn":
             # Start LRD from AIR's activation+influence basis (the best *frozen* basis, §4a)
             # instead of PCA. Tests whether a stronger starting subspace widens the win.
             from substill.compression.llama_absorb import llama_logit_metric
+
             M = llama_logit_metric(folded).to(device)
             V0 = residual_basis(S, k, method="gn", M=M).to(device)
         else:
@@ -315,17 +340,36 @@ def run_arm(arm, folded, S, idx, train, val, args, seed, device):
         # the Stiefel coordinate switched off. It must reproduce `pca`, and any gap between
         # it and `lrb_joint` is attributable to that coordinate alone.
         v_lr = 0.0 if arm == "pca_reparam" else args.v_lr
-        train_joint(folded, rm, train, steps=args.steps, lr=args.lr, v_lr=v_lr,
-                    seed=seed, device=device, kd=args.kd, tau=args.tau,
-                    v_floor=args.v_floor, aux_w=args.aux_w)
+        train_joint(
+            folded,
+            rm,
+            train,
+            steps=args.steps,
+            lr=args.lr,
+            v_lr=v_lr,
+            seed=seed,
+            device=device,
+            kd=args.kd,
+            tau=args.tau,
+            v_floor=args.v_floor,
+            aux_w=args.aux_w,
+        )
         st = rm.fold().eval()
         final = eval_ppl(st, val, device)
         sub = float(torch.linalg.svdvals(V0.T @ rm.V.detach()).clamp(-1, 1).arccos().max())
         del rm
         torch.cuda.empty_cache()
-        return {"arm": arm, "seed": seed, "v_steps": args.steps, "kd_steps": args.steps,
-                    "init_ppl": init, "mid_ppl": init, "final_ppl": final,
-                    "max_principal_angle": sub, "secs": time.time() - t0}
+        return {
+            "arm": arm,
+            "seed": seed,
+            "v_steps": args.steps,
+            "kd_steps": args.steps,
+            "init_ppl": init,
+            "mid_ppl": init,
+            "final_ppl": final,
+            "max_principal_angle": sub,
+            "secs": time.time() - t0,
+        }
 
     if arm == "lrb_amortized":
         V0 = residual_basis(S, k, method="pca").to(device)
@@ -333,16 +377,33 @@ def run_arm(arm, folded, S, idx, train, val, args, seed, device):
         init = eval_ppl(st.eval(), val, device)
         st.requires_grad_(True)
         rm = make_restricted(folded, S, V0, idx, args, device, free=True)
-        train_amortized(folded, st, rm, train, steps=args.steps, lr=args.lr,
-                        v_lr=args.v_lr, refresh_every=args.refresh_every, seed=seed,
-                        device=device)
+        train_amortized(
+            folded,
+            st,
+            rm,
+            train,
+            steps=args.steps,
+            lr=args.lr,
+            v_lr=args.v_lr,
+            refresh_every=args.refresh_every,
+            seed=seed,
+            device=device,
+        )
         final = eval_ppl(st, val, device)
         sub = float(torch.linalg.svdvals(V0.T @ rm.V.detach()).clamp(-1, 1).arccos().max())
         del rm
         torch.cuda.empty_cache()
-        return {"arm": arm, "seed": seed, "v_steps": args.steps // args.refresh_every,
-                    "kd_steps": args.steps, "init_ppl": init, "mid_ppl": init, "final_ppl": final,
-                    "max_principal_angle": sub, "secs": time.time() - t0}
+        return {
+            "arm": arm,
+            "seed": seed,
+            "v_steps": args.steps // args.refresh_every,
+            "kd_steps": args.steps,
+            "init_ppl": init,
+            "mid_ppl": init,
+            "final_ppl": final,
+            "max_principal_angle": sub,
+            "secs": time.time() - t0,
+        }
 
     start = "pca" if arm in ("lrb", "lrb_only") else "identity"
     V0 = residual_basis(S, k, method=start).to(device)
@@ -350,8 +411,7 @@ def run_arm(arm, folded, S, idx, train, val, args, seed, device):
     init = eval_ppl(rm, val, device)
 
     v_steps = args.steps if arm == "lrb_only" else args.v_steps
-    train_restriction(folded, rm, train, steps=v_steps, lr=args.v_lr, seed=seed,
-                      device=device)
+    train_restriction(folded, rm, train, steps=v_steps, lr=args.v_lr, seed=seed, device=device)
     mid = eval_ppl(rm, val, device)
     st = rm.fold().eval()
     # `fold` must be function-identical; assert it here too, on the real model.
@@ -365,11 +425,20 @@ def run_arm(arm, folded, S, idx, train, val, args, seed, device):
     kd_steps = 0 if arm == "lrb_only" else args.steps - args.v_steps
     if kd_steps > 0:
         st.requires_grad_(True)
-        train_free(folded, st, train, steps=kd_steps, lr=args.lr, seed=seed,
-                   device=device, offset=v_steps)
+        train_free(
+            folded, st, train, steps=kd_steps, lr=args.lr, seed=seed, device=device, offset=v_steps
+        )
     final = eval_ppl(st, val, device)
-    return {"arm": arm, "seed": seed, "v_steps": v_steps, "kd_steps": kd_steps, "init_ppl": init,
-                "mid_ppl": mid, "final_ppl": final, "secs": time.time() - t0}
+    return {
+        "arm": arm,
+        "seed": seed,
+        "v_steps": v_steps,
+        "kd_steps": kd_steps,
+        "init_ppl": init,
+        "mid_ppl": mid,
+        "final_ppl": final,
+        "secs": time.time() - t0,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -414,23 +483,38 @@ def parse_args():
     p.add_argument("--v-steps", type=int, default=500, help="phase-1 (restricted) steps")
     p.add_argument("--lr", type=float, default=1e-3, help="AdamW lr for free weights")
     p.add_argument("--v-lr", type=float, default=3e-3, help="Stiefel lr for V")
-    p.add_argument("--kd", default="forward_kl",
-                   choices=["forward_kl", "reverse_kl", "skew_kl"],
-                   help="KD divergence for the joint arms")
-    p.add_argument("--tau", type=float, default=1.0,
-                   help="KD softmax temperature for the joint arms")
-    p.add_argument("--v-floor", type=float, default=0.0,
-                   help="cosine floor (fraction of peak) for the V learning rate")
-    p.add_argument("--aux-w", type=float, default=0.0,
-                   help="weight of the annealed restriction-consistency (cosine) aux loss")
-    p.add_argument("--teacher-dtype", default="float32",
-                   choices=["float32", "bfloat16", "float16"],
-                   help="load the frozen teacher in this dtype (bf16 to fit huge models)")
-    p.add_argument("--refresh-every", type=int, default=20,
-                   help="amortized arm: steps between V refreshes")
+    p.add_argument(
+        "--kd",
+        default="forward_kl",
+        choices=["forward_kl", "reverse_kl", "skew_kl"],
+        help="KD divergence for the joint arms",
+    )
+    p.add_argument(
+        "--tau", type=float, default=1.0, help="KD softmax temperature for the joint arms"
+    )
+    p.add_argument(
+        "--v-floor",
+        type=float,
+        default=0.0,
+        help="cosine floor (fraction of peak) for the V learning rate",
+    )
+    p.add_argument(
+        "--aux-w",
+        type=float,
+        default=0.0,
+        help="weight of the annealed restriction-consistency (cosine) aux loss",
+    )
+    p.add_argument(
+        "--teacher-dtype",
+        default="float32",
+        choices=["float32", "bfloat16", "float16"],
+        help="load the frozen teacher in this dtype (bf16 to fit huge models)",
+    )
+    p.add_argument(
+        "--refresh-every", type=int, default=20, help="amortized arm: steps between V refreshes"
+    )
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    p.add_argument("--arms", nargs="+",
-                   default=["identity", "pca", "pca_reparam", "lrb_joint"])
+    p.add_argument("--arms", nargs="+", default=["identity", "pca", "pca_reparam", "lrb_joint"])
     p.add_argument("--no-compute-match", action="store_true")
     p.add_argument("--output", default="runs/lrb.json")
     p.add_argument("--device", default="cuda")
@@ -440,7 +524,7 @@ def parse_args():
 def main():
     args = parse_args()
     dev = args.device
-    teacher, train, val = load(args)          # on CPU
+    teacher, train, val = load(args)  # on CPU
     t_params = sum(p.numel() for p in teacher.parameters())
 
     # Scale-aware Stiefel LR (see below): v-lr ~ 1/d, capped at 1e-3. `--v-lr 0` requests it.
@@ -453,13 +537,14 @@ def main():
     # teacher -> OOM). RAM is plentiful, so the copy happens there. The fold is
     # function-preserving, so `folded` is the teacher for evaluation purposes too.
     import gc
+
     folded = gamma_fold_llama(teacher).eval()
     del teacher
     gc.collect()
     folded = folded.to(dev)
-    folded.requires_grad_(False)     # the teacher is read-only; no grads, no optimizer state
+    folded.requires_grad_(False)  # the teacher is read-only; no grads, no optimizer state
     torch.cuda.empty_cache()
-    t_ppl = eval_ppl(folded, val, dev)        # γ-fold preserves the function, so == teacher PPL
+    t_ppl = eval_ppl(folded, val, dev)  # γ-fold preserves the function, so == teacher PPL
 
     calib = train[: args.calib_batches]
     S = llama_residual_second_moment(folded, calib, device=dev)
@@ -474,29 +559,39 @@ def main():
         # free steps so every arm consumes the same wall-clock.
         extra = args.v_steps * (r - f)
         args.bonus = max(0, int(round(extra / f)))
-        print(f"calibration: restricted step {r*1000:.1f} ms, free step {f*1000:.1f} ms "
-              f"-> baselines get +{args.bonus} steps\n", flush=True)
+        print(
+            f"calibration: restricted step {r * 1000:.1f} ms, free step {f * 1000:.1f} ms "
+            f"-> baselines get +{args.bonus} steps\n",
+            flush=True,
+        )
 
-    print(f"teacher {args.teacher}: PPL={t_ppl:.2f} params={t_params/1e6:.1f}M\n", flush=True)
+    print(f"teacher {args.teacher}: PPL={t_ppl:.2f} params={t_params / 1e6:.1f}M\n", flush=True)
 
     rows = []
     for arm in args.arms:
         for seed in args.seeds:
             r = run_arm(arm, folded, S, idx, train, val, args, seed, dev)
             rows.append(r)
-            print(f"{arm:<9} seed={seed}  V-steps={r['v_steps']:<5} KD-steps={r['kd_steps']:<5} "
-                  f"init={r['init_ppl']:>11,.0f}  after-V={r['mid_ppl']:>11,.0f}  "
-                  f"final={r['final_ppl']:>7.2f}  ({r['secs']:.0f}s)", flush=True)
+            print(
+                f"{arm:<9} seed={seed}  V-steps={r['v_steps']:<5} KD-steps={r['kd_steps']:<5} "
+                f"init={r['init_ppl']:>11,.0f}  after-V={r['mid_ppl']:>11,.0f}  "
+                f"final={r['final_ppl']:>7.2f}  ({r['secs']:.0f}s)",
+                flush=True,
+            )
             torch.cuda.empty_cache()
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps(
-        {"teacher": args.teacher, "teacher_ppl": t_ppl, "args": vars(args), "rows": rows},
-        indent=2))
+    Path(args.output).write_text(
+        json.dumps(
+            {"teacher": args.teacher, "teacher_ppl": t_ppl, "args": vars(args), "rows": rows},
+            indent=2,
+        )
+    )
 
     print("\n" + "=" * 78)
-    print(f"{'arm':<10}{'V steps':>9}{'KD steps':>10}{'after-V PPL':>15}"
-          f"{'final PPL':>14}{'  s':>8}")
+    print(
+        f"{'arm':<10}{'V steps':>9}{'KD steps':>10}{'after-V PPL':>15}{'final PPL':>14}{'  s':>8}"
+    )
     print("-" * 78)
     for arm in args.arms:
         v = [r["final_ppl"] for r in rows if r["arm"] == arm]
@@ -504,8 +599,10 @@ def main():
         s = [r["secs"] for r in rows if r["arm"] == arm]
         one = next(r for r in rows if r["arm"] == arm)
         sd = stats.stdev(v) if len(v) > 1 else 0.0
-        print(f"{arm:<10}{one['v_steps']:>9}{one['kd_steps']:>10}{stats.mean(m):>15,.1f}"
-              f"{stats.mean(v):>9.2f} +/- {sd:<5.2f}{stats.mean(s):>7.0f}")
+        print(
+            f"{arm:<10}{one['v_steps']:>9}{one['kd_steps']:>10}{stats.mean(m):>15,.1f}"
+            f"{stats.mean(v):>9.2f} +/- {sd:<5.2f}{stats.mean(s):>7.0f}"
+        )
     print(f"\nteacher PPL={t_ppl:.2f}   wrote {args.output}")
 
 

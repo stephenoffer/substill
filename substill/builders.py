@@ -262,13 +262,14 @@ def gpt2_absorb_targets(teacher, student, profile):
     for i, s_block in enumerate(s_h):
         t_block = t_h[i]
         prefix = f"transformer.h.{i}"
-        V_up = _pad_rows_to(
-            _channel_select_basis(profile, f"{prefix}.ffn.up", s_interm), t_interm
-        )
+        V_up = _pad_rows_to(_channel_select_basis(profile, f"{prefix}.ffn.up", s_interm), t_interm)
         yield (f"{prefix}.attn.c_attn", t_block.attn.c_attn, s_block.attn.c_attn, V_r_full, V_qkv)
         yield (
-            f"{prefix}.attn.c_proj", t_block.attn.c_proj, s_block.attn.c_proj,
-            V_r_full, V_r_full,
+            f"{prefix}.attn.c_proj",
+            t_block.attn.c_proj,
+            s_block.attn.c_proj,
+            V_r_full,
+            V_r_full,
         )
         yield (f"{prefix}.mlp.c_fc", t_block.mlp.c_fc, s_block.mlp.c_fc, V_r_full, V_up)
         yield (f"{prefix}.mlp.c_proj", t_block.mlp.c_proj, s_block.mlp.c_proj, V_up, V_r_full)
@@ -290,15 +291,15 @@ def _gpt2_absorb(teacher, student, profile):
         W_emb_t = teacher.transformer.wte.weight.detach()
         Vr_e = V_r.to(device=W_emb_t.device, dtype=W_emb_t.dtype)
         student.transformer.wte.weight.data.copy_(
-            (W_emb_t @ Vr_e).to(
-                student.transformer.wte.weight.dtype
-            ).to(student.transformer.wte.weight.device)
+            (W_emb_t @ Vr_e)
+            .to(student.transformer.wte.weight.dtype)
+            .to(student.transformer.wte.weight.device)
         )
         W_pos_t = teacher.transformer.wpe.weight.detach()
         student.transformer.wpe.weight.data.copy_(
-            (W_pos_t @ Vr_e).to(
-                student.transformer.wpe.weight.dtype
-            ).to(student.transformer.wpe.weight.device)
+            (W_pos_t @ Vr_e)
+            .to(student.transformer.wpe.weight.dtype)
+            .to(student.transformer.wpe.weight.device)
         )
 
     # Per-block absorption via the shared iterator.
@@ -358,7 +359,7 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
         dw.data.copy_(proj)
     if b is not None and db is not None and db.shape[0] == V_r.shape[1]:
         Vr = V_r.to(device=b.device, dtype=b.dtype)
-        db.data.copy_(Vr.T @ b.detach())   # copy_ converts dtype and device
+        db.data.copy_(Vr.T @ b.detach())  # copy_ converts dtype and device
 
 
 # -- Llama -------------------------------------------------------------
@@ -402,9 +403,9 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         emb_t = teacher.model.embed_tokens.weight.detach()
         Vr = V_r.to(emb_t.device, emb_t.dtype)
         student.model.embed_tokens.weight.data.copy_(
-            (emb_t @ Vr).to(student.model.embed_tokens.weight.dtype).to(
-                student.model.embed_tokens.weight.device
-            )
+            (emb_t @ Vr)
+            .to(student.model.embed_tokens.weight.dtype)
+            .to(student.model.embed_tokens.weight.device)
         )
 
     # For GQA, k_proj / v_proj output dim is `num_kv_heads * head_dim`, not hidden_size.
@@ -426,9 +427,9 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
 
         # Pad bases out to the full teacher dim if needed (eigh returns C x C,
         # but _col_basis may truncate) — see module-level _pad_rows_to.
-        kv_rows = int(
-            getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)
-        ) * (t_hidden_int // int(t_cfg.num_attention_heads))
+        kv_rows = int(getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)) * (
+            t_hidden_int // int(t_cfg.num_attention_heads)
+        )
         V_r_full = _pad_rows_to(V_r, t_hidden_int)
         V_k_full = _pad_rows_to(V_k, kv_rows)
         V_v_full = _pad_rows_to(V_v, kv_rows)
@@ -464,9 +465,7 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         W_lm = teacher.lm_head.weight.detach()
         Vr_lm = V_r.to(device=W_lm.device, dtype=W_lm.dtype)
         student.lm_head.weight.data.copy_(
-            (W_lm @ Vr_lm).to(
-                student.lm_head.weight.dtype
-            ).to(student.lm_head.weight.device)
+            (W_lm @ Vr_lm).to(student.lm_head.weight.dtype).to(student.lm_head.weight.device)
         )
 
     return student
@@ -487,8 +486,9 @@ def llama_absorb_targets(teacher, student, profile):
     head_dim = s_hidden // int(s_cfg.num_attention_heads)
     s_kv_out = int(s_cfg.num_key_value_heads) * head_dim
     t_interm = int(getattr(t_cfg, "intermediate_size", 4 * t_hidden))
-    t_kv = int(getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)) \
-        * (t_hidden // int(t_cfg.num_attention_heads))
+    t_kv = int(getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)) * (
+        t_hidden // int(t_cfg.num_attention_heads)
+    )
 
     V_r = _residual_basis(profile, t_hidden, s_hidden)
 

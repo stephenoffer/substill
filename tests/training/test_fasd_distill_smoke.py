@@ -21,10 +21,7 @@ def test_distill_driver_runs_end_to_end():
     B, T = 2, 8
     tokens = torch.randint(5, 30, (B, T))
     attn = torch.ones(B, T, dtype=torch.long)
-    loader = [
-        {"input_ids": tokens, "labels": tokens, "attention_mask": attn}
-        for _ in range(10)
-    ]
+    loader = [{"input_ids": tokens, "labels": tokens, "attention_mask": attn} for _ in range(10)]
 
     import substill
 
@@ -55,19 +52,21 @@ def test_distill_lr_schedule_warmup_then_decay():
     B, T = 2, 8
     tokens = torch.randint(5, 30, (B, T))
     attn = torch.ones(B, T, dtype=torch.long)
-    loader = [
-        {"input_ids": tokens, "labels": tokens, "attention_mask": attn}
-        for _ in range(40)
-    ]
+    loader = [{"input_ids": tokens, "labels": tokens, "attention_mask": attn} for _ in range(40)]
 
     import substill
 
     base_lr = 1e-3
     total_steps = 40
     result = substill.distill(
-        teacher, student, loader,
-        on_policy_start=2.0, teacher_correction_steps=0, quantize=False,
-        total_steps=total_steps, lr=base_lr,
+        teacher,
+        student,
+        loader,
+        on_policy_start=2.0,
+        teacher_correction_steps=0,
+        quantize=False,
+        total_steps=total_steps,
+        lr=base_lr,
     )
     # Walk the history for the recorded step trace; the scheduler should have
     # ramped LR through the warmup and decayed it toward 0 by the end.

@@ -52,9 +52,13 @@ class BaselineArgs:
 
 def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--teacher", type=str, default="meta-llama/Llama-3.2-3B")
-    p.add_argument("--student-config", type=str, required=True,
-                   help="Path to a saved FSD student-config JSON (so this baseline "
-                        "uses the exact same architecture).")
+    p.add_argument(
+        "--student-config",
+        type=str,
+        required=True,
+        help="Path to a saved FSD student-config JSON (so this baseline "
+        "uses the exact same architecture).",
+    )
     p.add_argument("--corpus", type=str, default="slimpajama")
     p.add_argument("--tokens-per-rung", type=int, default=10_000_000_000)
     p.add_argument("--seq-len", type=int, default=2048)
@@ -84,11 +88,10 @@ def args_from_namespace(ns: argparse.Namespace) -> BaselineArgs:
 
 def load_teacher_and_tokenizer(args: BaselineArgs):
     from transformers import AutoModelForCausalLM, AutoTokenizer
+
     print(f"[baseline] Loading teacher {args.teacher}...")
     tok = AutoTokenizer.from_pretrained(args.teacher)
-    teacher = AutoModelForCausalLM.from_pretrained(
-        args.teacher, torch_dtype=torch.bfloat16
-    )
+    teacher = AutoModelForCausalLM.from_pretrained(args.teacher, torch_dtype=torch.bfloat16)
     teacher.eval()
     return teacher, tok
 
@@ -105,6 +108,7 @@ def build_matched_student(args: BaselineArgs, teacher) -> nn.Module:
     teacher_cls = type(teacher).__name__
     if "Llama" in teacher_cls or "Qwen" in teacher_cls or "Mistral" in teacher_cls:
         from transformers import LlamaConfig, LlamaForCausalLM
+
         s_cfg = LlamaConfig(
             vocab_size=int(teacher.config.vocab_size),
             max_position_embeddings=int(getattr(teacher.config, "max_position_embeddings", 2048)),
@@ -120,6 +124,7 @@ def build_matched_student(args: BaselineArgs, teacher) -> nn.Module:
         return LlamaForCausalLM(s_cfg)
     if "GPT2" in teacher_cls:
         from transformers import GPT2Config, GPT2LMHeadModel
+
         s_cfg = GPT2Config(
             vocab_size=int(teacher.config.vocab_size),
             n_positions=int(getattr(teacher.config, "n_positions", 1024)),
@@ -134,6 +139,7 @@ def build_matched_student(args: BaselineArgs, teacher) -> nn.Module:
 
 def load_corpus(args: BaselineArgs, tokenizer):
     from datasets import load_dataset
+
     if args.corpus == "slimpajama":
         ds = load_dataset("cerebras/SlimPajama-627B", split="train", streaming=True)
     elif args.corpus == "dclm":
@@ -149,8 +155,13 @@ def load_corpus(args: BaselineArgs, tokenizer):
         texts = [b["text"] for b in batch if b.get("text")]
         if not texts:
             return None
-        return tokenizer(texts, return_tensors="pt", padding="max_length",
-                         truncation=True, max_length=args.seq_len)
+        return tokenizer(
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            truncation=True,
+            max_length=args.seq_len,
+        )
 
     return DataLoader(ds, batch_size=args.per_gpu_batch, collate_fn=collate)
 
@@ -168,8 +179,7 @@ def train_loop(student, teacher, train_loader, args: BaselineArgs, loss_fn):
 
     step = 0
     total_steps = (
-        100 if args.dry_run else
-        max(1, args.tokens_per_rung // (args.per_gpu_batch * args.seq_len))
+        100 if args.dry_run else max(1, args.tokens_per_rung // (args.per_gpu_batch * args.seq_len))
     )
 
     for batch in train_loader:

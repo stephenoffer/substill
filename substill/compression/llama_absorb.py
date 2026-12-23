@@ -82,13 +82,13 @@ def check_head_geometry(teacher: nn.Module, n_head: int, n_kv: int) -> None:
     heads = int(c.num_attention_heads)
     kv_heads = int(getattr(c, "num_key_value_heads", heads))
     if heads % kv_heads != 0:
-        raise ValueError(
-            f"teacher's {heads} query heads do not partition over {kv_heads} kv heads")
+        raise ValueError(f"teacher's {heads} query heads do not partition over {kv_heads} kv heads")
     group = heads // kv_heads
     if not 1 <= n_kv <= kv_heads or not 1 <= n_head <= heads:
         raise ValueError(
             f"student heads out of range: n_head={n_head} (teacher has {heads}), "
-            f"n_kv={n_kv} (teacher has {kv_heads})")
+            f"n_kv={n_kv} (teacher has {kv_heads})"
+        )
     if n_head != group * n_kv:
         got = n_head / n_kv
         raise ValueError(
@@ -140,8 +140,7 @@ def untie_lm_head(model: nn.Module) -> nn.Module:
     head = model.get_output_embeddings()
     if head is None or head.weight.data_ptr() != emb.weight.data_ptr():
         return model
-    head.weight = nn.Parameter(emb.weight.detach().clone(),
-                               requires_grad=emb.weight.requires_grad)
+    head.weight = nn.Parameter(emb.weight.detach().clone(), requires_grad=emb.weight.requires_grad)
     model.config.tie_word_embeddings = False
     if hasattr(model.config, "get_text_config"):
         # Nested (multimodal) configs carry their own copy of the flag.
@@ -174,7 +173,7 @@ def gamma_fold_llama(teacher: nn.Module) -> nn.Module:
     for layer in t.model.layers:
         g = layer.input_layernorm.weight.detach().clone()
         for lin in (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj):
-            lin.weight.data.mul_(g.unsqueeze(0))       # W (out, in): scale input columns
+            lin.weight.data.mul_(g.unsqueeze(0))  # W (out, in): scale input columns
         layer.input_layernorm.weight.data.fill_(1.0)
 
         g2 = layer.post_attention_layernorm.weight.detach().clone()
@@ -272,10 +271,14 @@ def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
                 x = x[keep[0]]
             acc[i] += x.T @ x
             n[i] += x.shape[0]
+
         return pre
 
-    mods = [m for layer in teacher.model.layers
-            for m in (layer.input_layernorm, layer.post_attention_layernorm)]
+    mods = [
+        m
+        for layer in teacher.model.layers
+        for m in (layer.input_layernorm, layer.post_attention_layernorm)
+    ]
     mods.append(teacher.model.norm)
     hooks = [m.register_forward_pre_hook(mk(i)) for i, m in enumerate(mods)]
     try:
@@ -335,7 +338,7 @@ def rms_gain(S: Tensor, V: Tensor) -> float:
     """
     d, k = V.shape
     rho = float(torch.trace(V.T @ S @ V) / torch.trace(S).clamp_min(1e-12))
-    return (d / k) ** 0.5 * rho ** 0.5
+    return (d / k) ** 0.5 * rho**0.5
 
 
 @torch.no_grad()
@@ -351,8 +354,15 @@ def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
     from transformers import LlamaConfig, LlamaForCausalLM
 
     fields = teacher.config.to_dict()
-    for key in ("architectures", "model_type", "_name_or_path", "auto_map", "dtype",
-                "torch_dtype", "transformers_version"):
+    for key in (
+        "architectures",
+        "model_type",
+        "_name_or_path",
+        "auto_map",
+        "dtype",
+        "torch_dtype",
+        "transformers_version",
+    ):
         fields.pop(key, None)
     fields.update(
         hidden_size=int(k),
@@ -368,8 +378,14 @@ def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
 
 
 @torch.no_grad()
-def absorb_llama(teacher, student, V: Tensor, interm_bases: list[Tensor],
-                 *, norm_gain: float | dict[str, float] = 1.0) -> None:
+def absorb_llama(
+    teacher,
+    student,
+    V: Tensor,
+    interm_bases: list[Tensor],
+    *,
+    norm_gain: float | dict[str, float] = 1.0,
+) -> None:
     """``W_s = V_out^T W V_in`` for every weight of a narrow Llama.
 
     ``teacher`` must already be gamma-folded. Attention heads are kept whole: the student
@@ -391,7 +407,7 @@ def absorb_llama(teacher, student, V: Tensor, interm_bases: list[Tensor],
     s.lm_head.weight.data.copy_(t.lm_head.weight.detach().to(dev).float() @ V)
 
     for i, (tl, sl) in enumerate(zip(t.model.layers, s.model.layers, strict=True)):
-        E = interm_bases[i].to(dev).float()          # (t_interm, s_interm) selection
+        E = interm_bases[i].to(dev).float()  # (t_interm, s_interm) selection
         ta, sa = tl.self_attn, sl.self_attn
         # q/k/v: (out, in) -> keep leading head rows, project input columns onto V
         sa.q_proj.weight.data.copy_(ta.q_proj.weight.detach().to(dev).float()[:q_rows] @ V)
@@ -410,9 +426,11 @@ def absorb_llama(teacher, student, V: Tensor, interm_bases: list[Tensor],
         # scale its *own* input distribution loses (see `llama_norm_input_second_moments`);
         # a float applies one pooled gain to all of them.
         sl.input_layernorm.weight.data.fill_(
-            _gain_at(norm_gain, f"layers.{i}.input_layernorm.weight"))
+            _gain_at(norm_gain, f"layers.{i}.input_layernorm.weight")
+        )
         sl.post_attention_layernorm.weight.data.fill_(
-            _gain_at(norm_gain, f"layers.{i}.post_attention_layernorm.weight"))
+            _gain_at(norm_gain, f"layers.{i}.post_attention_layernorm.weight")
+        )
     s.model.norm.weight.data.fill_(_gain_at(norm_gain, "norm.weight"))
 
 
@@ -436,8 +454,9 @@ def _ridge_nobias(X: Tensor, Y: Tensor, lam: float) -> Tensor:
 
 
 @torch.no_grad()
-def gap_fit_llama(teacher, student, V: Tensor, calib, *, ridge: float = 1e-4,
-                  device="cuda", verbose: bool = False) -> list[float]:
+def gap_fit_llama(
+    teacher, student, V: Tensor, calib, *, ridge: float = 1e-4, device="cuda", verbose: bool = False
+) -> list[float]:
     """Refit each block's two residual *writers* to close the drift, sequentially.
 
     `absorb_llama` initializes every student linear in isolation, assuming its input is
@@ -473,11 +492,18 @@ def gap_fit_llama(teacher, student, V: Tensor, calib, *, ridge: float = 1e-4,
     t_out: dict[int, Tensor] = {}
     hooks = []
     for li, tl in enumerate(teacher.model.layers):
-        hooks.append(tl.self_attn.o_proj.register_forward_hook(
-            lambda _m, _i, o, li=li: t_attn.__setitem__(li, o.detach())))
-        hooks.append(tl.register_forward_hook(
-            lambda _m, _i, o, li=li: t_out.__setitem__(
-                li, (o[0] if isinstance(o, tuple) else o).detach())))
+        hooks.append(
+            tl.self_attn.o_proj.register_forward_hook(
+                lambda _m, _i, o, li=li: t_attn.__setitem__(li, o.detach())
+            )
+        )
+        hooks.append(
+            tl.register_forward_hook(
+                lambda _m, _i, o, li=li: t_out.__setitem__(
+                    li, (o[0] if isinstance(o, tuple) else o).detach()
+                )
+            )
+        )
     H = teacher(input_ids=ids, output_hidden_states=True).hidden_states
     for h in hooks:
         h.remove()
@@ -487,17 +513,19 @@ def gap_fit_llama(teacher, student, V: Tensor, calib, *, ridge: float = 1e-4,
         sl = student.model.layers[li]
         cap: dict[str, Tensor] = {}
         h1 = sl.self_attn.o_proj.register_forward_hook(
-            lambda _m, i, _o, cap=cap: cap.__setitem__("ctx", i[0].detach()))
+            lambda _m, i, _o, cap=cap: cap.__setitem__("ctx", i[0].detach())
+        )
         S = student.model(input_ids=ids, output_hidden_states=True).hidden_states
         h1.remove()
-        X = S[li]                                  # student stream entering block li
+        X = S[li]  # student stream entering block li
 
         # --- o_proj: emit the gap to the teacher's post-attention state -------
         mid_t = (H[li] + t_attn[li]) @ V
         ctx = cap["ctx"]
         d = ctx.shape[-1]
         sl.self_attn.o_proj.weight.data.copy_(
-            _ridge_nobias(ctx.reshape(-1, d), (mid_t - X).reshape(-1, V.shape[1]), ridge))
+            _ridge_nobias(ctx.reshape(-1, d), (mid_t - X).reshape(-1, V.shape[1]), ridge)
+        )
 
         # --- down_proj: emit the gap to the teacher's post-MLP state ----------
         mid_s = X + sl.self_attn.o_proj(ctx)
@@ -505,12 +533,15 @@ def gap_fit_llama(teacher, student, V: Tensor, calib, *, ridge: float = 1e-4,
         z = sl.mlp.act_fn(sl.mlp.gate_proj(b)) * sl.mlp.up_proj(b)
         out_t = t_out[li] @ V
         sl.mlp.down_proj.weight.data.copy_(
-            _ridge_nobias(z.reshape(-1, z.shape[-1]),
-                          (out_t - mid_s).reshape(-1, V.shape[1]), ridge))
+            _ridge_nobias(
+                z.reshape(-1, z.shape[-1]), (out_t - mid_s).reshape(-1, V.shape[1]), ridge
+            )
+        )
 
         after = mid_s + sl.mlp.down_proj(z)
-        drift = float((after - out_t).pow(2).sum().sqrt()
-                      / out_t.pow(2).sum().sqrt().clamp_min(1e-12))
+        drift = float(
+            (after - out_t).pow(2).sum().sqrt() / out_t.pow(2).sum().sqrt().clamp_min(1e-12)
+        )
         drifts.append(drift)
         if verbose:
             print(f"  [gap-fit] block {li:>2}  drift={drift:.4f}", flush=True)

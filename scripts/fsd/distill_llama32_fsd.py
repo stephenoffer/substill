@@ -64,48 +64,76 @@ from substill.util.rr_norm import replace_layernorm_with_rrnorm
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     p.add_argument("--teacher", type=str, default="meta-llama/Llama-3.2-3B")
-    p.add_argument("--student-target-params", type=float, default=1.2e9,
-                   help="Target trainable parameter count for the student.")
-    p.add_argument("--corpus", type=str, default="slimpajama",
-                   choices=["slimpajama", "dclm", "wikitext"])
-    p.add_argument("--tokens-per-rung", type=int, default=10_000_000_000,
-                   help="Distillation tokens per data-efficiency rung.")
-    p.add_argument("--calib-sequences", type=int, default=4096,
-                   help="Sequences for streaming PCA + Fisher scoring.")
+    p.add_argument(
+        "--student-target-params",
+        type=float,
+        default=1.2e9,
+        help="Target trainable parameter count for the student.",
+    )
+    p.add_argument(
+        "--corpus", type=str, default="slimpajama", choices=["slimpajama", "dclm", "wikitext"]
+    )
+    p.add_argument(
+        "--tokens-per-rung",
+        type=int,
+        default=10_000_000_000,
+        help="Distillation tokens per data-efficiency rung.",
+    )
+    p.add_argument(
+        "--calib-sequences",
+        type=int,
+        default=4096,
+        help="Sequences for streaming PCA + Fisher scoring.",
+    )
     p.add_argument("--seq-len", type=int, default=2048)
     p.add_argument("--per-gpu-batch", type=int, default=4)
     p.add_argument("--grad-accum", type=int, default=8)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--stiefel-lr-ratio", type=float, default=0.1)
-    p.add_argument("--use-rr-norm", action="store_true",
-                   help="Replace student norms with RR-Norm + Stiefel Q.")
-    p.add_argument("--use-fisher-score", action="store_true",
-                   help="Score directions by Fisher vs. KL-patch baseline.")
-    p.add_argument("--use-exact-allocator", action="store_true",
-                   help="Use greedy q/cost knapsack allocator.")
-    p.add_argument("--use-sparse-block", action="store_true",
-                   help="Add block-diagonal per-head correction.")
-    p.add_argument("--use-stiefel-optim", action="store_true",
-                   help="Train Q (and bases) on Stiefel via StiefelAdam.")
-    p.add_argument("--use-adaptive-skew-kl", action="store_true",
-                   help="Per-token entropy-gap skew-KL.")
-    p.add_argument("--use-plateau-trigger", action="store_true",
-                   help="Trigger on-policy ramp from plateau detection.")
+    p.add_argument(
+        "--use-rr-norm", action="store_true", help="Replace student norms with RR-Norm + Stiefel Q."
+    )
+    p.add_argument(
+        "--use-fisher-score",
+        action="store_true",
+        help="Score directions by Fisher vs. KL-patch baseline.",
+    )
+    p.add_argument(
+        "--use-exact-allocator", action="store_true", help="Use greedy q/cost knapsack allocator."
+    )
+    p.add_argument(
+        "--use-sparse-block", action="store_true", help="Add block-diagonal per-head correction."
+    )
+    p.add_argument(
+        "--use-stiefel-optim",
+        action="store_true",
+        help="Train Q (and bases) on Stiefel via StiefelAdam.",
+    )
+    p.add_argument(
+        "--use-adaptive-skew-kl", action="store_true", help="Per-token entropy-gap skew-KL."
+    )
+    p.add_argument(
+        "--use-plateau-trigger",
+        action="store_true",
+        help="Trigger on-policy ramp from plateau detection.",
+    )
     p.add_argument("--output-dir", type=str, required=True)
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--dry-run", action="store_true",
-                   help="Tiny dataset, 1 GPU, 100 steps — verify pipeline composes.")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Tiny dataset, 1 GPU, 100 steps — verify pipeline composes.",
+    )
     return p.parse_args()
 
 
 def load_teacher(args):
     """Load the Llama-3.2 teacher. Requires HF_TOKEN env var for gated models."""
     from transformers import AutoModelForCausalLM, AutoTokenizer
+
     print(f"[fsd] Loading teacher {args.teacher}...")
     tok = AutoTokenizer.from_pretrained(args.teacher)
-    teacher = AutoModelForCausalLM.from_pretrained(
-        args.teacher, torch_dtype=torch.bfloat16
-    )
+    teacher = AutoModelForCausalLM.from_pretrained(args.teacher, torch_dtype=torch.bfloat16)
     teacher.eval()
     return teacher, tok
 
@@ -113,18 +141,13 @@ def load_teacher(args):
 def load_corpus(args, tokenizer):
     """Load a streaming distillation corpus."""
     from datasets import load_dataset
+
     if args.corpus == "slimpajama":
-        ds = load_dataset(
-            "cerebras/SlimPajama-627B", split="train", streaming=True
-        )
+        ds = load_dataset("cerebras/SlimPajama-627B", split="train", streaming=True)
     elif args.corpus == "dclm":
-        ds = load_dataset(
-            "mlfoundations/dclm-baseline-1.0", split="train", streaming=True
-        )
+        ds = load_dataset("mlfoundations/dclm-baseline-1.0", split="train", streaming=True)
     elif args.corpus == "wikitext":
-        ds = load_dataset(
-            "wikitext", "wikitext-103-raw-v1", split="train", streaming=True
-        )
+        ds = load_dataset("wikitext", "wikitext-103-raw-v1", split="train", streaming=True)
     else:
         raise ValueError(args.corpus)
 
@@ -136,8 +159,11 @@ def load_corpus(args, tokenizer):
         if not texts:
             return None
         enc = tokenizer(
-            texts, return_tensors="pt", padding="max_length",
-            truncation=True, max_length=args.seq_len,
+            texts,
+            return_tensors="pt",
+            padding="max_length",
+            truncation=True,
+            max_length=args.seq_len,
         )
         return enc
 
@@ -162,11 +188,13 @@ def fold_llama_or_gpt2(model):
     cls_name = type(model).__name__
     if "Llama" in cls_name or "Mistral" in cls_name or "Qwen" in cls_name:
         from copy import deepcopy
+
         m = deepcopy(model)
         fold_llama(m)
         return m
     if "GPT2" in cls_name:
         from copy import deepcopy
+
         m = deepcopy(model)
         fold_gpt2(m)
         return m
@@ -231,8 +259,9 @@ def stage_d_allocate_ranks(profile, direction_scores, target_params, args):
     def step_fn(b):
         return 1  # default; could refine to head-group units
 
-    edges = edges_from_profile(profile, direction_scores=direction_scores,
-                               cost_fn=cost_fn, step_fn=step_fn)
+    edges = edges_from_profile(
+        profile, direction_scores=direction_scores, cost_fn=cost_fn, step_fn=step_fn
+    )
     res = allocate_ranks(edges, target_params=int(target_params), tol=0.01, verbose=False)
     print(res.summary())
     return res
@@ -251,7 +280,10 @@ def stage_e_build_student(teacher, profile, allocation_result, args):
         rank_map = allocation_result.ranks
         print(f"[fsd] Building from exact rank-map: {len(rank_map)} entries")
         student = build_student(
-            teacher, profile, absorbed_init=True, template="auto",
+            teacher,
+            profile,
+            absorbed_init=True,
+            template="auto",
             rank_map=rank_map,
         )
     else:
@@ -291,9 +323,13 @@ def write_student_arch_json(student: nn.Module, output_dir: Path) -> None:
         "intermediate_size": int(getattr(cfg, "intermediate_size", getattr(cfg, "n_inner", 0))),
         "num_hidden_layers": int(getattr(cfg, "num_hidden_layers", getattr(cfg, "n_layer", 0))),
         "num_attention_heads": int(getattr(cfg, "num_attention_heads", getattr(cfg, "n_head", 0))),
-        "num_key_value_heads": int(getattr(cfg, "num_key_value_heads",
-                                            getattr(cfg, "num_attention_heads",
-                                                    getattr(cfg, "n_head", 0)))),
+        "num_key_value_heads": int(
+            getattr(
+                cfg,
+                "num_key_value_heads",
+                getattr(cfg, "num_attention_heads", getattr(cfg, "n_head", 0)),
+            )
+        ),
     }
     output_dir.mkdir(parents=True, exist_ok=True)
     with open(output_dir / "student_arch.json", "w") as f:
@@ -338,8 +374,10 @@ def inject_sparse_blocks(student: nn.Module) -> int:
         d_head = d // num_heads
 
         new_linear = CorrectedLinear(
-            in_features=d, out_features=d,
-            num_heads=num_heads, d_head=d_head,
+            in_features=d,
+            out_features=d,
+            num_heads=num_heads,
+            d_head=d_head,
             bias=child.bias is not None,
             correction_init="zero",  # student starts as absorbed-init exactly
         )
@@ -358,11 +396,15 @@ def stage_f_train(student, teacher, train_loader, args):
 
     if args.use_stiefel_optim:
         groups = stiefel_param_groups(
-            student, base_lr=args.lr, stiefel_lr_ratio=args.stiefel_lr_ratio,
+            student,
+            base_lr=args.lr,
+            stiefel_lr_ratio=args.stiefel_lr_ratio,
         )
         opt = StiefelAdam(groups)
-        print(f"[fsd] StiefelAdam with {sum(1 for g in groups if g.get('stiefel'))} "
-              f"Stiefel groups, {sum(1 for g in groups if not g.get('stiefel'))} standard groups")
+        print(
+            f"[fsd] StiefelAdam with {sum(1 for g in groups if g.get('stiefel'))} "
+            f"Stiefel groups, {sum(1 for g in groups if not g.get('stiefel'))} standard groups"
+        )
     else:
         opt = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=0.01)
 
@@ -374,9 +416,7 @@ def stage_f_train(student, teacher, train_loader, args):
 
     step = 0
     total_steps = (
-        100
-        if args.dry_run
-        else max(1, args.tokens_per_rung // (args.per_gpu_batch * args.seq_len))
+        100 if args.dry_run else max(1, args.tokens_per_rung // (args.per_gpu_batch * args.seq_len))
     )
 
     for batch in train_loader:
@@ -432,8 +472,9 @@ def main() -> int:
 
     # Calibration loader (small).
     calib_iter = raw_corpus.take(min(args.calib_sequences, 1024))
-    calib_loader = DataLoader(list(calib_iter), batch_size=args.per_gpu_batch,
-                              collate_fn=collate, num_workers=0)
+    calib_loader = DataLoader(
+        list(calib_iter), batch_size=args.per_gpu_batch, collate_fn=collate, num_workers=0
+    )
 
     # γ-fold the teacher (rotation-equivariant normalization, teacher side).
     folded_teacher = stage_a_gamma_fold(teacher, args)
@@ -459,8 +500,9 @@ def main() -> int:
     print(sb.summary())
 
     # Stage F: train.
-    train_loader = DataLoader(raw_corpus, batch_size=args.per_gpu_batch,
-                              collate_fn=collate, num_workers=0)
+    train_loader = DataLoader(
+        raw_corpus, batch_size=args.per_gpu_batch, collate_fn=collate, num_workers=0
+    )
     student = stage_f_train(student, teacher, train_loader, args)
 
     # Save.

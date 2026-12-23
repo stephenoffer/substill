@@ -108,9 +108,7 @@ def _detect_gpt2(model: nn.Module, mode: Mode) -> list[BranchSpec] | None:
     for i in range(len(h)):
         prefix = f"transformer.h.{i}"
         if mode == "residual":
-            branches.append(
-                BranchSpec(f"{prefix}.residual", prefix, "block.residual")
-            )
+            branches.append(BranchSpec(f"{prefix}.residual", prefix, "block.residual"))
             continue
         branches.extend(
             [
@@ -157,9 +155,7 @@ def _detect_llama(model: nn.Module, mode: Mode) -> list[BranchSpec] | None:
         block = layers[i]
         prefix = f"model.layers.{i}"
         if mode == "residual":
-            branches.append(
-                BranchSpec(f"{prefix}.residual", prefix, "block.residual")
-            )
+            branches.append(BranchSpec(f"{prefix}.residual", prefix, "block.residual"))
             continue
         attn = getattr(block, "self_attn", None)
         mlp = getattr(block, "mlp", None)

@@ -8,6 +8,7 @@ Measures, for a GPT-2 student built by the current pipeline:
 so we can tell whether the loss is (a) the residual-stream basis, (b) the FFN
 intermediate basis, or (c) compounding across depth.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -37,9 +38,7 @@ def load(args):
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     tok = AutoTokenizer.from_pretrained(args.teacher)
-    teacher = AutoModelForCausalLM.from_pretrained(
-        args.teacher, torch_dtype=torch.float32
-    ).eval()
+    teacher = AutoModelForCausalLM.from_pretrained(args.teacher, torch_dtype=torch.float32).eval()
     raw = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")
 
     def chunk(split):
@@ -64,9 +63,7 @@ def eval_ppl(model, val, device):
         ids = b["input_ids"].to(device)
         lg = model(input_ids=ids).logits[:, :-1].contiguous()
         lab = ids[:, 1:].contiguous()
-        nll += float(
-            F.cross_entropy(lg.reshape(-1, lg.size(-1)), lab.reshape(-1), reduction="sum")
-        )
+        nll += float(F.cross_entropy(lg.reshape(-1, lg.size(-1)), lab.reshape(-1), reduction="sum"))
         ntok += lab.numel()
     return math.exp(min(20, nll / max(1, ntok)))
 

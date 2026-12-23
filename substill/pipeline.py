@@ -17,6 +17,7 @@ CPSD post-build conversions (all optional, off by default):
     (the manifold-training novelty). Use :func:`substill.training.stiefel_optim.StiefelAdam`.
   - ``use_rr_norm``: replace norms with rotation-equivariant ``RRNorm``.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -82,9 +83,12 @@ def convert_gpt2_to_factored(
             continue
         b_t = getattr(t_mod, "bias", None)
         tfl = TeacherFactoredLinear(
-            t_mod.weight.detach(), V_in, V_out,
+            t_mod.weight.detach(),
+            V_in,
+            V_out,
             b_t.detach() if b_t is not None else None,
-            layout="conv1d_gpt2", free_core=free_core,
+            layout="conv1d_gpt2",
+            free_core=free_core,
         )
         _set_module(student, name, tfl)
         n += 1
@@ -97,8 +101,13 @@ def convert_llama_to_factored(
     profile,
     *,
     edges: tuple[str, ...] = (
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj",
+        "self_attn.q_proj",
+        "self_attn.k_proj",
+        "self_attn.v_proj",
+        "self_attn.o_proj",
+        "mlp.gate_proj",
+        "mlp.up_proj",
+        "mlp.down_proj",
     ),
     free_core: bool = True,
 ) -> int:
@@ -114,9 +123,12 @@ def convert_llama_to_factored(
             continue
         b_t = getattr(t_mod, "bias", None)
         tfl = TeacherFactoredLinear(
-            t_mod.weight.detach(), V_in, V_out,
+            t_mod.weight.detach(),
+            V_in,
+            V_out,
             b_t.detach() if b_t is not None else None,
-            layout="linear", free_core=free_core,
+            layout="linear",
+            free_core=free_core,
         )
         _set_module(student, name, tfl)
         n += 1
@@ -159,9 +171,7 @@ def attach_diff_rank_gates(
         cost = gated.cost()
         costs[name] = cost
         full_cost += float(cost.sum().item())  # gates start fully open (g≈1)
-    return RankBudgetController(
-        gates, costs, target_params=target_ratio * full_cost, lam=lam
-    )
+    return RankBudgetController(gates, costs, target_params=target_ratio * full_cost, lam=lam)
 
 
 # ---------------------------------------------------------------------------
@@ -185,9 +195,9 @@ class FSDConfig:
     # column gates trained against the KD loss under a global parameter budget; rank
     # is learned, then hardened + folded for inference. Requires use_cpsd_factored.
     use_diff_rank: bool = False
-    diff_rank_target_ratio: float = 0.85   # keep this fraction of factored-edge params
-    diff_rank_lambda: float = 1.0          # budget-penalty weight
-    diff_rank_anneal: float = 0.97         # per-event temperature decay (sharpens gate)
+    diff_rank_target_ratio: float = 0.85  # keep this fraction of factored-edge params
+    diff_rank_lambda: float = 1.0  # budget-penalty weight
+    diff_rank_anneal: float = 0.97  # per-event temperature decay (sharpens gate)
     # When factored, build a StiefelAdam optimizer automatically so V_in/V_out train on
     # the manifold (the MT novelty). stiefel_lr_ratio/reorth_every tune MT variance.
     stiefel_lr_ratio: float = 0.1
@@ -232,10 +242,11 @@ class FSDPipeline:
         if c.use_cpi and rank_map is None:
             # Pin a CPI-compatible config (keep H, G; compress head-dim).
             from .compression.cpi import cpi_rank_map
-            rank_map = cpi_rank_map(self.teacher, self.profile,
-                                    head_dim_ratio=c.cpi_head_dim_ratio)
+
+            rank_map = cpi_rank_map(self.teacher, self.profile, head_dim_ratio=c.cpi_head_dim_ratio)
         self.student = build_student(
-            self.teacher, self.profile,
+            self.teacher,
+            self.profile,
             arch_multiplier=c.arch_multiplier,
             absorbed_init=c.absorbed_init,
             template=c.template,
@@ -245,13 +256,18 @@ class FSDPipeline:
         )
         if c.use_cpi:
             from .compression.cpi import apply_cpi_attention_init
+
             if self._calib is None:
                 raise RuntimeError("use_cpi requires run_profile() to have stored calib data")
-            apply_cpi_attention_init(self.student, self.teacher, self.profile,
-                                     self._calib, rope_aware=c.cpi_rope_aware)
+            apply_cpi_attention_init(
+                self.student, self.teacher, self.profile, self._calib, rope_aware=c.cpi_rope_aware
+            )
         if c.use_rr_norm:
-            d_model = int(getattr(self.student.config, "n_embd",
-                                  getattr(self.student.config, "hidden_size", 0)))
+            d_model = int(
+                getattr(
+                    self.student.config, "n_embd", getattr(self.student.config, "hidden_size", 0)
+                )
+            )
             replace_layernorm_with_rrnorm(self.student, d_model=d_model)
         if c.use_cpsd_factored:
             cls = type(self.teacher).__name__
@@ -265,8 +281,10 @@ class FSDPipeline:
                 )
         if c.use_diff_rank:
             if not c.use_cpsd_factored:
-                raise ValueError("use_diff_rank requires use_cpsd_factored (it gates the "
-                                 "TeacherFactoredLinear edges).")
+                raise ValueError(
+                    "use_diff_rank requires use_cpsd_factored (it gates the "
+                    "TeacherFactoredLinear edges)."
+                )
             self.rank_controller = attach_diff_rank_gates(
                 self.student,
                 target_ratio=c.diff_rank_target_ratio,
@@ -288,11 +306,15 @@ class FSDPipeline:
         # any other Euclidean params land in the standard AdamW group automatically.
         if c.use_cpsd_factored and "optimizer" not in c.distill_kwargs:
             from .training.stiefel_optim import StiefelAdam, stiefel_param_groups
-            kwargs["optimizer"] = StiefelAdam(stiefel_param_groups(
-                self.student, base_lr=c.lr,
-                stiefel_lr_ratio=c.stiefel_lr_ratio,
-                reorth_every=c.stiefel_reorth_every,
-            ))
+
+            kwargs["optimizer"] = StiefelAdam(
+                stiefel_param_groups(
+                    self.student,
+                    base_lr=c.lr,
+                    stiefel_lr_ratio=c.stiefel_lr_ratio,
+                    reorth_every=c.stiefel_reorth_every,
+                )
+            )
         if self.rank_controller is not None:
             kwargs["rank_controller"] = self.rank_controller
             kwargs["rank_anneal"] = c.diff_rank_anneal
@@ -312,16 +334,28 @@ class FSDPipeline:
         # Two re-queried passes: GatedFactoredLinear owns an inner TeacherFactoredLinear,
         # so folding the parent removes the child's path — never iterate a stale snapshot.
         while True:
-            hit = next((nm for nm in self.student.named_modules()
-                        if isinstance(nm[1], GatedFactoredLinear)), None)
+            hit = next(
+                (
+                    nm
+                    for nm in self.student.named_modules()
+                    if isinstance(nm[1], GatedFactoredLinear)
+                ),
+                None,
+            )
             if hit is None:
                 break
             name, mod = hit
             rank_map[name] = mod.gate.harden() if harden else mod.k_in
             _set_module(self.student, name, mod.fold(harden=harden))
         while True:
-            hit = next((nm for nm in self.student.named_modules()
-                        if isinstance(nm[1], TeacherFactoredLinear)), None)
+            hit = next(
+                (
+                    nm
+                    for nm in self.student.named_modules()
+                    if isinstance(nm[1], TeacherFactoredLinear)
+                ),
+                None,
+            )
             if hit is None:
                 break
             name, mod = hit
@@ -334,5 +368,10 @@ class FSDPipeline:
         return self.train(train_loader, **train_overrides)
 
 
-__all__ = ["FSDPipeline", "FSDConfig", "convert_gpt2_to_factored",
-           "convert_llama_to_factored", "attach_diff_rank_gates"]
+__all__ = [
+    "FSDPipeline",
+    "FSDConfig",
+    "convert_gpt2_to_factored",
+    "convert_llama_to_factored",
+    "attach_diff_rank_gates",
+]

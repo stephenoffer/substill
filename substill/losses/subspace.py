@@ -257,9 +257,7 @@ class F_ASDLoss(nn.Module):
             raise ValueError("F_ASDLoss requires at least one BranchProfile")
 
         self.branch_names: list[str] = [b.name for b in branches]
-        self.branch_ks: dict[str, int] = {
-            b.name: int(b.behavioral_rank) for b in branches
-        }
+        self.branch_ks: dict[str, int] = {b.name: int(b.behavioral_rank) for b in branches}
         self.branch_dims: dict[str, int] = {
             b.name: int(b.principal_components.shape[0]) for b in branches
         }
@@ -274,9 +272,7 @@ class F_ASDLoss(nn.Module):
         for i, b in enumerate(branches):
             V = b.principal_components[:, : int(b.behavioral_rank)].contiguous().float()
             self.register_buffer(f"V_{i}", V)
-        self._branch_index: dict[str, int] = {
-            name: i for i, name in enumerate(self.branch_names)
-        }
+        self._branch_index: dict[str, int] = {name: i for i, name in enumerate(self.branch_names)}
 
         # Projectors are lazily built; optionally pre-allocated from student_widths.
         self.projectors = nn.ModuleDict()
@@ -370,9 +366,7 @@ class F_ASDLoss(nn.Module):
             loss = loss * self.schedule.feature_weight(step_frac)
         return loss
 
-    def _compute_loss(
-        self, Z_s: Tensor, Z_t: Tensor, weights: dict[str, float]
-    ) -> Tensor:
+    def _compute_loss(self, Z_s: Tensor, Z_t: Tensor, weights: dict[str, float]) -> Tensor:
         parts = []
         if weights.get("gram", 0.0) > 0:
             parts.append(weights["gram"] * gram_distance(Z_s, Z_t))
@@ -422,13 +416,8 @@ class F_ASDLoss(nn.Module):
             new_V = b.principal_components[:, :new_rank].contiguous().float()
 
             if b.name in self._folded:
-                if (
-                    new_V.shape[0] == old.shape[0]
-                    and new_V.shape[1] >= old.shape[1]
-                ):
-                    old.copy_(
-                        new_V[:, : old.shape[1]].to(device=old.device, dtype=old.dtype)
-                    )
+                if new_V.shape[0] == old.shape[0] and new_V.shape[1] >= old.shape[1]:
+                    old.copy_(new_V[:, : old.shape[1]].to(device=old.device, dtype=old.dtype))
                 # Rank is locked for folded branches — don't touch branch_ks.
                 continue
 
@@ -466,7 +455,7 @@ class F_ASDLoss(nn.Module):
                 # Nothing learned yet → treat as folded if shapes match.
                 self._folded.add(name)
                 continue
-            W = self.projectors[key].weight.detach()   # orthogonal parametrization included
+            W = self.projectors[key].weight.detach()  # orthogonal parametrization included
             k = self.branch_ks[name]
             eye = torch.eye(k, device=W.device, dtype=W.dtype)
             if W.shape != (k, k) or not torch.allclose(W.T @ W, eye, atol=1e-4):

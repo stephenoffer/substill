@@ -112,9 +112,7 @@ def bootstrap_principal_angles(
             acc = accumulators[name]
             cov = acc.finalize()
             profile = svd.analyze(name, cov, source=activation_source)
-            per_layer_subspaces[name].append(
-                profile.principal_components.detach().cpu().clone()
-            )
+            per_layer_subspaces[name].append(profile.principal_components.detach().cpu().clone())
 
     out: dict[str, StabilityStats] = {}
     for name in layer_names:
@@ -208,9 +206,7 @@ def stability_adjusted_rank(
         angles = []
         for a in range(len(bases)):
             for b in range(a + 1, len(bases)):
-                ang = _principal_angles_deg(
-                    bases[a][:, :min_rank], bases[b][:, :min_rank]
-                )
+                ang = _principal_angles_deg(bases[a][:, :min_rank], bases[b][:, :min_rank])
                 if ang.numel() > 0:
                     angles.append(ang)
         angle_at_stable = float(torch.cat(angles).max().item()) if angles else 0.0

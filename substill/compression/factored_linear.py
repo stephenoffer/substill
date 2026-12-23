@@ -101,7 +101,7 @@ class FactoredLinear(nn.Module):
 
         # B: Kaiming-initialised core.
         self.B = nn.Parameter(torch.empty(k_out, k_in))
-        nn.init.kaiming_uniform_(self.B, a=5 ** 0.5)
+        nn.init.kaiming_uniform_(self.B, a=5**0.5)
 
         if bias:
             self.bias = nn.Parameter(torch.zeros(d_out))
@@ -185,9 +185,13 @@ class FactoredLinear(nn.Module):
                 f"V_out {V_out.shape} (expected first dim={d_out})"
             )
         m = cls(
-            d_in=d_in, d_out=d_out, k_in=k_in, k_out=k_out,
+            d_in=d_in,
+            d_out=d_out,
+            k_in=k_in,
+            k_out=k_out,
             bias=teacher_linear.bias is not None,
-            use_sparse_block=use_sparse_block, num_heads=num_heads,
+            use_sparse_block=use_sparse_block,
+            num_heads=num_heads,
         )
         with torch.no_grad():
             m.U_in.data.copy_(V_in)
@@ -353,7 +357,7 @@ class TeacherFactoredLinear(nn.Module):
         lin = nn.Linear(self.k_in, self.k_out, bias=self.b_T is not None).to(self.V_in.device)
         # linear: (k_out, k_in); conv1d: (k_in, k_out)
         W = self.effective_weight()
-        W_lin = W if self.layout == "linear" else W.T    # -> (k_out, k_in)
+        W_lin = W if self.layout == "linear" else W.T  # -> (k_out, k_in)
         if self.correction is not None:
             W_lin = W_lin + self.correction.dense().to(W_lin.dtype)
         lin.weight.data.copy_(W_lin.to(lin.weight.dtype))
@@ -425,9 +429,7 @@ class GatedFactoredLinear(nn.Module):
 
     def cost(self) -> Tensor:
         """Per-column parameter cost (``d_in + d_out`` for each of the ``k_in`` columns)."""
-        return torch.full(
-            (self.tfl.k_in,), float(self.tfl.d_in + self.tfl.d_out)
-        )
+        return torch.full((self.tfl.k_in,), float(self.tfl.d_in + self.tfl.d_out))
 
     def stiefel_parameters(self) -> list[nn.Parameter]:
         """Delegate to the inner factored linear (the gate is Euclidean, not Stiefel)."""
@@ -476,5 +478,9 @@ def stiefel_parameters_of(module: nn.Module) -> list[nn.Parameter]:
     return out
 
 
-__all__ = ["FactoredLinear", "TeacherFactoredLinear", "GatedFactoredLinear",
-           "stiefel_parameters_of"]
+__all__ = [
+    "FactoredLinear",
+    "TeacherFactoredLinear",
+    "GatedFactoredLinear",
+    "stiefel_parameters_of",
+]

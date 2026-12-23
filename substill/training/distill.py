@@ -52,9 +52,7 @@ def _apply_kd(
     return kd_loss(kind)(student_logits, teacher_logits, mask=mask, temperature=temperature)
 
 
-def _resolve_fold_frac(
-    schedule: Schedule | None, fold_after_frac: float | None
-) -> float:
+def _resolve_fold_frac(schedule: Schedule | None, fold_after_frac: float | None) -> float:
     """Pick the step-fraction at which to fold semi-orthogonal projectors.
 
     When Procrustes becomes the dominant objective, the projector is redundant
@@ -327,8 +325,7 @@ def distill(
                 contr_loss = torch.zeros((), device=device)
 
         total = (
-            alpha * task_loss + beta * sub_loss
-            + delta * kd_loss + contrastive_weight * contr_loss
+            alpha * task_loss + beta * sub_loss + delta * kd_loss + contrastive_weight * contr_loss
         )
 
         # DDR: add the global parameter-budget penalty on the soft column gates.
@@ -383,8 +380,8 @@ def distill(
         total.backward()
         if grad_clip is not None and grad_clip > 0.0:
             torch.nn.utils.clip_grad_norm_(
-                [p for p in student.parameters() if p.requires_grad] +
-                [p for p in loss_fn.parameters() if p.requires_grad],
+                [p for p in student.parameters() if p.requires_grad]
+                + [p for p in loss_fn.parameters() if p.requires_grad],
                 grad_clip,
             )
         optimizer.step()
@@ -478,13 +475,15 @@ def distill(
             and step % reabsorb_every_steps == 0
             and reabsorb_template == "gpt2"
         ):
-            calib = _collect_reabsorb_calib(
-                train_loader, reabsorb_calib_batches, device
-            )
+            calib = _collect_reabsorb_calib(train_loader, reabsorb_calib_batches, device)
             try:
                 new_profile = reabsorb_gpt2(
-                    teacher, student, profile, calib,
-                    optimizer=optimizer, device=device,
+                    teacher,
+                    student,
+                    profile,
+                    calib,
+                    optimizer=optimizer,
+                    device=device,
                 )
                 loss_fn.refresh_from_profile(new_profile)
                 profile = new_profile
@@ -502,11 +501,14 @@ def distill(
         # coarse cadence, and log the soft rank budget so its convergence is visible.
         if rank_controller is not None and step > 0 and step % eval_every == 0:
             rank_controller.anneal_temperature(rank_anneal)
-            history.append({
-                "stage": "diff_rank", "step": step,
-                "expected_params": float(rank_controller.expected_params().item()),
-                "budget_loss": float(budget_loss.detach().item()),
-            })
+            history.append(
+                {
+                    "stage": "diff_rank",
+                    "step": step,
+                    "expected_params": float(rank_controller.expected_params().item()),
+                    "budget_loss": float(budget_loss.detach().item()),
+                }
+            )
 
         if val_loader is not None and step > 0 and step % eval_every == 0:
             ppl = _eval_ppl(student, val_loader, device)
@@ -525,9 +527,7 @@ def distill(
         )
         history.append({"stage": "quantize_student", "replaced": report.replaced})
         if qad_steps > 0:
-            qad = qad_finetune(
-                student, teacher, train_loader, steps=qad_steps, device=device
-            )
+            qad = qad_finetune(student, teacher, train_loader, steps=qad_steps, device=device)
             history.append({"stage": "qad_finetune", **qad})
 
     teacher_metric = None

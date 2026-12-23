@@ -192,9 +192,7 @@ class QuantizedLinear(nn.Module):
             )
         else:
             self.register_buffer("protected_idx", torch.zeros(0, dtype=torch.long))
-            self.protected_weight = nn.Parameter(
-                torch.zeros(out_features, 0), requires_grad=False
-            )
+            self.protected_weight = nn.Parameter(torch.zeros(out_features, 0), requires_grad=False)
 
     def quantized_weight(self) -> Tensor:
         """Apply per-group fake-quant (STE) to ``fp_weight``, then patch protected cols."""
@@ -280,8 +278,10 @@ def quantize_student(
         # intentionally skipped; users can opt in by unlisting them.
         if isinstance(module, nn.Linear):
             targets.append((name, module))
-        elif hasattr(module, "nf") and hasattr(module, "weight") and not isinstance(
-            module, nn.Linear
+        elif (
+            hasattr(module, "nf")
+            and hasattr(module, "weight")
+            and not isinstance(module, nn.Linear)
         ):
             # GPT-2 Conv1D
             targets.append((name, module))
@@ -384,9 +384,7 @@ def qad_finetune(
     directly — so this loop transparently updates the bulk of the quantized
     weights along with bias / protected_weight / embeddings / LN.
     """
-    trainable = [
-        p for p in student.parameters() if p.requires_grad
-    ]
+    trainable = [p for p in student.parameters() if p.requires_grad]
     if not trainable:
         return {"final_loss": float("nan")}
     opt = torch.optim.AdamW(trainable, lr=lr)

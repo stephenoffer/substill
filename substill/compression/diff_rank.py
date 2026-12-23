@@ -24,6 +24,7 @@ Usage::
 Bases are assumed ordered by descending importance (eigenvalue), so a hardened
 gate yields a contiguous top-r prefix in practice.
 """
+
 from __future__ import annotations
 
 import torch

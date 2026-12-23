@@ -10,13 +10,19 @@ import pytest
 import torch
 
 
-def tiny_gpt2(*, vocab=64, positions=16, n_embd=32, n_layer=2, n_head=4, n_inner=None,
-              pad_token_id=0):
+def tiny_gpt2(
+    *, vocab=64, positions=16, n_embd=32, n_layer=2, n_head=4, n_inner=None, pad_token_id=0
+):
     """A small ``GPT2LMHeadModel``; skips the calling test when transformers is missing."""
     transformers = pytest.importorskip("transformers")
-    cfg = transformers.GPT2Config(vocab_size=vocab, n_positions=positions, n_embd=n_embd,
-                                  n_layer=n_layer, n_head=n_head,
-                                  n_inner=4 * n_embd if n_inner is None else n_inner)
+    cfg = transformers.GPT2Config(
+        vocab_size=vocab,
+        n_positions=positions,
+        n_embd=n_embd,
+        n_layer=n_layer,
+        n_head=n_head,
+        n_inner=4 * n_embd if n_inner is None else n_inner,
+    )
     if pad_token_id is not None:
         cfg.pad_token_id = pad_token_id
     return transformers.GPT2LMHeadModel(cfg)

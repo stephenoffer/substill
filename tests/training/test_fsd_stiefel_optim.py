@@ -141,7 +141,7 @@ def test_stiefel_adam_handles_mixed_param_groups():
 
     for _ in range(50):
         opt.zero_grad()
-        loss = (U.pow(2).sum() + w.pow(2).sum())
+        loss = U.pow(2).sum() + w.pow(2).sum()
         loss.backward()
         opt.step()
 

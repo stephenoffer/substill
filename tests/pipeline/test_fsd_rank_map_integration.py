@@ -40,12 +40,15 @@ class _FakeTeacherConfig:
 
 def test_rank_map_overrides_residual_branch():
     """A rank_map entry for the residual branch should override its stored rank."""
-    profile = _FakeProfile(branches=[
-        _FakeBranch("transformer.h.0.block.residual", "block.residual", 256),
-    ])
+    profile = _FakeProfile(
+        branches=[
+            _FakeBranch("transformer.h.0.block.residual", "block.residual", 256),
+        ]
+    )
     cfg = _FakeTeacherConfig()
     out = profile_to_student_config(
-        profile, teacher_config=cfg,
+        profile,
+        teacher_config=cfg,
         rank_map={"transformer.h.0.block.residual": 64},
     )
     # hidden_size should be derived from the overridden rank, not 256.
@@ -55,11 +58,13 @@ def test_rank_map_overrides_residual_branch():
 def test_rank_map_overrides_ffn_branches():
     """rank_map override should take effect on FFN intermediate, subject to the
     intermediate >= hidden floor in width_pruner."""
-    profile = _FakeProfile(branches=[
-        _FakeBranch("h.0.ffn.up", "ffn.up", 1024),
-        _FakeBranch("h.0.ffn.gate", "ffn.gate", 1024),
-        _FakeBranch("h.0.block.residual", "block.residual", 64),
-    ])
+    profile = _FakeProfile(
+        branches=[
+            _FakeBranch("h.0.ffn.up", "ffn.up", 1024),
+            _FakeBranch("h.0.ffn.gate", "ffn.gate", 1024),
+            _FakeBranch("h.0.block.residual", "block.residual", 64),
+        ]
+    )
     cfg = _FakeTeacherConfig()
     # Without rank_map: hidden ~ 64, intermediate ~ 1024.
     out_no_map = profile_to_student_config(profile, teacher_config=cfg)
@@ -67,7 +72,8 @@ def test_rank_map_overrides_ffn_branches():
     # With rank_map dropping FFN: hidden=64, intermediate=512 (overridden),
     # subject to min_hidden=64 and head_multiple=8 rounding.
     out_with_map = profile_to_student_config(
-        profile, teacher_config=cfg,
+        profile,
+        teacher_config=cfg,
         rank_map={"h.0.ffn.up": 512, "h.0.ffn.gate": 512, "h.0.block.residual": 64},
     )
     # FFN override should reduce intermediate from 1024 to 512.
@@ -78,14 +84,17 @@ def test_rank_map_overrides_ffn_branches():
 
 def test_rank_map_uses_branch_default_when_unset():
     """If a branch is missing from rank_map, behavioral_rank is used."""
-    profile = _FakeProfile(branches=[
-        _FakeBranch("h.0.block.residual", "block.residual", 192),
-        _FakeBranch("h.0.attn.q", "attn.q", 192),
-    ])
+    profile = _FakeProfile(
+        branches=[
+            _FakeBranch("h.0.block.residual", "block.residual", 192),
+            _FakeBranch("h.0.attn.q", "attn.q", 192),
+        ]
+    )
     cfg = _FakeTeacherConfig()
     # Rank-map covers only attn.q; residual falls back to behavioral_rank=192.
     out = profile_to_student_config(
-        profile, teacher_config=cfg,
+        profile,
+        teacher_config=cfg,
         rank_map={"h.0.attn.q": 64},
     )
     # hidden_size is driven by residual = 192 (fallback).
@@ -99,15 +108,21 @@ def test_rank_map_disables_arch_multiplier():
     Without rank_map: arch_multiplier=2.0 doubles the hidden_size.
     With rank_map: arch_multiplier should not scale further.
     """
-    profile = _FakeProfile(branches=[
-        _FakeBranch("h.0.block.residual", "block.residual", 64),
-    ])
+    profile = _FakeProfile(
+        branches=[
+            _FakeBranch("h.0.block.residual", "block.residual", 64),
+        ]
+    )
     cfg = _FakeTeacherConfig()
     out_no_map = profile_to_student_config(
-        profile, teacher_config=cfg, arch_multiplier=2.0,
+        profile,
+        teacher_config=cfg,
+        arch_multiplier=2.0,
     )
     out_with_map = profile_to_student_config(
-        profile, teacher_config=cfg, arch_multiplier=2.0,
+        profile,
+        teacher_config=cfg,
+        arch_multiplier=2.0,
         rank_map={"h.0.block.residual": 64},
     )
     # With rank_map, scaling is disabled — hidden_size should equal the rank,
@@ -122,7 +137,12 @@ def test_build_student_consumes_rank_map_end_to_end():
     from transformers import GPT2Config, GPT2LMHeadModel
 
     teacher_cfg = GPT2Config(
-        vocab_size=128, n_embd=64, n_layer=2, n_head=4, n_inner=128, n_positions=64,
+        vocab_size=128,
+        n_embd=64,
+        n_layer=2,
+        n_head=4,
+        n_inner=128,
+        n_positions=64,
     )
     teacher = GPT2LMHeadModel(teacher_cfg)
 
@@ -138,14 +158,38 @@ def test_build_student_consumes_rank_map_end_to_end():
         module_path: str = ""
 
     branches = [
-        B("transformer.h.0.block.residual", "block.residual", 64,
-          torch.eye(64), torch.ones(64), module_path="transformer.h.0"),
-        B("transformer.h.1.block.residual", "block.residual", 64,
-          torch.eye(64), torch.ones(64), module_path="transformer.h.1"),
-        B("transformer.h.0.ffn.up", "ffn.up", 128,
-          torch.eye(128), torch.ones(128), module_path="transformer.h.0.mlp.c_fc"),
-        B("transformer.h.1.ffn.up", "ffn.up", 128,
-          torch.eye(128), torch.ones(128), module_path="transformer.h.1.mlp.c_fc"),
+        B(
+            "transformer.h.0.block.residual",
+            "block.residual",
+            64,
+            torch.eye(64),
+            torch.ones(64),
+            module_path="transformer.h.0",
+        ),
+        B(
+            "transformer.h.1.block.residual",
+            "block.residual",
+            64,
+            torch.eye(64),
+            torch.ones(64),
+            module_path="transformer.h.1",
+        ),
+        B(
+            "transformer.h.0.ffn.up",
+            "ffn.up",
+            128,
+            torch.eye(128),
+            torch.ones(128),
+            module_path="transformer.h.0.mlp.c_fc",
+        ),
+        B(
+            "transformer.h.1.ffn.up",
+            "ffn.up",
+            128,
+            torch.eye(128),
+            torch.ones(128),
+            module_path="transformer.h.1.mlp.c_fc",
+        ),
     ]
 
     @dataclass
@@ -167,7 +211,10 @@ def test_build_student_consumes_rank_map_end_to_end():
         "transformer.h.1.ffn.up": 96,
     }
     student = build_student(
-        teacher, profile, absorbed_init=False, template="gpt2",
+        teacher,
+        profile,
+        absorbed_init=False,
+        template="gpt2",
         rank_map=rank_map,
     )
     # hidden floors at min_hidden=64; FFN intermediate respects override at 96.
@@ -177,15 +224,22 @@ def test_build_student_consumes_rank_map_end_to_end():
 
 def test_rank_map_none_preserves_legacy_behavior():
     """When rank_map=None, the function behaves identically to the pre-change version."""
-    profile = _FakeProfile(branches=[
-        _FakeBranch("h.0.block.residual", "block.residual", 128),
-    ])
+    profile = _FakeProfile(
+        branches=[
+            _FakeBranch("h.0.block.residual", "block.residual", 128),
+        ]
+    )
     cfg = _FakeTeacherConfig()
     out_no_map = profile_to_student_config(
-        profile, teacher_config=cfg, arch_multiplier=1.0, rank_map=None,
+        profile,
+        teacher_config=cfg,
+        arch_multiplier=1.0,
+        rank_map=None,
     )
     out_legacy = profile_to_student_config(
-        profile, teacher_config=cfg, arch_multiplier=1.0,  # no rank_map kwarg
+        profile,
+        teacher_config=cfg,
+        arch_multiplier=1.0,  # no rank_map kwarg
     )
     assert out_no_map.hidden_size == out_legacy.hidden_size
     assert out_no_map.intermediate_size == out_legacy.intermediate_size

@@ -22,6 +22,7 @@ Every arm shares the student architecture, the gamma fold, the RMS gain correcti
 intermediate basis, the optimizer, the data order, and the seed. Only the residual basis
 `V` differs.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -41,6 +42,7 @@ def _disable_triton_overrides() -> None:
     falls back to the eager matmul -- same numerics, no codegen."""
     try:
         from torch._native import registry
+
         registry.deregister_op_overrides(disable_dsl_names="triton")
     except Exception:  # noqa: BLE001 -- older torch, or no override registry
         pass
@@ -74,12 +76,12 @@ def load(args):
     raw = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1")
 
     def chunk(split):
-        ids = tok("\n".join(t for t in raw[split]["text"] if t.strip()),
-                  return_tensors="pt").input_ids[0]
+        ids = tok(
+            "\n".join(t for t in raw[split]["text"] if t.strip()), return_tensors="pt"
+        ).input_ids[0]
         n = ids.numel() // args.seq_len
         ids = ids[: n * args.seq_len].view(n, args.seq_len)
-        return [{"input_ids": ids[i:i + args.batch_size]}
-                for i in range(0, n, args.batch_size)]
+        return [{"input_ids": ids[i : i + args.batch_size]} for i in range(0, n, args.batch_size)]
 
     return teacher, chunk("train"), chunk("validation")[: args.eval_batches]
 
@@ -99,10 +101,13 @@ def interm_bases(teacher, calib, interm, device):
     def mk(li):
         def hook(_m, inp, _o):
             acc[li] += (inp[0].detach().double() ** 2).reshape(-1, d_int).sum(0)
+
         return hook
 
-    hooks = [layer.mlp.down_proj.register_forward_hook(mk(li))
-             for li, layer in enumerate(teacher.model.layers)]
+    hooks = [
+        layer.mlp.down_proj.register_forward_hook(mk(li))
+        for li, layer in enumerate(teacher.model.layers)
+    ]
     for b in calib:
         teacher(input_ids=b["input_ids"].to(device))
         n += b["input_ids"].numel()
@@ -150,10 +155,13 @@ def main():
     t_ppl = eval_ppl(teacher, val, args.device)
     t_params = sum(p.numel() for p in teacher.parameters())
     c = teacher.config
-    print(f"teacher {args.teacher}: PPL={t_ppl:.2f}  params={t_params:,}  "
-          f"hidden={c.hidden_size} layers={c.num_hidden_layers} heads={c.num_attention_heads} "
-          f"head_dim={c.hidden_size // c.num_attention_heads}  norm=RMSNorm  "
-          f"tied={c.tie_word_embeddings}\n", flush=True)
+    print(
+        f"teacher {args.teacher}: PPL={t_ppl:.2f}  params={t_params:,}  "
+        f"hidden={c.hidden_size} layers={c.num_hidden_layers} heads={c.num_attention_heads} "
+        f"head_dim={c.hidden_size // c.num_attention_heads}  norm=RMSNorm  "
+        f"tied={c.tie_word_embeddings}\n",
+        flush=True,
+    )
 
     folded = gamma_fold_llama(teacher).to(args.device).eval()
     calib = train[: args.calib_batches]
@@ -162,8 +170,11 @@ def main():
 
     # energy of the dominant residual coordinate -- the GPT-2 number to compare against
     dg = S.diagonal()
-    print(f"residual stream: top-1 coordinate = {dg.max() / dg.sum() * 100:.1f}% of variance, "
-          f"max/median = {dg.max() / dg.median():.0f}x   (GPT-2: 73.7%, 9136x)\n", flush=True)
+    print(
+        f"residual stream: top-1 coordinate = {dg.max() / dg.sum() * 100:.1f}% of variance, "
+        f"max/median = {dg.max() / dg.median():.0f}x   (GPT-2: 73.7%, 9136x)\n",
+        flush=True,
+    )
 
     M = llama_logit_metric(folded).to(args.device)
 
@@ -182,8 +193,9 @@ def main():
         for seed in args.seeds:
             args.seed = seed
             torch.manual_seed(seed)
-            st = build_narrow_llama(folded, args.hidden, args.interm,
-                                    args.n_head, args.n_kv).to(args.device)
+            st = build_narrow_llama(folded, args.hidden, args.interm, args.n_head, args.n_kv).to(
+                args.device
+            )
             absorb_llama(folded, st, V, E, norm_gain=gain)
             sp = sum(p.numel() for p in st.parameters())
             ip = eval_ppl(st.eval(), val, args.device)
@@ -191,28 +203,58 @@ def main():
                 p.requires_grad_(True)
             t0 = time.time()
             torch.manual_seed(seed)
-            distill(folded, st, train, args, args.device, kd="forward_kl",
-                    feat=0.0, V=None, Mk=None, steps=args.steps)
+            distill(
+                folded,
+                st,
+                train,
+                args,
+                args.device,
+                kd="forward_kl",
+                feat=0.0,
+                V=None,
+                Mk=None,
+                steps=args.steps,
+            )
             fp = eval_ppl(st, val, args.device)
-            print(f"basis={basis:<11} seed={seed}  var={retained:.3f} logit_err={logit_err:.4f} "
-                  f"params={sp/1e6:.1f}M ({t_params/sp:.2f}x)  init={ip:>12,.1f}  "
-                  f"final={fp:>8.2f}  ({time.time()-t0:.0f}s)", flush=True)
-            rows.append({"basis": basis, "seed": seed, "params": sp, "var_retained": retained,
-                         "logit_err": logit_err, "rms_gain": gain,
-                         "init_ppl": ip, "final_ppl": fp})
+            print(
+                f"basis={basis:<11} seed={seed}  var={retained:.3f} logit_err={logit_err:.4f} "
+                f"params={sp / 1e6:.1f}M ({t_params / sp:.2f}x)  init={ip:>12,.1f}  "
+                f"final={fp:>8.2f}  ({time.time() - t0:.0f}s)",
+                flush=True,
+            )
+            rows.append(
+                {
+                    "basis": basis,
+                    "seed": seed,
+                    "params": sp,
+                    "var_retained": retained,
+                    "logit_err": logit_err,
+                    "rms_gain": gain,
+                    "init_ppl": ip,
+                    "final_ppl": fp,
+                }
+            )
             del st
             torch.cuda.empty_cache()
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps(
-        {"teacher": args.teacher, "teacher_ppl": t_ppl, "teacher_params": t_params,
-         "top1_variance_share": float(dg.max() / dg.sum()), "args": vars(args),
-         "rows": rows}, indent=2))
+    Path(args.output).write_text(
+        json.dumps(
+            {
+                "teacher": args.teacher,
+                "teacher_ppl": t_ppl,
+                "teacher_params": t_params,
+                "top1_variance_share": float(dg.max() / dg.sum()),
+                "args": vars(args),
+                "rows": rows,
+            },
+            indent=2,
+        )
+    )
 
     print("\n" + "=" * 76)
     ppl_hdr = f"final PPL (n={len(args.seeds)})"
-    print(f"{'residual basis':<13}{'var kept':>10}{'logit err':>11}{'init PPL':>15}"
-          f"{ppl_hdr:>23}")
+    print(f"{'residual basis':<13}{'var kept':>10}{'logit err':>11}{'init PPL':>15}{ppl_hdr:>23}")
     print("-" * 76)
     for basis in args.bases:
         v = [r["final_ppl"] for r in rows if r["basis"] == basis]
@@ -220,8 +262,10 @@ def main():
         vr = [r["var_retained"] for r in rows if r["basis"] == basis][0]
         le = [r["logit_err"] for r in rows if r["basis"] == basis][0]
         sd = stats.stdev(v) if len(v) > 1 else 0.0
-        print(f"{basis:<13}{vr:>10.3f}{le:>11.4f}{stats.mean(i):>15,.0f}"
-              f"{stats.mean(v):>16.2f} +/- {sd:<5.2f}")
+        print(
+            f"{basis:<13}{vr:>10.3f}{le:>11.4f}{stats.mean(i):>15,.0f}"
+            f"{stats.mean(v):>16.2f} +/- {sd:<5.2f}"
+        )
     print(f"\nteacher PPL={t_ppl:.2f}\nwrote {args.output}")
 
 

@@ -25,6 +25,7 @@ Usage::
 
     python -m scripts.analysis.lrd_stats results_a.json results_b.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -44,7 +45,7 @@ def welch(a: list[float], b: list[float]) -> tuple[float, float, float]:
     if se2 <= 0:
         return float("inf"), float(na + nb - 2), 0.0
     t = (ma - mb) / math.sqrt(se2)
-    dof = se2 ** 2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))
+    dof = se2**2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))
     return t, dof, 2 * _student_sf(abs(t), dof)
 
 
@@ -134,18 +135,24 @@ def compare(base: list[float], new: list[float], base_name="pca", new_name="lrd"
     tstar = (lo_t + hi_t) / 2
 
     print(f"\n  difference   {diff:+.2f} PPL  ({100 * diff / mb:+.1f}%)")
-    print(f"  95% CI       [{diff - tstar * se:+.2f}, {diff + tstar * se:+.2f}]  "
-          f"(Welch, dof={dof:.1f})")
+    print(
+        f"  95% CI       [{diff - tstar * se:+.2f}, {diff + tstar * se:+.2f}]  "
+        f"(Welch, dof={dof:.1f})"
+    )
     print(f"  Welch t      t={t:.2f}, p={p:.3f}")
     p1, floor = exact_perm_p(new, base)
     sep = max(new) < min(base) or max(base) < min(new)
-    print(f"  exact perm   one-sided p={p1:.3f}   (design floor {floor:.3f} at "
-          f"n={nn} vs {nb_}: no result can beat it)")
+    print(
+        f"  exact perm   one-sided p={p1:.3f}   (design floor {floor:.3f} at "
+        f"n={nn} vs {nb_}: no result can beat it)"
+    )
     print(f"  separation   {'complete' if sep else 'overlapping'}")
     if p1 <= floor + 1e-9 and sep:
-        print(f"\n  Note: complete separation. That is the strongest outcome this design "
-              f"admits,\n  and it is worth one-sided p={floor:.2f} -- not a 'sigma' count. "
-              f"To claim more, raise n.")
+        print(
+            f"\n  Note: complete separation. That is the strongest outcome this design "
+            f"admits,\n  and it is worth one-sided p={floor:.2f} -- not a 'sigma' count. "
+            f"To claim more, raise n."
+        )
 
 
 def main():

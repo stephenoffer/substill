@@ -24,8 +24,9 @@ def tiny_resnet(num_classes: int = 10) -> ResNet:
 
 def synthetic_loader(n: int, batch: int = 4, num_classes: int = 10) -> list[tuple]:
     torch.manual_seed(1)
-    return [(torch.randn(batch, 3, 32, 32), torch.randint(0, num_classes, (batch,)))
-            for _ in range(n)]
+    return [
+        (torch.randn(batch, 3, 32, 32), torch.randint(0, num_classes, (batch,))) for _ in range(n)
+    ]
 
 
 def count_params(model: torch.nn.Module) -> int:
@@ -38,14 +39,21 @@ def main() -> None:
     student, info = build_resnet_student(teacher, scores, width_ratio=0.5)
 
     out = distill_classifier(
-        teacher, student, synthetic_loader(6), total_steps=6, lr=1e-3,
-        generative_kd="forward_kl", val_loader=synthetic_loader(2), log_every=0,
+        teacher,
+        student,
+        synthetic_loader(6),
+        total_steps=6,
+        lr=1e-3,
+        generative_kd="forward_kl",
+        val_loader=synthetic_loader(2),
+        log_every=0,
     )
 
     print(f"teacher parameters: {count_params(teacher):>10,}")
     print(f"student parameters: {count_params(student):>10,}")
-    print(f"bottlenecks narrowed: {sum(v['s_width'] < v['width'] for v in info.values())}"
-          f"/{len(info)}")
+    print(
+        f"bottlenecks narrowed: {sum(v['s_width'] < v['width'] for v in info.values())}/{len(info)}"
+    )
     print(f"student top-1 after {len(out['history'])} steps: {out['student_top1']:.3f}")
 
 
