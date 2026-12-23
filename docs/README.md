@@ -32,7 +32,6 @@ python -m sphinx -b html docs docs/_build/html   # open docs/_build/html/index.h
 
 | file | what it is |
 |---|---|
-| [adding_architectures.md](adding_architectures.md) | Supporting a new model family via `ArchitectureSpec` (FSD/CPSD path) |
 | [legacy/cpsd.md](legacy/cpsd.md) | The earlier CPSD system behind `FSDPipeline`. Tables unverified; see `init_findings.md` |
 | [legacy/](legacy/) | Earlier F-ASD method docs (`algorithm.md`, `quickstart.md`) |
 | [archive/](archive/) | Project status snapshots and history (`report.md`, `handoff.md`, `v9_status_and_resumption.md`) |

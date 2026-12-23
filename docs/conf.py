@@ -29,7 +29,6 @@ exclude_patterns = [
     "Thumbs.db",
     ".DS_Store",
     "README.md",          # the GitHub-facing docs index; the site uses index.md
-    "adding_architectures.md",  # legacy FSD/CPSD extension how-to
     "legacy/**",  # earlier F-ASD and CPSD method docs (unverified numbers)
     "archive/**",  # project status snapshots and history
 ]

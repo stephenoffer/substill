@@ -78,16 +78,21 @@ def skew_kl(
     mask: Tensor | None = None,
     temperature: float = 1.0,
 ) -> Tensor:
-    """DistiLLM's skew KL.
+    """Skew KL against a teacher-student mixture (after DistiLLM).
 
-    The skewed target is ``alpha * p_t + (1 - alpha) * p_s`` by
-    default. Two directions are supported:
+    The skewed target is ``alpha * p_t + (1 - alpha) * p_s``: **``alpha`` is the teacher's
+    weight in the mixture.** Two directions are supported:
 
     ``"student_to_mix"`` (default)
-        ``KL(p_s || alpha * p_t + (1 - alpha) * p_s)``. Mode-seeking,
-        bounded.
+        ``KL(p_s || alpha * p_t + (1 - alpha) * p_s)``. Mode-seeking, and bounded by
+        ``log(1 / (1 - alpha))`` per token.
     ``"teacher_to_mix"``
         ``KL(p_t || alpha * p_t + (1 - alpha) * p_s)``. Mass-covering.
+
+    Mind the bound: at the default ``alpha=0.1`` the loss can never exceed about 0.105, so it
+    gives a weak training signal. DistiLLM's skew reverse KL puts 0.9 on the teacher, which is
+    ``alpha=0.9`` here. The default is kept as it is because ``distill()`` and ``FSDPipeline``
+    use it and their recorded results depend on it.
     """
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")

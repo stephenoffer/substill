@@ -152,6 +152,10 @@ result = pipe.run(calib_loader, train_loader)
 student = pipe.student
 ```
 
+To profile a model family autodetection doesn't recognize, pass the branches yourself with
+`substill.profile(model, loader, branches=[substill.BranchSpec(...)])`, or register a detector
+with {func}`~substill.register_detector`.
+
 The lower-level stages remain public for custom pipelines: {func}`~substill.profile`,
 {func}`~substill.build_student`, {func}`~substill.distill`, and the basis-invariant
 {class}`~substill.F_ASDLoss`.
