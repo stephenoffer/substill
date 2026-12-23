@@ -17,7 +17,7 @@ import torch.nn as nn
 
 # The trainer script is intended to be run as a module; for testing we add it
 # to sys.path so we can import its helpers directly.
-SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts" / "fsd"
+SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts" / "archive" / "fsd"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
 # Import the helpers we want to test.

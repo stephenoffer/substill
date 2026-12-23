@@ -3,7 +3,7 @@
 Validates the integration that fixes the GQA disjoint-basis bug (builders.py:483-485):
 the re-init runs with correct shapes and yields finite output. (Whether it beats the
 disjoint baseline on PPL is an empirical question tested at real scale on a pretrained
-GQA model — see scripts/cpsd/cpsd_cpi_init_eval.py.)
+GQA model — see scripts/archive/cpsd/cpsd_cpi_init_eval.py.)
 """
 
 from __future__ import annotations

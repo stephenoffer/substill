@@ -42,15 +42,15 @@ This document describes what has been built in the FSD rebuild, what is tested, 
 - [fasd/training/stiefel_optim.py](../../fasd/training/stiefel_optim.py) — `StiefelAdam` with Cayley retraction + Adafactor + reorthogonalisation, `stiefel_param_groups` helper ([test](../../tests/test_fsd_stiefel_optim.py))
 - Extensions to [fasd/losses/generative_kd.py](../../fasd/losses/generative_kd.py): `adaptive_skew_kl`, `unified_token_weights`, `PlateauDetector` ([test](../../tests/test_fsd_adaptive_objective.py))
 - Extensions to [fasd/compression/width_pruner.py](../../fasd/compression/width_pruner.py) and [fasd/builders.py](../../fasd/builders.py): `rank_map=` kwarg threading ([test](../../tests/test_fsd_rank_map_integration.py))
-- Pipeline helpers in [scripts/fsd/distill_llama32_fsd.py](../../scripts/fsd/distill_llama32_fsd.py): `inject_sparse_blocks`, `write_student_arch_json` ([test](../../tests/test_fsd_pipeline_helpers.py))
-- [scripts/fsd/fsd_headline_experiment.py](../../scripts/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke; produced the report numbers (no test, run-to-completion script)
+- Pipeline helpers in [scripts/archive/fsd/distill_llama32_fsd.py](../../scripts/archive/fsd/distill_llama32_fsd.py): `inject_sparse_blocks`, `write_student_arch_json` ([test](../../tests/test_fsd_pipeline_helpers.py))
+- [scripts/archive/fsd/fsd_headline_experiment.py](../../scripts/archive/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke; produced the report numbers (no test, run-to-completion script)
 
 ### Scripts
 
-- [scripts/fsd/distill_llama32_fsd.py](../../scripts/fsd/distill_llama32_fsd.py) — main FSD training script, all pillars composable via flags
-- [scripts/repro_baselines/](../../scripts/repro_baselines/) — matched-architecture reproductions of vanilla KD, DistiLLM, MiniLLM, GKD
-- [scripts/fsd/eval_harness.py](../../scripts/fsd/eval_harness.py) — lm-evaluation-harness wrapper for headline zero-shot suite
-- [scripts/fsd/fsd_ablation_grid.py](../../scripts/fsd/fsd_ablation_grid.py) — pillar ablation grid driver (cumulative ladder by default; `--full-grid` for 2^7 cross-product)
+- [scripts/archive/fsd/distill_llama32_fsd.py](../../scripts/archive/fsd/distill_llama32_fsd.py) — main FSD training script, all pillars composable via flags
+- [scripts/archive/repro_baselines/](../../scripts/archive/repro_baselines/) — matched-architecture reproductions of vanilla KD, DistiLLM, MiniLLM, GKD
+- [scripts/archive/fsd/eval_harness.py](../../scripts/archive/fsd/eval_harness.py) — lm-evaluation-harness wrapper for headline zero-shot suite
+- [scripts/archive/fsd/fsd_ablation_grid.py](../../scripts/archive/fsd/fsd_ablation_grid.py) — pillar ablation grid driver (cumulative ladder by default; `--full-grid` for 2^7 cross-product)
 
 ## Pillar architecture summary
 
@@ -72,7 +72,7 @@ This is the compute-deferred half. Code is ready; user provides H100×4-8.
 
 ```bash
 cd neural_distill
-python scripts/fsd/distill_llama32_fsd.py \
+python scripts/archive/fsd/distill_llama32_fsd.py \
     --teacher gpt2-medium \
     --corpus wikitext \
     --student-target-params 100_000_000 \
@@ -89,7 +89,7 @@ Verifies that all pillars compose, build_student → train_loop → save_run run
 ### Step 2 — pillar ablation on GPT-2 dev (~12-24 hours, 1 GPU)
 
 ```bash
-python scripts/fsd/fsd_ablation_grid.py \
+python scripts/archive/fsd/fsd_ablation_grid.py \
     --teacher gpt2-medium \
     --corpus wikitext \
     --tokens-per-rung 100_000_000 \
@@ -111,7 +111,7 @@ For each of the four in-house baselines:
 
 ```bash
 # 1. Run FSD first to lock the student architecture.
-HF_TOKEN=... python scripts/fsd/distill_llama32_fsd.py \
+HF_TOKEN=... python scripts/archive/fsd/distill_llama32_fsd.py \
     --teacher meta-llama/Llama-3.2-3B \
     --student-target-params 1.2e9 \
     --tokens-per-rung 10_000_000_000 \
@@ -124,7 +124,7 @@ HF_TOKEN=... python scripts/fsd/distill_llama32_fsd.py \
 # "Known TODO" below).
 
 # 2. Run each baseline against the same architecture.
-HF_TOKEN=... python scripts/repro_baselines/distillm_llama32.py \
+HF_TOKEN=... python scripts/archive/repro_baselines/distillm_llama32.py \
     --teacher meta-llama/Llama-3.2-3B \
     --student-config runs/fsd_llama32_3b_to_1b_10B_seed0/student_arch.json \
     --tokens-per-rung 10_000_000_000 \
@@ -138,7 +138,7 @@ Repeat for seeds 1, 2 and at the 5B / 20B token budgets.
 ### Step 4 — eval
 
 ```bash
-python scripts/fsd/eval_harness.py \
+python scripts/archive/fsd/eval_harness.py \
     --runs 'runs/*_llama32_*_seed*' \
     --tokenizer meta-llama/Llama-3.2-3B \
     --tasks hellaswag,arc_easy,arc_challenge,piqa,winogrande,mmlu,lambada_openai,openbookqa,boolq \

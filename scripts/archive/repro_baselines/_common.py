@@ -6,7 +6,7 @@ This makes the headline comparison apples-to-apples.
 
 Use case::
 
-    from scripts.repro_baselines._common import (
+    from scripts.archive.repro_baselines._common import (
         BaselineArgs, load_teacher_and_tokenizer, load_corpus, build_matched_student,
         train_loop, save_run,
     )

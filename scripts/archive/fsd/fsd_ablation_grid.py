@@ -17,7 +17,7 @@ previous), not the full 2^7 cross-product. Use ``--full-grid`` for the latter.
 
 Usage::
 
-    python scripts/fsd/fsd_ablation_grid.py \
+    python scripts/archive/fsd/fsd_ablation_grid.py \
         --teacher gpt2-medium \
         --corpus wikitext \
         --tokens-per-rung 100_000_000 \

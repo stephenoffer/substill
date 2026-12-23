@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Submit the CPSD validation matrix as independent small-GPU (A10G) Anyscale jobs.
 #
-# Each job runs scripts/fsd/fsd_headline_experiment.py for ONE (compression x seed) cell,
+# Each job runs scripts/archive/fsd/fsd_headline_experiment.py for ONE (compression x seed) cell,
 # training the baseline + novel variants head-to-head on GPT-2 + WikiText-2:
 #   r2_fasd            absorbed init + KD            (F-ASD baseline)
 #   r3_fsd_kd_stiefel  RR-Norm Q trained on Stiefel  (FSD baseline)
@@ -12,8 +12,8 @@
 # compression? Results -> $ANYSCALE_ARTIFACT_STORAGE/cpsd/$TAG/c<C>_s<SEED>.json
 #
 # Usage:
-#   TAG=cpsd-v1 bash scripts/cpsd/cpsd_experiment_submit.sh
-#   CANARY=1 TAG=cpsd-canary bash scripts/cpsd/cpsd_experiment_submit.sh   # 1 quick job
+#   TAG=cpsd-v1 bash scripts/archive/cpsd/cpsd_experiment_submit.sh
+#   CANARY=1 TAG=cpsd-canary bash scripts/archive/cpsd/cpsd_experiment_submit.sh   # 1 quick job
 set -eo pipefail
 
 TAG="${TAG:-cpsd-v1}"
@@ -59,7 +59,7 @@ for C in "${COMP_ARR[@]}"; do
       --env "HF_HOME=/mnt/cluster_storage/hf" \
       --env "PYTHONUNBUFFERED=1" \
       -- bash -c "pip install --quiet transformers==5.6.1 datasets==3.6.0 tqdm && \
-        PYTHONPATH=. python scripts/fsd/fsd_headline_experiment.py \
+        PYTHONPATH=. python scripts/archive/fsd/fsd_headline_experiment.py \
           --teacher ${TEACHER} --target-compression ${C} --seed ${S} \
           --steps ${STEPS} --seq-len ${SEQ_LEN} --batch-size ${BATCH} --lr ${LR} \
           --calib-batches ${CALIB} --eval-batches ${EVAL} \

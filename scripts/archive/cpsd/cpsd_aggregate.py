@@ -8,8 +8,8 @@ head-to-head against the F-ASD / FSD baselines.
 
 Usage:
     # after `aws s3 cp ... ./results/` or `aws s3 sync`:
-    python scripts/cpsd/cpsd_aggregate.py results/*.json
-    python scripts/cpsd/cpsd_aggregate.py --csv summary.csv results/*.json
+    python scripts/archive/cpsd/cpsd_aggregate.py results/*.json
+    python scripts/archive/cpsd/cpsd_aggregate.py --csv summary.csv results/*.json
 """
 
 from __future__ import annotations

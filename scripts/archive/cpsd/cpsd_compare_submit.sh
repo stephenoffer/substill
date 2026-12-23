@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Submit the matched-compression head-to-head comparison as independent A10G Anyscale jobs.
 #
-# Each job runs scripts/cpsd/cpsd_compare.py for ONE (arch-multiplier x seed) cell on
+# Each job runs scripts/archive/cpsd/cpsd_compare.py for ONE (arch-multiplier x seed) cell on
 # GPT-2 + WikiText-2, training all variants head-to-head:
 #   r1_kd_random  random-init + KD          (naive competition floor)
 #   r2_fasd       absorbed-init + KD        (prior-art baseline)
@@ -13,8 +13,8 @@
 # at matched compression? Results -> $ANYSCALE_ARTIFACT_STORAGE/cpsd_compare/$TAG/...
 #
 # Usage:
-#   TAG=cmp-v1 bash scripts/cpsd/cpsd_compare_submit.sh
-#   CANARY=1 TAG=cmp-canary bash scripts/cpsd/cpsd_compare_submit.sh   # 1 quick job
+#   TAG=cmp-v1 bash scripts/archive/cpsd/cpsd_compare_submit.sh
+#   CANARY=1 TAG=cmp-canary bash scripts/archive/cpsd/cpsd_compare_submit.sh   # 1 quick job
 set -eo pipefail
 
 TAG="${TAG:-cmp-v1}"
@@ -55,7 +55,7 @@ for pair in "${MULTS[@]}"; do
       --env "HF_HOME=/mnt/cluster_storage/hf" \
       --env "PYTHONUNBUFFERED=1" \
       -- bash -c "pip install --quiet transformers==5.6.1 datasets==3.6.0 tqdm && \
-        PYTHONPATH=. python scripts/cpsd/cpsd_compare.py \
+        PYTHONPATH=. python scripts/archive/cpsd/cpsd_compare.py \
           --teacher ${TEACHER} --arch-multiplier ${MULT} --target-compression ${CLABEL} \
           --seed ${S} --steps ${STEPS} --seq-len ${SEQ_LEN} --batch-size ${BATCH} --lr ${LR} \
           --calib-batches ${CALIB} --eval-batches ${EVAL} \
@@ -68,4 +68,4 @@ echo
 echo "All jobs submitted."
 echo "Monitor:  anyscale job list | grep cmp-${TAG}"
 echo "Results:  aws s3 ls \$ANYSCALE_ARTIFACT_STORAGE/cpsd_compare/${TAG}/"
-echo "Aggregate (after sync): python scripts/cpsd/cpsd_aggregate.py results/*.json"
+echo "Aggregate (after sync): python scripts/archive/cpsd/cpsd_aggregate.py results/*.json"

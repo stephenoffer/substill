@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Submit the F-ASD ablation matrix as independent Anyscale jobs.
-# Each job runs one rung of scripts/fsd/fasd_ablation.py on one A10G.
+# Each job runs one rung of scripts/archive/fsd/fasd_ablation.py on one A10G.
 #
 # v11 (default): matched-compression sweep — every rung at 2x AND 4x — to
 # isolate the contribution of Periodic Re-Absorption from compression-ratio
@@ -11,10 +11,10 @@
 # across cluster restarts.
 #
 # Usage:
-#   TAG=v11-pra-apr29 bash scripts/fsd/fasd_ablation_submit.sh
+#   TAG=v11-pra-apr29 bash scripts/archive/fsd/fasd_ablation_submit.sh
 #   TAG=v11-pra-apr29 RUNGS="r1_static r2_pra200" COMPRESSIONS=2.0 bash ...
 #   # legacy v10 ladder (8 rungs, no matched compression):
-#   TAG=v10-rerun MODE=legacy bash scripts/fsd/fasd_ablation_submit.sh
+#   TAG=v10-rerun MODE=legacy bash scripts/archive/fsd/fasd_ablation_submit.sh
 
 set -eo pipefail
 
@@ -90,7 +90,7 @@ for SPEC in "${JOBS[@]}"; do
     ${EXTRA_ENV} \
     --env "HF_HOME=/mnt/cluster_storage/hf" \
     --env "PYTHONUNBUFFERED=1" \
-    -- bash -c "pip install --quiet transformers==5.6.1 datasets==3.6.0 tqdm && python scripts/fsd/fasd_ablation.py --rung '${RUNG}' --tag '${TAG}' --teacher ${TEACHER} --batch-size 4 --seq-len 128 --total-steps ${TOTAL_STEPS} --rank-tol 0.02 --max-rank ${MAX_RANK} --calib-batches 32 ${EXTRA_ARGS}"
+    -- bash -c "pip install --quiet transformers==5.6.1 datasets==3.6.0 tqdm && python scripts/archive/fsd/fasd_ablation.py --rung '${RUNG}' --tag '${TAG}' --teacher ${TEACHER} --batch-size 4 --seq-len 128 --total-steps ${TOTAL_STEPS} --rank-tol 0.02 --max-rank ${MAX_RANK} --calib-batches 32 ${EXTRA_ARGS}"
 done
 
 echo

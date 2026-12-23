@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Submit the ResNet50 vision benchmark as independent A10G Anyscale jobs (the non-LLM arm).
 #
-# Each job runs scripts/vision/resnet50_distill.py for ONE width-ratio on CIFAR-10: it warms up the
+# Each job runs scripts/archive/vision/resnet50_distill.py for ONE width-ratio on CIFAR-10: it warms up the
 # teacher's head (ImageNet backbone -> real CIFAR classifier), then builds a channel-narrowed
 # student TWO ways at matched compression — random-init vs absorbed-init (FASD) — distils both
 # on class logits, and reports top-1. The absorbed-vs-random gap is the vision analogue of the
@@ -10,8 +10,8 @@
 # Results -> $ANYSCALE_ARTIFACT_STORAGE/resnet50/$TAG/...
 #
 # Usage:
-#   TAG=rn50-v1 bash scripts/vision/resnet50_distill_submit.sh
-#   CANARY=1 TAG=rn50-canary bash scripts/vision/resnet50_distill_submit.sh
+#   TAG=rn50-v1 bash scripts/archive/vision/resnet50_distill_submit.sh
+#   CANARY=1 TAG=rn50-canary bash scripts/archive/vision/resnet50_distill_submit.sh
 set -eo pipefail
 
 TAG="${TAG:-rn50-v1}"
@@ -44,7 +44,7 @@ for R in "${RATIO_ARR[@]}"; do
     --env "HF_HOME=/mnt/cluster_storage/hf" \
     --env "PYTHONUNBUFFERED=1" \
     -- bash -c "pip install --quiet torchvision tqdm && \
-      PYTHONPATH=. python scripts/vision/resnet50_distill.py \
+      PYTHONPATH=. python scripts/archive/vision/resnet50_distill.py \
         --dataset cifar10 --width-ratio ${R} --steps ${STEPS} --lr ${LR} \
         --batch-size ${BATCH} --head-warmup-steps ${HEAD_WARMUP} --output ${OUT} && \
       aws s3 cp ${OUT} ${DST}"

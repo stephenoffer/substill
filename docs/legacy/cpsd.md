@@ -42,7 +42,7 @@ in `papers/`: `gap_analysis.md`, `novel_mechanism.md`, `derisk_results.md`,
    jointly with the manifold-trained factors; `FSDPipeline.fold_for_inference()` then
    hardens them and folds every edge to a plain `nn.Linear`. Its defining contrast with
    Dobi-SVD (KD-driven vs reconstruction-driven rank) is measured by a controlled ablation
-   in `scripts/cpsd/cpsd_compare.py`.
+   in `scripts/archive/cpsd/cpsd_compare.py`.
 
 ## Usage
 
@@ -88,7 +88,7 @@ RR-Norm-Q at GPT-2 scale, so the modest win reads as "manifold training helps" r
 ### 3. Honest negative: CPI does NOT beat the disjoint baseline on real GQA
 
 GPT-2 has no GQA/RoPE, so it cannot test CPI. On **real TinyLlama-1.1B (GQA, teacher PPL 10.95)**,
-the matched-architecture comparison (`scripts/cpsd/cpsd_cpi_init_eval.py`) is:
+the matched-architecture comparison (`scripts/archive/cpsd/cpsd_cpi_init_eval.py`) is:
 
 | attention init | init PPL | final PPL (200 steps) |
 |---|---|---|
@@ -107,7 +107,7 @@ level* (`tests/test_fsd_cpi_llama_fidelity.py`) but does not translate to a fina
 
 ## Head-to-head vs competitor mechanism (measured, GPT-2 + WikiText-2)
 
-`scripts/cpsd/cpsd_compare.py` on Anyscale A10G, **n=3 seeds**, 300 steps, teacher PPL 58.90, ≈4.35×
+`scripts/archive/cpsd/cpsd_compare.py` on Anyscale A10G, **n=3 seeds**, 300 steps, teacher PPL 58.90, ≈4.35×
 compression. Final validation PPL (mean ± std). The **Dobi-SVD foil** is the same MT+DDR pipeline
 but with the rank chosen by *reconstruction* (phase-A reconstruction-only selection → fold → KD
 fine-tune), so the contrast isolates *what drives the rank*. This table uses the current default
@@ -167,10 +167,10 @@ Built as code plus unit tests, with head-to-head numbers gated on compute:
 
 - DDR end-to-end (`use_diff_rank`): KD-driven differentiable rank trains jointly with the
   manifold factors and folds to a deployable plain-`nn.Linear` student.
-- A controlled foil for the central claim (`scripts/cpsd/cpsd_compare.py`): the *same* MT+DDR
+- A controlled foil for the central claim (`scripts/archive/cpsd/cpsd_compare.py`): the *same* MT+DDR
   pipeline with the KD term zeroed reproduces **Dobi-SVD's reconstruction-driven rank**, so the
   matched comparison isolates "KD-driven vs reconstruction-driven rank". The aggregator
-  (`scripts/cpsd/cpsd_aggregate.py`) prints the per-cell verdict.
+  (`scripts/archive/cpsd/cpsd_aggregate.py`) prints the per-cell verdict.
 - The vision arm (`fasd.vision`, see below), which carries the framework to non-LLM CNNs (ResNet).
 
 Remaining or deferred: the GPT-2/WikiText-2 ladder and Llama-3.2-3B→1B ≥3-seed frontier runs
@@ -190,7 +190,7 @@ the convolutional analogue of compressing a transformer FFN's intermediate dim. 
 *selection* stands in for PCA rotation because a BN+ReLU sits between the convs and ReLU does
 not commute with a basis rotation. At full width the student reproduces the teacher bit-for-bit.
 `build_resnet_student` + `distill_classifier` (class-logit KD via the same `forward_kl`/`skew_kl`)
-provide the end-to-end path, and `scripts/vision/resnet50_distill.py` is the absorbed-vs-random
+provide the end-to-end path, and `scripts/archive/vision/resnet50_distill.py` is the absorbed-vs-random
 matched-compression ladder. Tested on a real torchvision ResNet (`tests/test_fsd_vision_resnet.py`).
 
 **Measured: ResNet50 → CIFAR-10** (Anyscale A10G, teacher top-1 73.6% from a 300-step linear

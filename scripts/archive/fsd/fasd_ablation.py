@@ -35,7 +35,7 @@ from datetime import datetime, timezone
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))  # repo root
 sys.path.insert(0, ROOT)
 
 import substill  # noqa: E402
@@ -245,7 +245,8 @@ def _render_progress_md(output_dir: str, tag: str) -> str:
             "## Resume missing rungs",
             "",
             "```bash",
-            f'TAG={tag} RUNGS="{" ".join(missing)}" bash scripts/fsd/fasd_ablation_submit.sh',
+            f'TAG={tag} RUNGS="{" ".join(missing)}" '
+            "bash scripts/archive/fsd/fasd_ablation_submit.sh",
             "```",
         ]
     return "\n".join(lines) + "\n"

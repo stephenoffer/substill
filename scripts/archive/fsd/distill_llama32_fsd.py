@@ -17,7 +17,7 @@ Compute requirements:
 
 Usage::
 
-    HF_TOKEN=... python scripts/fsd/distill_llama32_fsd.py \
+    HF_TOKEN=... python scripts/archive/fsd/distill_llama32_fsd.py \
         --teacher meta-llama/Llama-3.2-3B \
         --student-target-params 1.2e9 \
         --tokens-per-rung 10_000_000_000 \
@@ -312,7 +312,7 @@ def stage_e_build_student(teacher, profile, allocation_result, args):
 def write_student_arch_json(student: nn.Module, output_dir: Path) -> None:
     """Persist the student's architecture so baseline scripts can lock it.
 
-    `scripts/repro_baselines/_common.py:build_matched_student` reads this file
+    `scripts/archive/repro_baselines/_common.py:build_matched_student` reads this file
     to instantiate identical students with random weights — every in-house
     baseline trains on the SAME architecture, so the head-to-head comparison
     isolates the loss / init differences (which is what FSD's contribution is).

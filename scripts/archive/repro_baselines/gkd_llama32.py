@@ -18,7 +18,7 @@ import sys
 import torch
 import torch.nn.functional as F
 
-from scripts.repro_baselines._common import (
+from scripts.archive.repro_baselines._common import (
     add_common_args,
     args_from_namespace,
     build_matched_student,

@@ -12,7 +12,7 @@ disjoint baseline at matched architecture, that is a concrete win for the novel
 circuit-preserving component on the architecture where it engages.
 
 Usage:
-    python scripts/cpsd/cpsd_cpi_init_eval.py \
+    python scripts/archive/cpsd/cpsd_cpi_init_eval.py \
         --teacher TinyLlama/TinyLlama-1.1B-intermediate-step-1431k-3T \
         --steps 200 --output runs/cpi_init.json
 """

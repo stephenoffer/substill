@@ -6,10 +6,11 @@ reports top-1. The absorbed-init vs random-init gap is the vision counterpart of
 "concrete win vs naive baseline" we report for GPT-2.
 
 Smoke (no download, CPU, seconds):
-    python scripts/vision/resnet50_distill.py --smoke
+    python scripts/archive/vision/resnet50_distill.py --smoke
 
 Real (CIFAR-10, needs torchvision datasets):
-    python scripts/vision/resnet50_distill.py --dataset cifar10 --steps 2000 --width-ratio 0.5
+    python scripts/archive/vision/resnet50_distill.py --dataset cifar10 --steps 2000 \
+        --width-ratio 0.5
 """
 
 from __future__ import annotations

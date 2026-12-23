@@ -23,14 +23,14 @@ Requires::
 
 Usage::
 
-    python scripts/fsd/eval_harness.py \
+    python scripts/archive/fsd/eval_harness.py \
         --student-dir runs/fsd_llama32_3b_to_1b_10B_seed0 \
         --tokenizer meta-llama/Llama-3.2-3B \
         --output runs/fsd_llama32_3b_to_1b_10B_seed0/eval.json
 
 Or as a sweep across multiple runs::
 
-    python scripts/fsd/eval_harness.py \
+    python scripts/archive/fsd/eval_harness.py \
         --runs 'runs/*_llama32_*_10B_seed*' \
         --tasks hellaswag,arc_easy,arc_challenge,piqa,winogrande,mmlu \
         --output eval/summary.json

@@ -1,6 +1,7 @@
-"""Vanilla forward-KL distillation baseline.
+"""DistiLLM baseline: skew-KL distillation.
 
-Hinton et al. 2015. KL(teacher || student) at temperature T (default 1.0).
+Ko et al. 2024. Per-token skew-KL with fixed alpha (typically 0.1) and
+mode-seeking direction (student → mix).
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import sys
 
 import torch
 
-from scripts.repro_baselines._common import (
+from scripts.archive.repro_baselines._common import (
     add_common_args,
     args_from_namespace,
     build_matched_student,
@@ -19,13 +20,20 @@ from scripts.repro_baselines._common import (
     save_run,
     train_loop,
 )
-from substill.losses.generative_kd import forward_kl
+from substill.losses.generative_kd import skew_kl
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     add_common_args(p)
+    p.add_argument("--alpha", type=float, default=0.1)
     p.add_argument("--temperature", type=float, default=1.0)
+    p.add_argument(
+        "--direction",
+        type=str,
+        default="student_to_mix",
+        choices=["student_to_mix", "teacher_to_mix"],
+    )
     ns = p.parse_args()
     args = args_from_namespace(ns)
 
@@ -36,7 +44,9 @@ def main() -> int:
     train_loader = load_corpus(args, tok)
 
     def loss_fn(s_logits, t_logits, batch):
-        return forward_kl(s_logits, t_logits, temperature=ns.temperature)
+        return skew_kl(
+            s_logits, t_logits, alpha=ns.alpha, direction=ns.direction, temperature=ns.temperature
+        )
 
     train_loop(student, teacher, train_loader, args, loss_fn)
     save_run(student, args)
