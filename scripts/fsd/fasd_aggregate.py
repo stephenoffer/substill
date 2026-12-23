@@ -5,8 +5,8 @@ Lists ``$ANYSCALE_ARTIFACT_STORAGE/substill/<TAG>/results/*.json``, parses each
 result, and prints a grouped table (by compression target, then rung).
 
 Usage:
-    python scripts/fasd_aggregate.py v11-pra-apr29
-    python scripts/fasd_aggregate.py v11-pra-apr29 --markdown > report.md
+    python scripts/fsd/fasd_aggregate.py v11-pra-apr29
+    python scripts/fsd/fasd_aggregate.py v11-pra-apr29 --markdown > report.md
 """
 
 from __future__ import annotations

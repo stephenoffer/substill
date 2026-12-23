@@ -17,7 +17,7 @@ Compute requirements:
 
 Usage::
 
-    HF_TOKEN=... python scripts/distill_llama32_fsd.py \
+    HF_TOKEN=... python scripts/fsd/distill_llama32_fsd.py \
         --teacher meta-llama/Llama-3.2-3B \
         --student-target-params 1.2e9 \
         --tokens-per-rung 10_000_000_000 \

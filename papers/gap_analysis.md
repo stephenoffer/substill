@@ -1,5 +1,11 @@
 # Gap analysis: what is actually novel in FASD/FSD, and what is not
 
+> **Correction, 2026-12.** The LRD comparison in the next addendum (79.98 vs 75.45, 5.7%,
+> ≈5σ) was measured on the pre-audit pooled covariance and is superseded. On the corrected
+> covariance the frozen principles tie (activation SVD 74.96, AIR 75.00), and LRD (71.25)
+> beats AIR by 3.75 PPL (5.0%), 95% CI [−5.16, −2.34], n=6. See
+> [../docs/learned_restriction.md](../docs/learned_restriction.md) §11b and §11f.
+>
 > **Addendum, 2026-07-11 — LRD vs the current (past-6-month) literature.** The novel method
 > that survived re-measurement is **Learned Restriction Distillation** (train the residual
 > projection `V` on the Stiefel manifold against the KD loss; [../docs/learned_restriction.md](../docs/learned_restriction.md)).

@@ -11,7 +11,7 @@ The repo builds its students with `n_head` fixed at the teacher's 12, so `n_embd
 gives head_dim=27 and shatters all twelve heads. `width_pruner.py`'s own docstring says
 "Retain attention heads"; the GPT-2 builder does not.
 
-Evidence this matters, from `scripts/axis.py` (matched ~61M, n=3): the three rungs with
+Evidence this matters, from `scripts/analysis/axis.py` (matched ~61M, n=3): the three rungs with
 head_dim=64 land on a smooth curve (100.4 / 86.6 / 89.9) and the single rung with
 head_dim=48 sits ~5 PPL off it (93.2), despite occupying an interior position on that
 curve. This script tests the prediction directly at the repo's own operating point:

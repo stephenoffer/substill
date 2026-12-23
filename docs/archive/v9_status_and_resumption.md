@@ -195,12 +195,6 @@ Deferred (do later if 1–3 don't close the gap):
 - More `qad_steps` if quant tax is still > 1.3× after a long run with the v10 fixes.
 - Llama-GQA Q/K shared-basis fix (currently TODO in `_build_llama`); not blocking GPT-2 work.
 
-## Memory cross-references
-
-- [memory/feedback_persist_matrix_results.md](../../.claude/projects/-home-ray-default-cld-g54aiirwj1s8t9ktgzikqur41k/memory/feedback_persist_matrix_results.md) — durable-storage requirement
-- [memory/project_fasd_ablation_v8.md](../../.claude/projects/-home-ray-default-cld-g54aiirwj1s8t9ktgzikqur41k/memory/project_fasd_ablation_v8.md) — v8 round (complete)
-- [memory/project_fasd_ablation_v9.md](../../.claude/projects/-home-ray-default-cld-g54aiirwj1s8t9ktgzikqur41k/memory/project_fasd_ablation_v9.md) — v9 round (in flight)
-
 ## Test coverage
 
 `tests/test_fasd_v7_regressions.py` has 9 regressions (4 from v8, 5 from v9). All 96 tests pass locally. Each regression encodes a real bug we shipped and shouldn't reintroduce — read it before changing absorbed_init / procrustes / refresh / quant.

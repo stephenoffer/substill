@@ -272,9 +272,9 @@ bash scripts/capacity/submit.sh base m7i.8xlarge setup tests base report compare
 bash scripts/capacity/submit.sh protect m7i.8xlarge load=base protect latency emit
 bash scripts/capacity/submit.sh language m7i.8xlarge load=base language emit
 export IMAGE=anyscale/ray:2.61.0-py312-cu128   # GPU jobs, one per seed; seed 0 also runs the Qwen pair
-bash scripts/capacity/submit.sh perm-s0 g6.2xlarge load=base gpuenv permanence:0:a,b emit
-bash scripts/capacity/submit.sh perm-s1 g6.2xlarge load=base gpuenv permanence:1:a emit
-bash scripts/capacity/submit.sh perm-s2 g6.2xlarge load=base gpuenv permanence:2:a emit
+bash scripts/capacity/submit.sh perm-s0 g6.2xlarge load=base gpuenv permanence:0:a,b:--lrd-lr,1e-3 emit
+bash scripts/capacity/submit.sh perm-s1 g6.2xlarge load=base gpuenv permanence:1:a:--lrd-lr,1e-3 emit
+bash scripts/capacity/submit.sh perm-s2 g6.2xlarge load=base gpuenv permanence:2:a:--lrd-lr,1e-3 emit
 # the cells that hit the BOS row, rerun without it
 bash scripts/capacity/submit.sh perm-s0-nobos g6.2xlarge load=base gpuenv \
   permanence:0:a:--budgets,8192,--recipes,energy,--drop-bos-row emit

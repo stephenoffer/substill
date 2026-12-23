@@ -15,11 +15,11 @@ WikiText-2 validation PPL per variant.
 
 Usage::
 
-    python scripts/fsd_headline_experiment.py --output runs/headline.json --steps 300
+    python scripts/fsd/fsd_headline_experiment.py --output runs/headline.json --steps 300
 
 This is the smoke-test version: GPT-2-small (124M) → ~85M student, WikiText-2 raw,
 ~5-10 minutes on a single A10G. For the *real* paper headline (Llama-3.2-3B → 1B
-on SlimPajama), see ``scripts/distill_llama32_fsd.py``.
+on SlimPajama), see ``scripts/fsd/distill_llama32_fsd.py``.
 """
 
 from __future__ import annotations

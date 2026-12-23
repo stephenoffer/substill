@@ -20,6 +20,59 @@ where every stage below is public and usable on its own.
    substill.plan_restricted_geometry
 ```
 
+## MLP narrowing
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.GramRecorder
+   substill.energy_units
+   substill.refit_writer
+   substill.narrow_mlp
+```
+
+## Attention routes (experimental)
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.SharedQuery
+   substill.route_budget
+   substill.route_spectrum
+   substill.synthesize_routes
+   substill.allocate_ranks
+   substill.euler_adjoint_metric
+```
+
+## Prefix copy route (experimental)
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.prefix_design
+   substill.fit_prefix
+   substill.prefix_step
+   substill.preserve_prefix_mass
+   substill.set_prefix_mass
+   substill.sparse_gain
+```
+
+## Training guards
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.freeze_zero_embedding_rows
+```
+
 ## FSD/CPSD pipeline (earlier method)
 
 ```{eval-rst}
@@ -104,4 +157,15 @@ where every stage below is public and usable on its own.
    substill.HybridCollator
    substill.ReplayBuffer
    substill.RolloutBatch
+```
+
+## CPSD post-build conversions (advanced)
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.convert_gpt2_to_factored
+   substill.convert_llama_to_factored
 ```

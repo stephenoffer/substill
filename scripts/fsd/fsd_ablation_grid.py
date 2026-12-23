@@ -17,7 +17,7 @@ previous), not the full 2^7 cross-product. Use ``--full-grid`` for the latter.
 
 Usage::
 
-    python scripts/fsd_ablation_grid.py \
+    python scripts/fsd/fsd_ablation_grid.py \
         --teacher gpt2-medium \
         --corpus wikitext \
         --tokens-per-rung 100_000_000 \
@@ -88,7 +88,7 @@ def run_cell(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cmd_train = [
-        sys.executable, "scripts/distill_llama32_fsd.py",
+        sys.executable, str(Path(__file__).with_name("distill_llama32_fsd.py")),
         "--teacher", args.teacher,
         "--corpus", args.corpus,
         "--tokens-per-rung", str(args.tokens_per_rung),
@@ -113,7 +113,7 @@ def run_cell(
     # Run eval.
     eval_path = out_dir / "eval.json"
     cmd_eval = [
-        sys.executable, "scripts/eval_harness.py",
+        sys.executable, str(Path(__file__).with_name("eval_harness.py")),
         "--student-dir", str(out_dir),
         "--tokenizer", args.teacher,
         "--output", str(eval_path),
