@@ -37,20 +37,9 @@ from .util.rr_norm import replace_layernorm_with_rrnorm
 # ---------------------------------------------------------------------------
 # Module-tree helpers
 # ---------------------------------------------------------------------------
-def _get_parent_and_attr(root: nn.Module, dotted: str):
-    """Return (parent_module, final_attr_or_index) for a dotted module path.
-
-    Handles ModuleList indices (numeric path components).
-    """
-    parts = dotted.split(".")
-    obj = root
-    for p in parts[:-1]:
-        obj = obj[int(p)] if p.isdigit() else getattr(obj, p)
-    return obj, parts[-1]
-
-
 def _set_module(root: nn.Module, dotted: str, new: nn.Module) -> None:
-    parent, last = _get_parent_and_attr(root, dotted)
+    parent_path, _, last = dotted.rpartition(".")
+    parent = root.get_submodule(parent_path)
     if last.isdigit():
         parent[int(last)] = new
     else:

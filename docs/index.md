@@ -100,7 +100,8 @@ student = result.student          # a narrower LlamaForCausalLM, ready to deploy
 ```
 
 `LRDConfig.for_ratio` sizes the student from a single compression ratio, keeping whole
-attention heads, and auto-tunes the projection learning rate.
+attention heads, and applies a default rotation step for the projection that is the
+same for every teacher size.
 
 **Scope.** LRD supports Llama-family decoders (Llama, Mistral). The [user guide](guide.md)
 covers the vision path and the earlier pipeline.

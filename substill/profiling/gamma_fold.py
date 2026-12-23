@@ -55,14 +55,6 @@ class FoldEdge:
     linear_path: str
 
 
-def _get_module(root: nn.Module, path: str) -> nn.Module:
-    """Resolve a dotted path."""
-    mod: nn.Module = root
-    for part in path.split("."):
-        mod = getattr(mod, part)
-    return mod
-
-
 @torch.no_grad()
 def fold_pair(norm: nn.Module, linear: nn.Module) -> None:
     """Fold ``norm.weight`` and (if present) ``norm.bias`` into ``linear``.
@@ -235,7 +227,7 @@ def fold_shared_norm(
     Implementation: capture γ/β snapshots, fold them into every consumer
     using the captured values, then reset γ=1, β=0 once.
     """
-    norm = _get_module(model, norm_path)
+    norm = model.get_submodule(norm_path)
     gamma = getattr(norm, "weight", None)
     beta = getattr(norm, "bias", None)
     if gamma is None:
@@ -244,7 +236,7 @@ def fold_shared_norm(
     b_snapshot = beta.detach().clone() if beta is not None else None
 
     for lp in linear_paths:
-        linear = _get_module(model, lp)
+        linear = model.get_submodule(lp)
         layout = _infer_linear_layout(linear)
         d_in = _linear_in_features(linear, layout)
         if int(g_snapshot.numel()) != d_in:
@@ -315,12 +307,12 @@ def fold_gpt2(model: nn.Module) -> None:
         # GPT-2's ln_1 feeds only c_attn (QKV-fused), and ln_2 feeds only c_fc.
         # No shared-norm complication.
         fold_pair(
-            _get_module(model, f"transformer.h.{i}.ln_1"),
-            _get_module(model, f"transformer.h.{i}.attn.c_attn"),
+            model.get_submodule(f"transformer.h.{i}.ln_1"),
+            model.get_submodule(f"transformer.h.{i}.attn.c_attn"),
         )
         fold_pair(
-            _get_module(model, f"transformer.h.{i}.ln_2"),
-            _get_module(model, f"transformer.h.{i}.mlp.c_fc"),
+            model.get_submodule(f"transformer.h.{i}.ln_2"),
+            model.get_submodule(f"transformer.h.{i}.mlp.c_fc"),
         )
 
 

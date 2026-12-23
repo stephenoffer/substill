@@ -106,6 +106,8 @@ for m, gram in zip(mlps, rec.gram):
     keep = substill.energy_units(gram, m.down_proj.weight, keep=m.down_proj.in_features // 2)
     weight = substill.refit_writer(gram, m.down_proj.weight, keep)
     substill.narrow_mlp(m, keep, writer_weight=weight)
+
+model.config.intermediate_size = mlps[0].down_proj.in_features  # save_pretrained now reloads
 ```
 
 `narrow_mlp` handles gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`)

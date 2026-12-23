@@ -40,7 +40,6 @@ from torch.nn import functional as F
 
 from ..autodetect import BranchSpec
 from ..util.batches import logits_of, run, to_device
-from .activation_capture import _get_module
 
 Search = Literal["bisect", "linear"]
 
@@ -137,7 +136,7 @@ def _score_rank(
 ) -> float:
     """Average weighted KL across calib_batches under patching with V[:, :k]."""
     V_k = basis[:, :k].contiguous()
-    module = _get_module(teacher, spec.module_path)
+    module = teacher.get_submodule(spec.module_path)
     hook = module.register_forward_hook(_patch_hook(spec, V_k))
     try:
         vals: list[float] = []

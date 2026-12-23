@@ -266,15 +266,6 @@ class ActivationCaptureEngine:
 
 
 
-def _get_module(root: nn.Module, path: str) -> nn.Module:
-    cur = root
-    for p in path.split("."):
-        if not hasattr(cur, p):
-            raise KeyError(f"module path not found on {type(root).__name__}: {path!r}")
-        cur = getattr(cur, p)
-    return cur
-
-
 def _as_output_tensor(out) -> Tensor:
     """Pull the activation tensor out of a module's forward output.
 
@@ -332,7 +323,7 @@ class BranchCaptureEngine:
     def register_hooks(self) -> None:
         self._handles.clear()
         for module_path, specs in self._by_module.items():
-            module = _get_module(self.model, module_path)
+            module = self.model.get_submodule(module_path)
             hook = self._make_hook(module, specs)
             self._handles.append(module.register_forward_hook(hook))
 
@@ -420,7 +411,7 @@ class BranchHiddenCapture:
     def __enter__(self) -> BranchHiddenCapture:
         self._state.clear()
         for module_path, specs in self._by_module.items():
-            module = _get_module(self.model, module_path)
+            module = self.model.get_submodule(module_path)
             hook = self._make_hook(specs)
             self._handles.append(module.register_forward_hook(hook))
         return self

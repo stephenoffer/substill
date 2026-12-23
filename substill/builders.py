@@ -344,7 +344,10 @@ def _col_basis(profile, branch_name: str, cols_needed: int) -> Tensor:
 
 @torch.no_grad()
 def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
-    """Project a teacher LayerNorm's diagonal scale into the student."""
+    """Project a teacher norm's diagonal scale (and bias, if any) into the student.
+
+    Serves LayerNorm and RMSNorm alike: an RMSNorm simply has no bias.
+    """
     w = getattr(src, "weight", None)
     b = getattr(src, "bias", None)
     dw = getattr(dst, "weight", None)
@@ -352,11 +355,10 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
     if w is not None and dw is not None and dw.shape[0] == V_r.shape[1]:
         Vr = V_r.to(device=w.device, dtype=w.dtype)
         proj = (Vr.pow(2) * w.detach().unsqueeze(1)).sum(dim=0)
-        dw.data.copy_(proj.to(dw.dtype).to(dw.device))
+        dw.data.copy_(proj)
     if b is not None and db is not None and db.shape[0] == V_r.shape[1]:
         Vr = V_r.to(device=b.device, dtype=b.dtype)
-        proj_b = Vr.T @ b.detach()
-        db.data.copy_(proj_b.to(db.dtype).to(db.device))
+        db.data.copy_(Vr.T @ b.detach())   # copy_ converts dtype and device
 
 
 # -- Llama -------------------------------------------------------------
@@ -415,7 +417,6 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         t_block = t_layers[i]
         prefix = f"model.layers.{i}"
 
-        _col_basis(profile, f"{prefix}.attn.q", s_hidden)
         V_k = _col_basis(profile, f"{prefix}.attn.k", s_kv_out)
         V_v = _col_basis(profile, f"{prefix}.attn.v", s_kv_out)
         # channel-select for FFN intermediate. SiLU is element-wise so
@@ -453,10 +454,10 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         absorbed_linear_init(mlp.down_proj, s_mlp.down_proj, V_in=V_up_full, V_out=V_r_full)
 
         # RMSNorm scale is a diagonal, project it.
-        _copy_rmsnorm(t_block.input_layernorm, s_block.input_layernorm, V_r)
-        _copy_rmsnorm(t_block.post_attention_layernorm, s_block.post_attention_layernorm, V_r)
+        _copy_layernorm(t_block.input_layernorm, s_block.input_layernorm, V_r)
+        _copy_layernorm(t_block.post_attention_layernorm, s_block.post_attention_layernorm, V_r)
 
-    _copy_rmsnorm(teacher.model.norm, student.model.norm, V_r)
+    _copy_layernorm(teacher.model.norm, student.model.norm, V_r)
 
     # lm_head
     with torch.no_grad():
@@ -514,15 +515,6 @@ def llama_absorb_targets(teacher, student, profile):
 
 
 @torch.no_grad()
-def _copy_rmsnorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
-    w = getattr(src, "weight", None)
-    dw = getattr(dst, "weight", None)
-    if w is not None and dw is not None and dw.shape[0] == V_r.shape[1]:
-        Vr = V_r.to(device=w.device, dtype=w.dtype)
-        proj = (Vr.pow(2) * w.detach().unsqueeze(1)).sum(dim=0)
-        dw.data.copy_(proj.to(dw.dtype).to(dw.device))
-
-
 # -- dispatcher --------------------------------------------------------
 
 

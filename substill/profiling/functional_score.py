@@ -54,7 +54,6 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
-from .activation_capture import _get_module
 
 
 @dataclass
@@ -169,7 +168,7 @@ def score_directions(
     hooks: dict[str, _GradHook] = {}
     for b in profile.branches:
         h = _GradHook(b.name, b.slice)
-        h.install(_get_module(teacher, b.module_path))
+        h.install(teacher.get_submodule(b.module_path))
         hooks[b.name] = h
 
     # Pre-allocate accumulators for sum of squared grad-inner-products,
