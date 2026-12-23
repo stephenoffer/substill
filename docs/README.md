@@ -41,4 +41,4 @@ python -m sphinx -b html docs docs/_build/html   # open docs/_build/html/index.h
 The public API is in [`substill/__init__.py`](../substill/__init__.py). LRD itself lives in
 [`substill/lrd.py`](../substill/lrd.py) and
 [`substill/compression/restricted.py`](../substill/compression/restricted.py), and the
-private profiling utilities are under [`substill/_asd/`](../substill/_asd/).
+profiling utilities are under [`substill/profiling/`](../substill/profiling/).
