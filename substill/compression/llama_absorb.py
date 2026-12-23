@@ -45,7 +45,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.device import accum_device, eval_mode, resolve_device
-from ..util.hf import head_dim_of
+from ..util.hf import head_dim_of, student_like
 
 __all__ = [
     "gamma_fold_llama",
@@ -346,28 +346,15 @@ def rms_gain(S: Tensor, V: Tensor) -> float:
 
 @torch.no_grad()
 def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
-    """Construct an empty narrowed Llama with the given hidden/FFN/head geometry.
+    """Construct an empty narrowed model of the teacher's class with the given geometry.
 
     The config starts from the teacher's, so everything that is not a width carries over:
     RoPE scaling (Llama-3.x's ``llama3`` rope type), the bos/eos/pad token ids that
-    ``generate()`` stops on, the norm epsilon, the activation. Rebuilding it from a handful of
-    fields used to drop those, which made a Llama-3.x student use plain RoPE and so differ
-    from its own teacher before any training.
+    ``generate()`` stops on, the norm epsilon, the activation, a Mistral teacher's sliding
+    window. A Mistral teacher gets a Mistral student.
     """
-    from transformers import LlamaConfig, LlamaForCausalLM
-
-    fields = teacher.config.to_dict()
-    for key in (
-        "architectures",
-        "model_type",
-        "_name_or_path",
-        "auto_map",
-        "dtype",
-        "torch_dtype",
-        "transformers_version",
-    ):
-        fields.pop(key, None)
-    fields.update(
+    return student_like(
+        teacher,
         hidden_size=int(k),
         intermediate_size=int(interm),
         num_attention_heads=int(n_head),
@@ -377,7 +364,6 @@ def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
         mlp_bias=False,
         tie_word_embeddings=False,
     )
-    return LlamaForCausalLM(LlamaConfig(**fields))
 
 
 @torch.no_grad()

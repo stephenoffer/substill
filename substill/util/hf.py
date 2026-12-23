@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+
 
 def head_dim_of(config) -> int:
     """Per-head width: the config's ``head_dim`` when set, else ``hidden_size // num_heads``.
@@ -14,3 +16,20 @@ def head_dim_of(config) -> int:
     if head_dim:
         return int(head_dim)
     return int(config.hidden_size) // int(config.num_attention_heads)
+
+
+def student_like(teacher, **sizes):
+    """An untrained model of the teacher's own class: the teacher's config with ``sizes`` changed.
+
+    Everything that is not a size carries over (RoPE scaling, bos/eos/pad ids, norm epsilon,
+    activation, sliding window, dropout), and a Mistral or Qwen2 teacher gets a Mistral or Qwen2
+    student. Pass every size that differs, including ``head_dim`` when the head count changes.
+    """
+    config = copy.deepcopy(teacher.config)
+    fields = config.to_dict()
+    for key in ("_name_or_path", "transformers_version", "architectures"):
+        fields.pop(key, None)
+    if "num_hidden_layers" in sizes:
+        fields.pop("layer_types", None)  # per-layer lists re-derive from the new depth
+    fields.update(sizes)
+    return type(teacher)(type(config)(**fields))

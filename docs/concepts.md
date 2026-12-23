@@ -80,7 +80,7 @@ the win measurable in isolation.
    starting basis `V₀` (PCA by default).
 2. **Fit.** Rotate `V` on the Stiefel manifold and move `D` in the ordinary directions,
    both descending the KD loss on the teacher's own logits.
-3. **Fold.** Collapse `(V, D)` into a plain `LlamaForCausalLM` whose weights are
+3. **Fold.** Collapse `(V, D)` into a plain model of the teacher's class whose weights are
    `Vᵀ W_T V + D`. It is function-identical to the trained module, so inference carries
    **zero overhead**. Nothing custom runs at deploy time.
 

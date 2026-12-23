@@ -96,7 +96,7 @@ result = substill.learned_restriction_distill(
     teacher, train_loader,        # any iterable of {"input_ids": ...} batches
     config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
 )
-student = result.student          # a narrower LlamaForCausalLM, ready to deploy
+student = result.student          # the teacher's class, narrower, ready to deploy
 ```
 
 `LRDConfig.for_ratio` sizes the student from a single compression ratio, keeping whole

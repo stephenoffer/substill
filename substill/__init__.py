@@ -17,7 +17,7 @@ Recommended entry point — the one-call LRD API (Llama-family decoders)::
         teacher, train_loader,
         config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
     )
-    student = result.student   # a plain LlamaForCausalLM, zero inference overhead
+    student = result.student   # the teacher's own class, zero inference overhead
 
 Drive the phases yourself for inspection / checkpointing::
 

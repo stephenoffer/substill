@@ -10,7 +10,9 @@ fills its linear weights using
 Supported templates:
 
 - ``"gpt2"`` — HuggingFace ``GPT2LMHeadModel``.
-- ``"llama"`` — HuggingFace ``LlamaForCausalLM``.
+- ``"llama"`` — Llama-family decoders (Llama, Mistral, Qwen2, ...).
+
+The student is always the teacher's own class, with the teacher's non-size settings.
 - ``"auto"`` — dispatch on the teacher's class name.
 
 The student's hidden dimensions are set to the behavioral ranks found
@@ -32,6 +34,7 @@ from torch import Tensor
 
 from .compression.absorbed_init import absorbed_linear_init
 from .compression.width_pruner import StudentConfig, profile_to_student_config
+from .util.hf import student_like
 
 Template = Literal["gpt2", "llama", "auto"]
 
@@ -204,29 +207,13 @@ def _pad_rows_to(V: Tensor, rows: int) -> Tensor:
 
 
 def _build_gpt2(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
-    try:
-        from transformers import GPT2Config, GPT2LMHeadModel
-    except ImportError as e:  # pragma: no cover
-        raise ImportError(
-            "substill.build_student template='gpt2' requires the 'transformers' package"
-        ) from e
-
-    t_cfg = teacher.config
-    s_cfg_kwargs = {
-        "vocab_size": int(t_cfg.vocab_size),
-        "n_positions": int(getattr(t_cfg, "n_positions", 1024)),
-        "n_embd": int(student_cfg.hidden_size),
-        "n_layer": int(student_cfg.num_hidden_layers),
-        "n_head": int(student_cfg.num_attention_heads),
-        "n_inner": int(student_cfg.intermediate_size),
-        "activation_function": getattr(t_cfg, "activation_function", "gelu_new"),
-        "resid_pdrop": float(getattr(t_cfg, "resid_pdrop", 0.1)),
-        "embd_pdrop": float(getattr(t_cfg, "embd_pdrop", 0.1)),
-        "attn_pdrop": float(getattr(t_cfg, "attn_pdrop", 0.1)),
-        "layer_norm_epsilon": float(getattr(t_cfg, "layer_norm_epsilon", 1e-5)),
-    }
-    s_config = GPT2Config(**s_cfg_kwargs)
-    student = GPT2LMHeadModel(s_config)
+    student = student_like(
+        teacher,
+        n_embd=int(student_cfg.hidden_size),
+        n_layer=int(student_cfg.num_hidden_layers),
+        n_head=int(student_cfg.num_attention_heads),
+        n_inner=int(student_cfg.intermediate_size),
+    )
 
     if not absorbed_init:
         return student
@@ -366,27 +353,18 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
 
 
 def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
-    try:
-        from transformers import LlamaConfig, LlamaForCausalLM
-    except ImportError as e:  # pragma: no cover
-        raise ImportError(
-            "substill.build_student template='llama' requires the 'transformers' package"
-        ) from e
-
-    t_cfg = teacher.config
-    s_cfg = LlamaConfig(
-        vocab_size=int(t_cfg.vocab_size),
-        max_position_embeddings=int(getattr(t_cfg, "max_position_embeddings", 2048)),
-        hidden_size=int(student_cfg.hidden_size),
+    hidden, heads = int(student_cfg.hidden_size), int(student_cfg.num_attention_heads)
+    student = student_like(
+        teacher,
+        hidden_size=hidden,
         intermediate_size=int(student_cfg.intermediate_size),
         num_hidden_layers=int(student_cfg.num_hidden_layers),
-        num_attention_heads=int(student_cfg.num_attention_heads),
+        num_attention_heads=heads,
         num_key_value_heads=int(student_cfg.num_key_value_heads),
-        rms_norm_eps=float(getattr(t_cfg, "rms_norm_eps", 1e-6)),
-        rope_theta=float(getattr(t_cfg, "rope_theta", 10000.0)),
-        hidden_act=getattr(t_cfg, "hidden_act", "silu"),
+        head_dim=hidden // heads,
+        tie_word_embeddings=False,
     )
-    student = LlamaForCausalLM(s_cfg)
+    t_cfg, s_cfg = teacher.config, student.config
 
     if not absorbed_init:
         return student

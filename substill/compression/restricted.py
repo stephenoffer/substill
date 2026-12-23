@@ -65,9 +65,9 @@ Two properties do hold in both arms:
 
 1. It never linearizes. The gradient ``dL/dV`` is accumulated from every layer that reads
    or writes the residual stream, so a direction layer 3 needs is paid for by layer 3.
-2. It folds. `fold()` returns a plain `LlamaForCausalLM` whose weights are ``V^T W V (+ D)``,
-   bit-identical in function to the restricted module (`tests/compression/test_restricted.py`),
-   so inference carries zero overhead.
+2. It folds. `fold()` returns a plain model of the teacher's class whose weights are
+   ``V^T W V (+ D)``, bit-identical in function to the restricted module
+   (`tests/compression/test_restricted.py`), so inference carries zero overhead.
 
 Two structural preconditions the map makes on the teacher, both enforced rather than assumed
 (`tests/compression/test_lrd_soundness.py`):
@@ -416,7 +416,7 @@ class RestrictedLlama(nn.Module):
 
     Parameters
     ----------
-    folded : LlamaForCausalLM
+    folded : nn.Module
         The teacher, already gamma-folded (`gamma_fold_llama`). Kept frozen.
     S : Tensor
         ``E[h h^T]`` of the teacher's residual stream, used for the differentiable RMS
@@ -535,7 +535,7 @@ class RestrictedLlama(nn.Module):
         ``embed_tokens`` and ``lm_head`` -- are never called at all: the embedding is passed in
         as ``inputs_embeds``, and the logits are lifted through the *teacher's* head.
 
-        So the randomly-initialized weights `LlamaForCausalLM(cfg)` allocates are dead on
+        So the randomly-initialized weights the student skeleton allocates are dead on
         arrival, and at any real scale they are not cheap: a 1024-wide student of a 1.3B teacher
         carries ~400M of them, ~1.6 GB, which is enough on its own to put the restricted forward
         over a 22 GB card. Replacing each with a zero-element tensor keeps the module graph and
@@ -753,7 +753,7 @@ class RestrictedLlama(nn.Module):
         weights*, and everything the Euclidean loop learned is preserved inside ``D``.
 
         This is what makes the expensive restricted forward a rare event: the student is a
-        plain, cheap `LlamaForCausalLM` between refreshes, and only the periodic V-step
+        plain, cheap model between refreshes, and only the periodic V-step
         pays the projection cost. On a frontier model, re-projecting every weight each step
         is infeasible; re-projecting once every M steps is not.
         """
@@ -796,7 +796,7 @@ class RestrictedLlama(nn.Module):
     # -- deployment ---------------------------------------------------------
     @torch.no_grad()
     def fold(self):
-        """Return a plain `LlamaForCausalLM` with weights ``V^T W_T V (+ D)``.
+        """Return a plain model of the teacher's class with weights ``V^T W_T V (+ D)``.
 
         Function-identical to this module (pinned by `tests/test_restricted.py`), with a
         normal parameter set that inference serves with zero overhead.

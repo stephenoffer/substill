@@ -19,7 +19,7 @@ import substill
 
 config = substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000)
 result = substill.learned_restriction_distill(teacher, train_loader, config=config)
-student = result.student            # folded, plain LlamaForCausalLM
+student = result.student            # folded, plain model of the teacher's class
 ```
 
 `result` is an {class}`~substill.LRDResult`. It carries the trained `student`, the
@@ -34,7 +34,7 @@ Drive the phases yourself when you want to inspect or checkpoint between them:
 lrd = substill.LearnedRestriction(teacher, config)
 lrd.prepare(calib_loader)   # gamma-fold the teacher, profile the residual stream, build V0
 lrd.fit(train_loader)       # descend the KD loss in the (V, D) coordinates
-student = lrd.fold()        # collapse (V, D) into a plain LlamaForCausalLM
+student = lrd.fold()        # collapse (V, D) into a plain model of the teacher's class
 ```
 
 `prepare` folds the teacher's RMSNorm gains into the consuming linears, which preserves
@@ -47,7 +47,8 @@ winning arm), a zero-initialized Euclidean residual `D` alongside it. Training s
 exactly the absorbed-init student, so `V` is the only coordinate that differs from a plain
 baseline.
 
-`fold` returns a plain `LlamaForCausalLM` whose weights are `Vᵀ W_T V (+ D)`. It is
+`fold` returns a plain model of the teacher's class (a Mistral teacher gives a
+`MistralForCausalLM`) whose weights are `Vᵀ W_T V (+ D)`. It is
 function-identical to the trained module and carries zero inference overhead.
 
 ### Configuration

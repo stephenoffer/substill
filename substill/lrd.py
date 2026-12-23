@@ -15,7 +15,8 @@ The compressed student is *initialized* as an exact restriction of the teacher, 
 residual-stream projection ``V`` is trained **on the Stiefel manifold, against the KD
 loss, through the whole network** -- jointly with a zero-initialized Euclidean residual
 ``D`` that starts training at exactly the absorbed-init student a plain baseline begins
-from. It folds to a plain ``LlamaForCausalLM`` with zero inference overhead.
+from. It folds to a plain model of the teacher's own class (a Mistral teacher gives a
+``MistralForCausalLM``) with zero inference overhead.
 
 Be precise about what the restriction *is* here, because the tempting stronger claim is
 false. With ``free_core=False`` the student cannot leave the restriction class: every
@@ -50,7 +51,7 @@ Recommended one-call entry point::
         teacher, train_loader,
         config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
     )
-    student = result.student           # a plain LlamaForCausalLM, zero-overhead
+    student = result.student           # the teacher's class, narrower; zero-overhead
 
 Or drive the phases yourself for inspection / checkpointing::
 
@@ -140,7 +141,13 @@ def _require_llama_family(teacher: nn.Module) -> None:
             f"({hidden}). The restriction keeps whole heads inside the residual subspace and "
             f"needs the two to match; this Llama-family variant is not supported."
         )
-    attn = teacher.model.layers[0].self_attn
+    layer = teacher.model.layers[0]
+    if "Gemma" in type(layer.input_layernorm).__name__:
+        raise NotImplementedError(
+            f"{type(teacher).__name__} uses Gemma's (1 + weight) RMSNorm and scaled embeddings, "
+            f"which the restriction map does not model; this teacher is not supported."
+        )
+    attn = layer.self_attn
     if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
         raise NotImplementedError(
             f"{type(teacher).__name__} normalizes queries and keys per head (q_norm/k_norm), "
@@ -372,7 +379,7 @@ class LRDConfig:
 class LRDResult:
     """Return value from :func:`learned_restriction_distill`."""
 
-    student: nn.Module  # a plain, folded LlamaForCausalLM (zero overhead)
+    student: nn.Module  # folded, the teacher's own class (zero overhead)
     history: list[dict] = field(default_factory=list)
     max_principal_angle: float | None = None  # how far V rotated from its init, radians
     final_kd: float | None = None
@@ -454,7 +461,7 @@ class LearnedRestriction:
       Stiefel manifold (and, with ``free_core``, ``D`` in the Euclidean directions), plus
       the annealed restriction-consistency term (``aux_w``) that gives ``V`` dense
       per-layer gradient early on.
-    * :meth:`fold` -- collapse ``(V, D)`` into a plain ``LlamaForCausalLM``.
+    * :meth:`fold` -- collapse ``(V, D)`` into a plain model of the teacher's class.
     """
 
     def __init__(self, teacher: nn.Module, config: LRDConfig):
@@ -619,7 +626,7 @@ class LearnedRestriction:
 
     # -- phase 3 ------------------------------------------------------------
     def fold(self) -> nn.Module:
-        """Return a plain ``LlamaForCausalLM`` with weights ``V^T W_T V (+ D)``."""
+        """Return a plain model of the teacher's class with weights ``V^T W_T V (+ D)``."""
         if self.restricted is None:
             raise RuntimeError("call prepare()/fit() before fold()")
         self.folded_student = self.restricted.fold().eval()
@@ -650,7 +657,7 @@ def learned_restriction_distill(
     ``config.calib_batches`` batches of ``train_loader`` are reused to profile the
     teacher's residual stream.
 
-    Returns an :class:`LRDResult` whose ``student`` is a plain ``LlamaForCausalLM`` with
+    Returns an :class:`LRDResult` whose ``student`` is a plain model of the teacher's class with
     zero inference overhead.
     """
     _require_llama_family(teacher)

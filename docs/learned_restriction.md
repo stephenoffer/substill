@@ -9,7 +9,7 @@ number is n=3 seeds, mean ± sd. Reproduce with `scripts/analysis/lrb.py`; the m
 
 **Library API.** The method is exposed as the recommended public entry point.
 `substill.learned_restriction_distill(teacher, train_loader, config=substill.LRDConfig.for_ratio(teacher, 0.5, steps=2000))`
-returns a folded, zero-overhead `LlamaForCausalLM` (see `substill/lrd.py`,
+returns a folded, zero-overhead model of the teacher's class (see `substill/lrd.py`,
 `examples/learned_restriction.py`). `LRDConfig.for_ratio` sizes the student from a
 compression ratio. The Stiefel step is a **trust region** — `v_lr` is the RMS angle `V` turns
 per step (§9c), so it is a *physical* quantity that transfers between teachers rather than a
@@ -108,7 +108,7 @@ differentiably in `V`,
 `V` is optimized by `StiefelAdamV`: Adam on the Riemannian gradient `G̃ = G − V·sym(VᵀG)`,
 with a **trust-region step** (the learning rate *is* the RMS angle `V` turns per step, §9c),
 transported momentum, and a **polar** retraction (the metric projection; unlike QR it is
-gauge-equivariant, §9c). At deployment `fold()` returns a plain `LlamaForCausalLM` with
+gauge-equivariant, §9c). At deployment `fold()` returns a plain model of the teacher's class with
 weights `Vᵀ W_T V`, function-identical to the trained module (pinned by
 `test_fold_is_function_identical`, `test_fold_tracks_a_moved_basis`). Inference carries
 **zero overhead**.

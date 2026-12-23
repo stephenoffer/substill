@@ -25,7 +25,7 @@ Substill builds the small model from the big model's own weights, keeping only t
 
 - **Cheaper to serve.** Fewer parameters means less memory and less compute per request.
 - **Faster on modest hardware.** The compressed robot policy responds 25.5% faster on a CPU.
-- **Nothing new to deploy.** The output is a standard PyTorch model. Llama-family LLMs come back as a regular Hugging Face `LlamaForCausalLM`.
+- **Nothing new to deploy.** The output is a standard PyTorch model. An LLM comes back as the same Hugging Face class you put in: a Llama teacher gives a `LlamaForCausalLM`, a Mistral teacher a `MistralForCausalLM`.
 - **A few lines of code.** One call for Llama-family LLMs, four for the MLPs of any transformer.
 
 ## Results
@@ -81,7 +81,7 @@ result = substill.learned_restriction_distill(
     teacher, train_loader,  # any iterable of {"input_ids": ...} batches
     config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
 )
-student = result.student  # a regular, half-width LlamaForCausalLM
+student = result.student  # a regular, half-width model of the teacher's class
 ```
 
 **Shrink the MLPs of any model.** This is how SmolVLA got smaller:
