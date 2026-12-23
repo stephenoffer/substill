@@ -7,7 +7,7 @@ batch 4, A10G. Every arm shares the student architecture (`n_embd=324`,
 grad-clip 1.0), the schedule (10% linear warmup → cosine), the data order, and the
 seed. Teacher validation PPL **50.86**. Reproduce with `scripts/analysis/bench.py`.
 
-This document exists because several conclusions in `docs/cpsd.md` and `README.md`
+This document exists because several conclusions in `docs/legacy/cpsd.md` and `README.md`
 were reached under a configuration that silently differed from the one they
 describe. The results below supersede them where they conflict.
 
@@ -49,8 +49,8 @@ describe. The results below supersede them where they conflict.
 
 ## 0. The bug underneath the old numbers
 
-`fasd.profile()` defaults to `mode="branch"`, which enumerates `attn.*` and `ffn.*`
-branches and **no `block.residual` branch**. `fasd/builders.py::_residual_basis`
+`substill.profile()` defaults to `mode="branch"`, which enumerates `attn.*` and `ffn.*`
+branches and **no `block.residual` branch**. `substill/builders.py::_residual_basis`
 searches the profile for `block.residual`, finds nothing, and falls through to:
 
 ```python
@@ -60,9 +60,9 @@ return torch.eye(t_hidden, s_hidden)
 So every absorbed-init student ever built through `FSDPipeline`, every CPSD result
 included, used **identity truncation**: keep the first `s_hidden` residual
 coordinates, discard the rest. The profile's residual statistics were never used.
-`fasd/compression/cpi.py` hits the same fallback.
+`substill/compression/cpi.py` hits the same fallback.
 
-Verified by `tests/test_seq_absorb.py::test_profile_default_yields_identity_residual_basis`.
+Verified by `tests/compression/test_seq_absorb.py::test_profile_default_yields_identity_residual_basis`.
 `_residual_basis` now warns loudly instead of falling through in silence.
 
 At `k=324` that basis retains **10.8%** of the residual stream's variance and
@@ -78,7 +78,7 @@ library targets.
 ## 1. Absorbed init compounds error catastrophically, and does not care
 
 Per-block relative drift `‖h_s − Vᵀh_t‖ / ‖Vᵀh_t‖`, measured on the student that
-`fasd.build_student(arch_multiplier=0.5, absorbed_init=True)` returns
+`substill.build_student(arch_multiplier=0.5, absorbed_init=True)` returns
 (`scripts/analysis/diag_init_error.py`):
 
 | block | 1 | 2 | 3 | 4 | 5 | 6 | … | 11 |
@@ -219,7 +219,7 @@ computed as `log_softmax(lm_head(ln_f(hidden_states[-1])))`. But HuggingFace's
 applied **twice**. Every graft target was a distribution the teacher never produces. The
 same double-norm corrupted `_fit_ln_f`'s targets in the `l2` arm.
 
-Pinned by `tests/test_seq_absorb.py::test_hidden_states_last_is_post_final_norm` and
+Pinned by `tests/compression/test_seq_absorb.py::test_hidden_states_last_is_post_final_norm` and
 `::test_graft_targets_are_not_double_normalized`. Re-run with correct targets, n=3, equal
 steps (`runs/factorial_fixed_s012.json`):
 
@@ -264,7 +264,7 @@ If the Adam fit's +11 PPL at equal steps was real and only its 23s cost sank it,
 solving the same objective in closed form should win. Each GPT-2 sublayer is linear
 given its input, so every target the fit chases is a ridge regression:
 `closed_form_absorb_gpt2` recovers the exact minimizer in one pass
-(`tests/test_seq_absorb.py` checks it is exact at full width).
+(`tests/compression/test_seq_absorb.py` checks it is exact at full width).
 
 It is the *worst* arm we ran (n=3, `runs/bench_cfa_s012.json`), and it loses while being
 *given* a wall-clock advantage:
@@ -334,7 +334,7 @@ above by log(1/0.9) = 0.105 and carried **1.6%** of forward-KL's gradient signal
 typical teacher/student gap: that arm measured a loss which was barely training the
 model. `reverse_kl` (314.95 ± 4.98) is a real divergence but not MiniLLM, which samples
 on-policy. Both are now fixed and reimplemented in `scripts/analysis/objectives.py` (pinned by
-`tests/test_objectives.py`), and §12 reports the corrected comparison. **The 403.33 and
+`tests/losses/test_objectives.py`), and §12 reports the corrected comparison. **The 403.33 and
 314.95 numbers above are void.**
 
 We did not test beyond GPT-2 / WikiText-2 / 4.15×. Findings 2 and 4 are specific to a
@@ -370,7 +370,7 @@ What this pass does contribute:
    attention heads were shattered by a rounding rule that contradicted its own docstring
    (§9); fixing it is worth **7.2% PPL at matched parameters and ~11% less wall-clock**.
 2. A **benchmark rig** that matches compute rather than steps and tunes the LR per arm.
-   Either correction alone reverses at least one published ranking in `docs/cpsd.md`
+   Either correction alone reverses at least one published ranking in `docs/legacy/cpsd.md`
    (§3, §4).
 3. Seven **reproducible negative results** (§2, §4, §4b, §4c, §9a, §9b, §10b), one
    **retraction of our own** (§4a, killed by a double-normalization bug we found and
@@ -508,7 +508,7 @@ lr=1e-3, `runs/axis_s012.json`):
 Two things. First, the random-init column is **flat** (487–495): these architectures are
 interchangeable on their own. Everything separating the rungs is how well absorption
 transfers into them. Second, neither extreme wins. "Width-first" (the doctrine
-`fasd/compression/width_pruner.py` encodes, citing Minitron 2407.14679) and depth-first
+`substill/compression/width_pruner.py` encodes, citing Minitron 2407.14679) and depth-first
 are both wrong here; the optimum is interior. The deeper, narrower rungs also consume
 *more* FLOPs per step (`L·d²` runs 1.77M → 2.88M), so they are not compute-starved
 relative to `d=768, L=3`.
@@ -667,7 +667,7 @@ the mean-removal fold that would make a rotation legitimate). That is a falsifia
 so we falsified it.
 
 `JackFram/llama-160m` has GPT-2's exact shape (hidden 768, 12 layers, 12 heads,
-head_dim 64) with **RMSNorm** (no centering) and **untied embeddings**. `fasd/compression/
+head_dim 64) with **RMSNorm** (no centering) and **untied embeddings**. `substill/compression/
 llama_absorb.py` gives it the same treatment: a function-preserving γ-fold (verified to
 preserve logits, and to reproduce the teacher bit-for-bit at full width), a whole-head
 student, an RMS-gain correction applied identically to every arm, and only the residual
@@ -721,7 +721,7 @@ bug (§0) silently shipped. That is a larger gain than the head-geometry fix (§
 means the repo's *original intent* (use the profiled subspace) was right for its target
 architectures and wrong only for the GPT-2 testbed it was measured on.
 
-`scripts/analysis/llama_basis.py` reproduces the table. `tests/test_llama_absorb.py` pins the fold
+`scripts/analysis/llama_basis.py` reproduces the table. `tests/compression/test_llama_absorb.py` pins the fold
 and the full-width exactness.
 
 ### 10a. But the *fit* inversion is not an artifact, and that separates two phenomena
@@ -851,7 +851,7 @@ That mixture is dominated by the **student**, not the teacher. Ours was bounded 
 log(1/0.9) = 0.105 and carried **1.6%** of forward-KL's gradient signal at a typical
 teacher/student gap. That arm was barely training the model. It is fixed in
 `scripts/analysis/h2h.py` and reimplemented in `scripts/analysis/objectives.py`, pinned by
-`tests/test_objectives.py::test_skew_kl_mixes_toward_the_student_not_the_teacher`.
+`tests/losses/test_objectives.py::test_skew_kl_mixes_toward_the_student_not_the_teacher`.
 
 **The 403.33 (skew-KL) and 314.95 (reverse-KL, no on-policy sampling) numbers reported in
 §4 are void.** With the corrected divergence, DistiLLM's objective reaches 222.73 ± 2.79.

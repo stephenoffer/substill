@@ -31,26 +31,26 @@ This document describes what has been built in the FSD rebuild, what is tested, 
 
 ### Modules
 
-- [fasd/util/param_accounting.py](../fasd/util/param_accounting.py) — total + per-bucket parameter breakdown, tied-weight-aware ([test](../tests/test_fsd_param_accounting.py))
-- [fasd/profiling/gamma_fold.py](../fasd/profiling/gamma_fold.py) — γ-fold pre-pass (pre-norm γ/β folded into adjacent linears) ([test](../tests/test_fsd_gamma_fold.py))
-- [fasd/util/rr_norm.py](../fasd/util/rr_norm.py) — RR-Norm module (isotropic RMS + learnable scalar c + Stiefel Q correction) ([test](../tests/test_fsd_rr_norm.py))
-- [fasd/profiling/functional_score.py](../fasd/profiling/functional_score.py) — Fisher-weighted directional scoring ([test](../tests/test_fsd_functional_score.py))
-- [fasd/profiling/gqa_basis.py](../fasd/profiling/gqa_basis.py) — shared-per-KV-group basis: joint PCA + per-group eigendecomp + attention-residual diagnostic ([test](../tests/test_fsd_gqa_basis.py))
-- [fasd/compression/rank_allocator.py](../fasd/compression/rank_allocator.py) — exact greedy q/cost knapsack allocator ([test](../tests/test_fsd_rank_allocator.py))
-- [fasd/compression/sparse_block.py](../fasd/compression/sparse_block.py) — block-diagonal per-head correction `BlockDiagonalCorrection`, `CorrectedLinear` ([test](../tests/test_fsd_sparse_block.py))
-- [fasd/compression/factored_linear.py](../fasd/compression/factored_linear.py) — Stiefel-trainable U_in/U_out factors (standalone module; builder integration deferred) ([test](../tests/test_fsd_factored_linear.py))
-- [fasd/training/stiefel_optim.py](../fasd/training/stiefel_optim.py) — `StiefelAdam` with Cayley retraction + Adafactor + reorthogonalisation, `stiefel_param_groups` helper ([test](../tests/test_fsd_stiefel_optim.py))
-- Extensions to [fasd/losses/generative_kd.py](../fasd/losses/generative_kd.py): `adaptive_skew_kl`, `unified_token_weights`, `PlateauDetector` ([test](../tests/test_fsd_adaptive_objective.py))
-- Extensions to [fasd/compression/width_pruner.py](../fasd/compression/width_pruner.py) and [fasd/builders.py](../fasd/builders.py): `rank_map=` kwarg threading ([test](../tests/test_fsd_rank_map_integration.py))
-- Pipeline helpers in [scripts/fsd/distill_llama32_fsd.py](../scripts/fsd/distill_llama32_fsd.py): `inject_sparse_blocks`, `write_student_arch_json` ([test](../tests/test_fsd_pipeline_helpers.py))
-- [scripts/fsd/fsd_headline_experiment.py](../scripts/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke; produced the report numbers (no test, run-to-completion script)
+- [fasd/util/param_accounting.py](../../fasd/util/param_accounting.py) — total + per-bucket parameter breakdown, tied-weight-aware ([test](../../tests/test_fsd_param_accounting.py))
+- [fasd/profiling/gamma_fold.py](../../fasd/profiling/gamma_fold.py) — γ-fold pre-pass (pre-norm γ/β folded into adjacent linears) ([test](../../tests/test_fsd_gamma_fold.py))
+- [fasd/util/rr_norm.py](../../fasd/util/rr_norm.py) — RR-Norm module (isotropic RMS + learnable scalar c + Stiefel Q correction) ([test](../../tests/test_fsd_rr_norm.py))
+- [fasd/profiling/functional_score.py](../../fasd/profiling/functional_score.py) — Fisher-weighted directional scoring ([test](../../tests/test_fsd_functional_score.py))
+- [fasd/profiling/gqa_basis.py](../../fasd/profiling/gqa_basis.py) — shared-per-KV-group basis: joint PCA + per-group eigendecomp + attention-residual diagnostic ([test](../../tests/test_fsd_gqa_basis.py))
+- [fasd/compression/rank_allocator.py](../../fasd/compression/rank_allocator.py) — exact greedy q/cost knapsack allocator ([test](../../tests/test_fsd_rank_allocator.py))
+- [fasd/compression/sparse_block.py](../../fasd/compression/sparse_block.py) — block-diagonal per-head correction `BlockDiagonalCorrection`, `CorrectedLinear` ([test](../../tests/test_fsd_sparse_block.py))
+- [fasd/compression/factored_linear.py](../../fasd/compression/factored_linear.py) — Stiefel-trainable U_in/U_out factors (standalone module; builder integration deferred) ([test](../../tests/test_fsd_factored_linear.py))
+- [fasd/training/stiefel_optim.py](../../fasd/training/stiefel_optim.py) — `StiefelAdam` with Cayley retraction + Adafactor + reorthogonalisation, `stiefel_param_groups` helper ([test](../../tests/test_fsd_stiefel_optim.py))
+- Extensions to [fasd/losses/generative_kd.py](../../fasd/losses/generative_kd.py): `adaptive_skew_kl`, `unified_token_weights`, `PlateauDetector` ([test](../../tests/test_fsd_adaptive_objective.py))
+- Extensions to [fasd/compression/width_pruner.py](../../fasd/compression/width_pruner.py) and [fasd/builders.py](../../fasd/builders.py): `rank_map=` kwarg threading ([test](../../tests/test_fsd_rank_map_integration.py))
+- Pipeline helpers in [scripts/fsd/distill_llama32_fsd.py](../../scripts/fsd/distill_llama32_fsd.py): `inject_sparse_blocks`, `write_student_arch_json` ([test](../../tests/test_fsd_pipeline_helpers.py))
+- [scripts/fsd/fsd_headline_experiment.py](../../scripts/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke; produced the report numbers (no test, run-to-completion script)
 
 ### Scripts
 
-- [scripts/fsd/distill_llama32_fsd.py](../scripts/fsd/distill_llama32_fsd.py) — main FSD training script, all pillars composable via flags
-- [scripts/repro_baselines/](../scripts/repro_baselines/) — matched-architecture reproductions of vanilla KD, DistiLLM, MiniLLM, GKD
-- [scripts/fsd/eval_harness.py](../scripts/fsd/eval_harness.py) — lm-evaluation-harness wrapper for headline zero-shot suite
-- [scripts/fsd/fsd_ablation_grid.py](../scripts/fsd/fsd_ablation_grid.py) — pillar ablation grid driver (cumulative ladder by default; `--full-grid` for 2^7 cross-product)
+- [scripts/fsd/distill_llama32_fsd.py](../../scripts/fsd/distill_llama32_fsd.py) — main FSD training script, all pillars composable via flags
+- [scripts/repro_baselines/](../../scripts/repro_baselines/) — matched-architecture reproductions of vanilla KD, DistiLLM, MiniLLM, GKD
+- [scripts/fsd/eval_harness.py](../../scripts/fsd/eval_harness.py) — lm-evaluation-harness wrapper for headline zero-shot suite
+- [scripts/fsd/fsd_ablation_grid.py](../../scripts/fsd/fsd_ablation_grid.py) — pillar ablation grid driver (cumulative ladder by default; `--full-grid` for 2^7 cross-product)
 
 ## Pillar architecture summary
 
@@ -183,7 +183,7 @@ Repeat Steps 3 and 4 with `--teacher Qwen/Qwen2.5-3B` and `--student-target-para
 
 ### Sprint 2 builder integration (follow-up)
 
-The math + tests for GQA shared-per-group basis are in `fasd/profiling/gqa_basis.py`. The remaining work is to wire `collect_gqa_bases` into `_build_llama` at [fasd/builders.py:478-485](../fasd/builders.py#L478-L485):
+The math + tests for GQA shared-per-group basis are in `fasd/profiling/gqa_basis.py`. The remaining work is to wire `collect_gqa_bases` into `_build_llama` at [fasd/builders.py:478-485](../../fasd/builders.py#L478-L485):
 
 ```python
 # Replace:
@@ -204,7 +204,7 @@ The block-diagonal stacking is what makes this non-trivial — `absorbed_linear_
 
 ## Sprint 2 design notes (GQA shared-per-KV-group basis)
 
-The current code at [fasd/builders.py:478-485](../fasd/builders.py#L478-L485) absorbs Q, K, V through *disjoint* per-branch bases when GQA is in play (`num_kv_heads < num_attention_heads`). This breaks `Q · K^T` alignment because Q lives in head-grouped d_S coordinates and K lives in d_kv coordinates — the inner product implicit in attention isn't preserved by the basis change.
+The current code at [fasd/builders.py:478-485](../../fasd/builders.py#L478-L485) absorbs Q, K, V through *disjoint* per-branch bases when GQA is in play (`num_kv_heads < num_attention_heads`). This breaks `Q · K^T` alignment because Q lives in head-grouped d_S coordinates and K lives in d_kv coordinates — the inner product implicit in attention isn't preserved by the basis change.
 
 **Correct fix.** Group the H query heads into G KV groups; for each group g, run streaming PCA on the *concatenated* post-RoPE activations:
 
@@ -220,9 +220,9 @@ RoPE commutes with the basis because RoPE is applied per-head-pair *inside* the 
 
 **Implementation outline.**
 
-1. Extend [`fasd/profiling/activation_capture.py`](../fasd/profiling/activation_capture.py) with a `GQACaptureEngine` that knows about KV groups and captures the concatenated post-RoPE activations.
+1. Extend [`fasd/profiling/activation_capture.py`](../../fasd/profiling/activation_capture.py) with a `GQACaptureEngine` that knows about KV groups and captures the concatenated post-RoPE activations.
 2. New module `fasd/profiling/gqa_basis.py` running joint PCA per group and slicing.
-3. Update [`fasd/builders.py`](../fasd/builders.py) `_build_llama` to use the shared basis: `V_q[g, h] = U_g[head_h_slice, :s_d_h]`, `V_k[g] = U_g[k_slice, :s_d_h]`, `V_v[g] = U_g[v_slice, :s_d_h]`.
+3. Update [`fasd/builders.py`](../../fasd/builders.py) `_build_llama` to use the shared basis: `V_q[g, h] = U_g[head_h_slice, :s_d_h]`, `V_k[g] = U_g[k_slice, :s_d_h]`, `V_v[g] = U_g[v_slice, :s_d_h]`.
 4. Tests: synthetic GQA model where Q · K^T has known structure; verify the projected attention scores match the teacher's within tolerance.
 
 **Why deferred.** The integration touches three files and requires careful RoPE/basis testing. Estimated 3-5 days for a clean implementation. Without this, FSD on Llama-3.2 will work but will have a known disjoint-basis bug that suppresses the headline number by ~3-7% PPL (per the architecture review). It's worth fixing for the main paper but not blocking for the smoke tests.
@@ -233,7 +233,7 @@ The plan defines four hard gates. Each one needs to pass before proceeding to th
 
 - [ ] **Gate A (Sprint 1)** — RR-Norm + PCA-rotation V_r matches channel-select V_r at init AND final PPL, on GPT-2 dev. Fallback: keep channel-select V_r; Pillar 1 narrative shrinks to "γ-fold + norm-clone warmup" (still publishable as a simpler version of the paper).
 - [ ] **Gate B (Sprint 3)** — Fisher score beats KL-patch and variance scoring, on GPT-2 dev across 3 seeds. Fallback: ship KL-patch as default; reframe novelty around exact allocation + Pillars 1/2/3.
-- [ ] **Gate C (Sprint 5)** — Trainable Stiefel beats fixed-PRA-correctly by ≥0.3 PPL across 3 seeds. Fallback: drop trainable bases from main paper; ship PRA-fixed (with embedding optimizer-state correction at [reabsorb.py:317-327](../fasd/training/reabsorb.py#L317-L327)). Paper still has Pillars 1 + 3 + allocator + adaptive objective.
+- [ ] **Gate C (Sprint 5)** — Trainable Stiefel beats fixed-PRA-correctly by ≥0.3 PPL across 3 seeds. Fallback: drop trainable bases from main paper; ship PRA-fixed (with embedding optimizer-state correction at [reabsorb.py:317-327](../../fasd/training/reabsorb.py#L317-L327)). Paper still has Pillars 1 + 3 + allocator + adaptive objective.
 - [ ] **Gate D (Sprint 7)** — FSD beats ≥2 in-house baselines on harness-avg at the 10B-token rung on Llama-3.2-3B → 1B. Fallback: data-efficiency-only framing ("Sheared-Llama-class quality at 5-10× fewer tokens"), or methodology paper at ICLR 2027.
 
 ## Reproducibility

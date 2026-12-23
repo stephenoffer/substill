@@ -1,7 +1,7 @@
 # CPSD: circuit-preserving subspace distillation
 
 > **The numbers in this document are unverified and partly invalidated.**
-> See **[init_findings.md](init_findings.md)**. Two problems affect every table below:
+> See **[init_findings.md](../init_findings.md)**. Two problems affect every table below:
 >
 > 1. **The residual basis was never the profiled subspace.** `profile()` defaults to
 >    `mode="branch"`, which emits no `block.residual` branch, so `_residual_basis`

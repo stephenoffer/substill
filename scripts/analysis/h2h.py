@@ -19,7 +19,7 @@ sgca_*        + sequential gap-closing absorption (ours)
 
 Ablations of ours (each removes one ingredient) are listed in ``SGCA_ARMS``.
 
-Superseded: ``scripts/bench.py`` is the harness whose numbers docs/init_findings.md
+Superseded: ``scripts/analysis/bench.py`` is the harness whose numbers docs/init_findings.md
 reports, because it matches compute rather than step count. Keep this script for the
 per-ingredient ablations; do not quote its equal-step numbers as head-to-head wins.
 """
@@ -137,7 +137,7 @@ def kd_loss(s_logits, t_logits, kind, tau=1.0):
         # by the STUDENT. This previously mixed 0.9*p_t + 0.1*p_s, bounding the loss by
         # log(1/0.9)=0.105 and leaving it with ~1.6% of forward-KL's gradient signal; the
         # arm it produced (403.33 PPL in runs/bench_matched_s012.json) was measuring a loss
-        # that barely trained the model. Use `scripts.objectives.divergence` for new work;
+        # that barely trained the model. Use `scripts.analysis.objectives.divergence` for new work;
         # this is kept correct so old scripts do not silently mislead.
         a = 0.1
         mix = torch.logsumexp(

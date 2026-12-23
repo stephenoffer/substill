@@ -1041,6 +1041,11 @@ six can, easily. Nothing about the effect changed — only our right to claim it
 
 ## 11c. The final statement
 
+> **Superseded by [§11f](#11f-my-own-default-was-wrong-and-only-a-second-scale-revealed-it).**
+> This section's −3.20 PPL (−4.3%) was measured at the old `v_lr` default of 0.005. At the
+> current default, 0.002, the 160M result is −3.75 PPL (−5.0%), 95% CI [−5.16, −2.34], n=6
+> (§11f, §11g). The decomposition below is kept as written.
+
 **The mechanism is real and it is the smallest of the three things that were being credited to it.**
 On `llama-160m` at 3.07×, decomposing the originally-published 6.61 PPL margin:
 

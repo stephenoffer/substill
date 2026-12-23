@@ -14,17 +14,17 @@ The headline frontier (Llama-3.2-3B → 1B at 5B/10B/20B token budgets, 3 seeds,
 
 | Module | Lines | Pillar / Sprint |
 |---|---|---|
-| [fasd/util/param_accounting.py](../fasd/util/param_accounting.py) | 138 | Sprint 0 |
-| [fasd/profiling/gamma_fold.py](../fasd/profiling/gamma_fold.py) | 367 | Sprint 1 / Pillar 1a |
-| [fasd/util/rr_norm.py](../fasd/util/rr_norm.py) | 250 | Sprint 1 / Pillar 1b |
-| [fasd/profiling/functional_score.py](../fasd/profiling/functional_score.py) | 296 | Sprint 3 |
-| [fasd/profiling/gqa_basis.py](../fasd/profiling/gqa_basis.py) | 296 | Sprint 2 (math + tests) |
-| [fasd/compression/rank_allocator.py](../fasd/compression/rank_allocator.py) | 298 | Sprint 3 |
-| [fasd/compression/sparse_block.py](../fasd/compression/sparse_block.py) | 194 | Sprint 4 / Pillar 3 |
-| [fasd/compression/factored_linear.py](../fasd/compression/factored_linear.py) | 278 | TODO #4 / Pillar 2 |
-| [fasd/training/stiefel_optim.py](../fasd/training/stiefel_optim.py) | 349 | Sprint 5 / Pillar 2 |
+| [fasd/util/param_accounting.py](../../fasd/util/param_accounting.py) | 138 | Sprint 0 |
+| [fasd/profiling/gamma_fold.py](../../fasd/profiling/gamma_fold.py) | 367 | Sprint 1 / Pillar 1a |
+| [fasd/util/rr_norm.py](../../fasd/util/rr_norm.py) | 250 | Sprint 1 / Pillar 1b |
+| [fasd/profiling/functional_score.py](../../fasd/profiling/functional_score.py) | 296 | Sprint 3 |
+| [fasd/profiling/gqa_basis.py](../../fasd/profiling/gqa_basis.py) | 296 | Sprint 2 (math + tests) |
+| [fasd/compression/rank_allocator.py](../../fasd/compression/rank_allocator.py) | 298 | Sprint 3 |
+| [fasd/compression/sparse_block.py](../../fasd/compression/sparse_block.py) | 194 | Sprint 4 / Pillar 3 |
+| [fasd/compression/factored_linear.py](../../fasd/compression/factored_linear.py) | 278 | TODO #4 / Pillar 2 |
+| [fasd/training/stiefel_optim.py](../../fasd/training/stiefel_optim.py) | 349 | Sprint 5 / Pillar 2 |
 
-Plus extensions to [fasd/losses/generative_kd.py](../fasd/losses/generative_kd.py) (adaptive skew-KL, plateau detector, unified token weights) and to [fasd/compression/width_pruner.py](../fasd/compression/width_pruner.py) and [fasd/builders.py](../fasd/builders.py) (rank-map threading).
+Plus extensions to [fasd/losses/generative_kd.py](../../fasd/losses/generative_kd.py) (adaptive skew-KL, plateau detector, unified token weights) and to [fasd/compression/width_pruner.py](../../fasd/compression/width_pruner.py) and [fasd/builders.py](../../fasd/builders.py) (rank-map threading).
 
 **Tests (2,257 lines, 12 test files, 211 passing):**
 
@@ -45,11 +45,11 @@ Plus extensions to [fasd/losses/generative_kd.py](../fasd/losses/generative_kd.p
 
 **Scripts (~2,000 lines):**
 
-- [scripts/fsd/distill_llama32_fsd.py](../scripts/fsd/distill_llama32_fsd.py) — main FSD trainer (compute-deferred)
-- [scripts/repro_baselines/](../scripts/repro_baselines/) — vanilla KD, DistiLLM, MiniLLM, GKD reproductions
-- [scripts/fsd/eval_harness.py](../scripts/fsd/eval_harness.py) — lm-evaluation-harness wrapper
-- [scripts/fsd/fsd_ablation_grid.py](../scripts/fsd/fsd_ablation_grid.py) — pillar ablation driver
-- [scripts/fsd/fsd_headline_experiment.py](../scripts/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke (run in this session)
+- [scripts/fsd/distill_llama32_fsd.py](../../scripts/fsd/distill_llama32_fsd.py) — main FSD trainer (compute-deferred)
+- [scripts/repro_baselines/](../../scripts/repro_baselines/) — vanilla KD, DistiLLM, MiniLLM, GKD reproductions
+- [scripts/fsd/eval_harness.py](../../scripts/fsd/eval_harness.py) — lm-evaluation-harness wrapper
+- [scripts/fsd/fsd_ablation_grid.py](../../scripts/fsd/fsd_ablation_grid.py) — pillar ablation driver
+- [scripts/fsd/fsd_headline_experiment.py](../../scripts/fsd/fsd_headline_experiment.py) — GPT-2 + WikiText-2 smoke (run in this session)
 
 ## Headline experiment results
 

@@ -243,7 +243,7 @@ def _render_progress_md(output_dir: str, tag: str) -> str:
             "## Resume missing rungs",
             "",
             "```bash",
-            f'TAG={tag} RUNGS="{" ".join(missing)}" bash scripts/fasd_ablation_submit.sh',
+            f'TAG={tag} RUNGS="{" ".join(missing)}" bash scripts/fsd/fasd_ablation_submit.sh',
             "```",
         ]
     return "\n".join(lines) + "\n"

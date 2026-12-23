@@ -2,7 +2,7 @@
 
 Every variant compresses the SAME teacher to the SAME student width and trains for the
 same budget; only the method differs. Emits a summary JSON in the schema
-``scripts/cpsd_aggregate.py`` consumes, so multiple seeds/ratios tabulate into one table
+``scripts/cpsd/cpsd_aggregate.py`` consumes, so multiple seeds/ratios tabulate into one table
 with win/tie/loss verdicts.
 
 Variants
@@ -17,9 +17,9 @@ Variants
                       our central claim: *KD-driven* rank vs *reconstruction-driven* rank.
 
 Smoke (CPU, seconds; mechanics only, numbers meaningless):
-    python scripts/cpsd_compare.py --smoke
+    python scripts/cpsd/cpsd_compare.py --smoke
 Real (GPT-2 + WikiText-2):
-    python scripts/cpsd_compare.py --teacher gpt2 --steps 500 --target-compression 2
+    python scripts/cpsd/cpsd_compare.py --teacher gpt2 --steps 500 --target-compression 2
 """
 from __future__ import annotations
 

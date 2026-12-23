@@ -1,7 +1,7 @@
 """Faithful-as-we-can KD objectives, and the on-policy data policy they need.
 
 `docs/init_findings.md` §5 says we never established anything about MiniLLM / GKD /
-DistiLLM, because the `reverse_kl` and `skew_kl` arms in `scripts/bench.py` were not those
+DistiLLM, because the `reverse_kl` and `skew_kl` arms in `scripts/analysis/bench.py` were not those
 methods: no on-policy student sampling, no replay, and -- as it turns out -- a skew-KL with
 its mixture weights the wrong way round.
 

@@ -1,15 +1,33 @@
 # Scripts
 
-Entry points for training runs, benchmarks, and the reproductions behind the
-docs. Run them from the repo root with `PYTHONPATH=.` (or after `pip install -e .`).
-For a gentle introduction, start with [`../examples/`](../examples) instead.
+Research drivers behind the numbers in the docs. Except for `capacity/`, run them from the
+repo root with `PYTHONPATH=.` (or after `pip install -e .`); `scripts` is a package, so the
+analysis drivers also run as `python -m scripts.analysis.<name>`. For a gentle introduction,
+start with [`../examples/`](../examples) instead.
 
-| directory | contents |
+## What each part is for
+
+| path | what it is | numbers it reproduces |
+|---|---|---|
+| [`capacity/`](capacity) | The capacity-lab follow-ups: robot and language route experiments (`protect.py`, `language_next.py`, `latency.py`), LRD against prune-then-distill and the learning-rate sweep (`permanence.py`), SmolVLA compression (`vla_compress.py`, `vla_compare.py`), and the job plumbing (`submit.sh`, `lab.sh`, `fetch.py`, `compare.py`). | The SmolVLA, prune-then-distill and learning-rate numbers in the top-level README, and the numbers in [`docs/capacity_audit.md`](../docs/capacity_audit.md), run as Anyscale jobs. Needs the external Substill-Capacity-Lab kit (`KIT=...`): the Python scripts import the kit's modules and only run inside `lab.sh`. The commands are in the audit's Reproduce section. |
+| [`analysis/lrd_validate.py`](analysis/lrd_validate.py), [`analysis/lrd_stats.py`](analysis/lrd_stats.py) | The LRD benchmark on the corrected restriction map, one fix at a time, and the small-`n` statistics (Welch interval, exact permutation p). | The corrected n=6 LRD headline (71.25 against 75.00, −5.0%) and the corrected frozen-basis comparison in [`docs/benchmarks.md`](../docs/benchmarks.md) and [`docs/learned_restriction.md`](../docs/learned_restriction.md) §9–§11. |
+| [`analysis/lrb.py`](analysis/lrb.py), [`analysis/llama_basis.py`](analysis/llama_basis.py) | The original learned-restriction driver and the frozen-basis comparisons on llama-160m. | The pre-audit LRD tables (pooled covariance) in `docs/learned_restriction.md` §2–§5 and `docs/benchmarks.md`. `llama_basis.py` also reproduces §10 of [`docs/init_findings.md`](../docs/init_findings.md). |
+| the rest of [`analysis/`](analysis) | `bench.py` (the compute-matched GPT-2 benchmark), `diag_init_error.py`, `why_absorbed.py`, `budget_scaling.py`, `axis.py`, `heads.py`, `h2h.py`, `objectives.py`. | `docs/init_findings.md`. |
+| [`vision/resnet_kd_select.py`](vision/resnet_kd_select.py) | ResNet-50 on CIFAR-10: random init against variance-selected and KD-selected channel restriction. | The vision table in `docs/benchmarks.md` and `docs/learned_restriction.md` §7. Needs a CIFAR-10 ResNet-50 teacher checkpoint (`--teacher-ckpt`) that no script here produces. |
+| [`vision/resnet50_distill.py`](vision/resnet50_distill.py) | The earlier ResNet ladder: random init against absorbed init (`--smoke` runs on CPU). | FSD/CPSD era. Cited only by `papers/cpsd_results_v1.md`. |
+| [`fsd/`](fsd) | The FSD/F-ASD era: the Llama-3.2 trainer (`distill_llama32_fsd.py`), the GPT-2 headline experiment, the F-ASD ablation ladder and its aggregator, the pillar ablation grid, and an lm-evaluation-harness wrapper. | FSD/CPSD era. Cited only by the archived and legacy docs (`docs/archive/`, `docs/legacy/`) and `papers/cpsd_results_v1.md`; `docs/init_findings.md` did not reproduce those numbers under compute matching. |
+| [`cpsd/`](cpsd) | The CPSD era: the matched-compression head-to-head (`cpsd_compare.py`), result aggregation, and the GQA-Llama CPI init probe. | Same as `fsd/`. |
+| [`repro_baselines/`](repro_baselines) | Matched-architecture vanilla KD, DistiLLM, MiniLLM and GKD baselines for the FSD Llama-3.2 student. They read the `student_arch.json` that `fsd/distill_llama32_fsd.py` writes. | None. These were never run. |
+| [`make_figures.py`](make_figures.py) | Draws the README and docs figures into `docs/assets/`, light and dark. | The charts read [`docs/results/capacity_2026-12-22.json`](../docs/results/capacity_2026-12-22.json); the SVD-comparison values and the published model sizes are written in the script. |
+
+## Launchers
+
+Each `*submit.sh` file submits Anyscale jobs. Not every one launches the script next to it:
+
+| launcher | runs |
 |---|---|
-| [`cpsd/`](cpsd) | CPSD head-to-head comparison (`cpsd_compare.py`), result aggregation, and the GQA-Llama CPI init probe. |
-| [`fsd/`](fsd) | The FSD Llama-3.2 trainer (`distill_llama32_fsd.py`), the GPT-2 headline experiment, the pillar ablation grid, and the eval harness. |
-| [`vision/`](vision) | The ResNet distillation ladder (`resnet50_distill.py`, `--smoke` for CPU). |
-| [`analysis/`](analysis) | The `docs/init_findings.md` reproductions and the Learned Restriction study (`lrb.py`); `h2h.py`/`bench.py` are the shared KD loop and benchmark. |
-| [`repro_baselines/`](repro_baselines) | Matched-architecture reproductions of published baselines (vanilla KD, GKD, MiniLLM, DistiLLM). |
-
-`.sh` and `.yaml` files next to a script are cluster-submission launchers for that script.
+| `capacity/submit.sh` | one job that runs the given `capacity/lab.sh` stages; `lab.sh` runs the capacity scripts |
+| `cpsd/cpsd_compare_submit.sh` | `cpsd/cpsd_compare.py` |
+| `cpsd/cpsd_experiment_submit.sh` | `fsd/fsd_headline_experiment.py` |
+| `fsd/fasd_ablation_submit.sh` | `fsd/fasd_ablation.py` |
+| `vision/resnet50_distill_submit.sh` | `vision/resnet50_distill.py` |

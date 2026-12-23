@@ -10,7 +10,7 @@ copyright = "substill contributors"  # noqa: A001 (Sphinx expects this name)
 try:
     release = _md.version("substill")
 except _md.PackageNotFoundError:  # building from a source checkout without install
-    release = "0.4.0"
+    release = "0.5.0"
 version = release
 
 # -- General -----------------------------------------------------------------
@@ -29,12 +29,9 @@ exclude_patterns = [
     "Thumbs.db",
     ".DS_Store",
     "README.md",          # the GitHub-facing docs index; the site uses index.md
-    "cpsd.md",            # legacy CPSD system (unverified numbers)
     "adding_architectures.md",  # legacy FSD/CPSD extension how-to
-    "report.md",
-    "handoff.md",
-    "legacy/**",          # earlier F-ASD method docs
-    "archive/**",
+    "legacy/**",  # earlier F-ASD and CPSD method docs (unverified numbers)
+    "archive/**",  # project status snapshots and history
 ]
 
 # MyST (Markdown) ------------------------------------------------------------
