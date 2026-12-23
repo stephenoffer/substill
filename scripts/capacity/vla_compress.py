@@ -9,9 +9,10 @@ Steps, all on one GPU from the lab work directory (lab.sh vlaenv vla):
    vision-encoder layer. Units are kept by output energy E[a_j^2] * ||W_down[:, j]||^2 on
    calibration frames, and the down-projection is refitted by ridge least squares toward the
    kept columns (substill's absorbed initialization, applied per MLP).
-3. Recovery. Train all remaining weights to the teacher's velocity at the teacher's own
-   denoising states, on 192 frames from the 12 training episodes, with four antithetic noise
-   draws per frame (plan item 2), plus a match to the teacher's prefix keys and values.
+3. Recovery, in two stages on 768 frames from the 12 training episodes (`STAGES`): first the
+   vision-language model alone, trained to match the teacher's prefix keys and values; then
+   the action expert alone, trained to the teacher's velocity at the teacher's own denoising
+   states, with four antithetic noise draws per frame (plan item 2).
 
 Arms: dead weight only; halved with energy selection, before and after recovery; halved with
 random selection and recovery (the initialization control); recovery on one draw per frame

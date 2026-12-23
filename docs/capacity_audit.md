@@ -10,6 +10,7 @@ This note audits the capacity patch and the study *What survives recovery* (22 D
 - **The main reservations are about what the numbers mean, not whether they are right.** See [Methodology](#3-methodology).
 - **Follow-ups ([section 4](#4-follow-up-experiments)).** Of the robot changes, only recovering on several antithetic teacher draws per state helped: the first 10 actions track the teacher 36% better and the action distribution moves measurably closer, while whole-chunk error stays within noise. Weighting the metric toward the first actions changed nothing measurable. A demonstration term turned distillation into fine-tuning and wrecked teacher fidelity. For language, no target variant beats the labels-only route everywhere, but teacher-weighted targets win at 512–1,024 tokens of context, where the route's gain doubles. The route's language gain is real but fades as the student improves: from 23% to 14% of perplexity as the student goes from 133 to 64 perplexity, under 1% on a pretrained Qwen2.5-1.5B, and nothing out of domain there. The 15-route expert gives no CPU latency win, and the 25% compression milestone was out of reach for a change confined to cross-attention.
 - **A latent training hazard.** llama-160m's BOS embedding row is all zero, and restricted students inherit it. A BOS-initial training row sends a ~1e34 gradient into that row through RMSNorm's singular point, which stopped the lab recipe's longest runs.
+- **Round two ([section 5](#5-round-two-improvements-made-and-validated)).** Substill now guards zero embedding rows, trains a 1B student from a 4B teacher in 33 GiB, and defaults LRD to a learning rate 10% better than the old one. At its new rate LRD beats the lab's prune-and-distill recipe at every seed, by 3.8–3.9% at matched updates, though it costs 1.7–1.8× the time per update. Its margin over its own frozen-basis control is 2.7% when both are tuned, smaller than the published 5.0%. A new MLP-narrowing primitive and staged recovery compress the study's SmolVLA by 39%, to 276M parameters. Its action error to the full policy is 0.019, about 1% of the policy's own error to the demonstrations, and it runs 25% faster on CPU. Closed-loop task success is not measured.
 
 ## 1. Code audit
 
@@ -129,14 +130,9 @@ Every per-run interval excludes zero, and seeds agree within about a point.
 
 **Reading.** The route's gain is real at every budget but shrinks as the student improves: roughly 23% → 17% → 14% of perplexity for the labels fit as the student goes from 133 to 64, and the teacher-KL benefit falls by half. It holds for both recipes; at matched updates the gain tracks the student's perplexity, not the recipe. On a pretrained 1.5B model it is under 1% and absent out of domain. The study's 22% headline measures a student far from convergence. The route is a repair for weak students, not a capacity gain that persists. Whether a 1B+ student *compressed with Substill* behaves like the weak or the strong case remains open.
 
-**C. A 1B+ grouped-query student compressed with LRD: blocked on GPU memory.** Part C of `permanence.py` compresses `h2oai/h2o-danube3-4b-base` (Llama architecture, 32 query and 8 KV heads, Apache-2.0) with LRD at width ratio 0.5. The result is a 1.05B-parameter student with 4 KV heads, followed by the same route fits. The path runs end to end on a small GQA teacher. On a 44.5 GB L40S it ran out of memory inside LRD's restriction step, with the teacher in fp32 and again in bf16 (LRD's documented large-teacher path). LRD keeps the upcast teacher slices and the materialized student weights for the backward pass beside the trainable residual and its Adam state, about 50–60 GB at this size. Jobs on `g6e.2xlarge` and on a single-H100 `p5.4xlarge` never received a node. Once an 80 GB GPU is available to the cloud, the run is one command:
+**C. A 1B+ grouped-query student compressed with LRD.** `h2oai/h2o-danube3-4b-base` (Llama architecture, 32 query and 8 KV heads, Apache-2.0) compressed by LRD at width ratio 0.5 to a 1.05B-parameter student with 4 KV heads. This first ran out of memory on a 44.5 GB L40S. After the restriction memory fix in section 5, and with LRD given a CPU-resident teacher, training peaks at 33.0 GiB. After 2,048 updates of 2 × 128 tokens the student is far from converged: WikiText-2 perplexity 451 against the teacher's 12.3. The route cuts that by 36%, the weak-student pattern again. A converged 1B student needs orders of magnitude more tokens than were spent here.
 
-```bash
-IMAGE=anyscale/ray:2.61.0-py312-cu128 bash scripts/capacity/submit.sh perm-danube <80GB-GPU-instance> \
-  load=base gpuenv permanence:0:c:--budgets,256,2048 emit
-```
-
-At matched updates and tokens, the lab recipe beats LRD at every budget (132.7 vs 166.6, 86.5 vs 100.8, 63.6 vs 70.4) and takes 0.6× the wall time per update. LRD here runs at batch 2 × 128, not the protocol it was tuned on. Its 8,192-update perplexity of 70.4 matches the repository's published ~71.
+LRD in this table runs at its old default learning rate, 1e-3, which turned out to be too high ([section 5](#5-round-two-improvements-made-and-validated)). At 2e-4 it beats the lab recipe at matched updates and tokens: 83.2 against 86.5 at 2,048 updates and 61.1 against 63.6 at 8,192, three seeds each. It takes about 1.7–1.8× the wall time per update.
 
 **A failure in the lab recipe at long budgets, and its cause.** At 8,192 updates the lab recipe stopped with a non-finite gradient norm in seeds 0 and 2, at updates 5,580 and 4,746, as the lab's own `clip_grad_norm_(..., error_if_nonfinite=True)` would. Losses before the failure were ordinary (0.6–0.8), with gradient norms near 2, and the forward loss on the failing batch matches between GPU and CPU. Diagnosis on the failing step, before clipping:
 
@@ -145,7 +141,7 @@ At matched updates and tokens, the lab recipe beats LRD at every budget (132.7 v
 - BOS occurs once in the training stream, at position 0 of the first row. A zero hidden state makes the forward pass harmless (uniform logits) but puts every RMSNorm at its singular point, where the Jacobian is 1/√eps ≈ 1000. Over 12 residual layers that compounds to about 1e34.
 - The failure is triggered only when that row is drawn, which is why seed 1 and all shorter budgets never hit it, and why the lab's own 256-update run, on rows 80–592, did not. Eager attention fails at the same update, so the fused attention kernel is not involved.
 
-The two failed cells were rerun with that single row removed and every other row in the same order (marked `no-bos-row` in the results). Both then trained to the end, which confirms the cause. LRD survived the same row in all three seeds. Any llama-160m student restricted this way and trained on BOS-initial rows can hit the same overflow. Excluding BOS-initial rows, or giving zero embedding rows a small nonzero initialization, avoids it.
+The two failed cells were rerun with that single row removed and every other row in the same order (marked `no-bos-row` in the results). Both then trained to the end, which confirms the cause. LRD survived the same row in all three seeds. Any llama-160m student restricted this way and trained on BOS-initial rows can hit the same overflow. Excluding BOS-initial rows, or keeping zero embedding rows fixed, avoids it. Substill now does the latter by default ([section 5](#a-guard-for-zero-embedding-rows)).
 
 ### Item 5: meaningful compression (`latency.py`)
 
@@ -158,7 +154,95 @@ Batch-one CPU latency on the 32-vCPU node, 20 interleaved runs, ten-step sampler
 
 The rank-69 route is 3.5% faster than the teacher at one thread and 3.4% slower at four, and slower than the 10-head student at both. With the unchanged prefix included, the difference is about 1% of a control step. Parameter counts reproduce the study: 445,443,936 against the teacher's 450,046,176, a 1.02% reduction.
 
-The plan's milestone, at least 25% fewer total parameters or measured runtime, was not attempted. The cross-attention blocks hold 12.7M of 450M parameters, so no change confined to them can reach it. Reaching it requires compressing the vision-language backbone and the expert's MLPs, a separate project in which cached prefixes no longer apply and every variant needs its own prefix computation.
+The plan's milestone, at least 25% fewer total parameters or measured runtime, is out of reach for the route. The cross-attention blocks hold 12.7M of 450M parameters, so no change confined to them can reach it. [Section 5](#smolvla-39-smaller) reaches it instead by narrowing the MLPs of the vision-language backbone, the vision encoder and the expert.
+
+## 5. Round two: improvements made and validated
+
+Section 4 tested the study's plan. This section reports what changed in the library as a result, and the experiments that validate each change. Result summaries are in `docs/results/capacity_2026-12-22.json`.
+
+### LRD's default learning rate was too high
+
+LRD and its frozen-basis control (the same code with the basis rotation off, `v_lr=1e-12`) at three learning rates: llama-160m to a 52.9M student, 2,000 updates of 4 × 128 tokens, three seeds, perplexity on 256 held-out WikiText-2 rows.
+
+| Learning rate | LRD | Frozen basis | LRD's margin, 95% interval |
+|---:|---:|---:|---:|
+| 1e-3 (old default) | 78.1 | 79.5 | 1.8% [1.4, 2.1] |
+| **3e-4 (new default)** | **70.1** | 72.1 | 2.7% [2.4, 3.1] |
+| 1e-4 | 75.0 | 79.6 | 5.7% [5.3, 6.2] |
+
+Intervals are paired row bootstraps (20,000 draws), averaged over seeds. LRD beats its control in all nine seed and learning-rate pairs. At 3e-4 both arms improve by about 10%, so `LRDConfig.lr` now defaults to 3e-4: 10.3% [9.6, 10.9] lower perplexity than the old default.
+
+Two cautions. The rate was chosen on the same rows it is reported on; both arms had the same choice, so the comparison between them is fair, but the absolute numbers are slightly optimistic. And the repository's published margin, 5.0% against AIR-style frozen bases at n = 6 (`docs/benchmarks.md`), was measured at the old default. With both arms at their best rate, the margin here is 2.7%. The README now states that number.
+
+### LRD against the lab's prune-and-distill recipe
+
+The study's recipe (energy-selected initialization, forward KL, lr 2e-4, cosine schedule) against LRD in the section 4 protocol: 2 × 128 tokens per update, the study's WikiText-2 test rows. LRD runs at lr 2e-4 to match. The only other rate tried, 5e-4 on seed 0, was worse (89.1).
+
+| Updates | Lab recipe (3 seeds) | LRD at lr 1e-3 | LRD at lr 2e-4 (3 seeds) |
+|---:|---:|---:|---:|
+| 2,048 | 87.6 / 86.1 / 85.8 | 100.8 | **84.2 / 82.8 / 82.6** |
+| 8,192 | 63.8 / 63.3 / 63.7 | 70.4 | **61.1 / 61.4 / 60.8** |
+
+Lab-recipe seeds 0 and 2 at 8,192 updates are the reruns from section 4: seed 0 with the zero-row guard below, seed 2 without the BOS row. At matched updates and tokens, every LRD seed beats every lab-recipe seed: 3.8% lower perplexity at 2,048 updates, 3.9% at 8,192. LRD costs about 1.8 times the wall time per update (about 715 s against 400 s at 8,192 updates on an L4), so at matched wall time the lab recipe is still ahead. The prefix route still helps this better student, by less: at 8,192 updates it cuts perplexity 7.1% with the teacher fit and 12.6% with the labels fit, against 8.7% and 14.0% for the lab recipe.
+
+### A guard for zero embedding rows
+
+`substill.freeze_zero_embedding_rows` finds embedding rows that are exactly zero, warns, and zeroes their gradient so they stay at zero, which the teacher was trained with. `distill` calls it, and LRD freezes the matching rows of its residual. With the guard on, the lab recipe's failing seed 0 trains through all 8,192 updates on the original rows, BOS row included: perplexity 63.83, against 63.84 with the row removed, and the same route gain (8.8%). Tests cover the explosion without the guard and its absence with it.
+
+### Restriction memory, and a 1B student
+
+LRD's restriction upcast each bf16 teacher weight slice to float32 and autograd kept every upcast copy for the backward pass. A custom autograd function (`_Restrict`) now saves the bf16 weight and row indices and recomputes the slice in the backward pass. The gains computation no longer builds a full-size intermediate. A test checks that the saved tensors shrink by at least the slice copies. The danube3-4b to 1.05B run in section 4 C ran out of memory on a 44.5 GB L40S before. With these changes and the teacher kept on the CPU, it peaks at 33.0 GiB.
+
+### MLP narrowing with a refitted writer
+
+`substill.compression.mlp_width`, exported at the top level:
+
+- `GramRecorder` collects the Gram matrix of each down-projection's input on calibration data.
+- `energy_units` keeps the units that write the most output energy.
+- `refit_writer` refits the down-projection by ridge least squares toward the kept columns.
+- `narrow_mlp` applies the result to a gated or plain MLP in place.
+
+Tests check the Gram matrix exactly, check the refit against `lstsq` at zero ridge, and check that the refit beats column slicing on calibration data.
+
+### SmolVLA 39% smaller
+
+The plan's milestone was at least 25% fewer parameters. `scripts/capacity/vla_compress.py` compresses the study's SmolVLA policy (SO-100 pick-and-place) in three steps:
+
+1. **Remove dead weight.** The policy reads only the vision-language model's key/value cache, so the language-model head and the last text layer's MLP never affect an action. Removing them (54.7M parameters) leaves every sampled action unchanged, exactly.
+2. **Halve every MLP** in the text layers, the vision encoder and the action expert, using `mlp_width`, calibrated on 768 frames from the 12 training episodes.
+3. **Recover in two stages:**
+   - First the vision-language model alone, trained to match the teacher's prefix keys and values (600 updates, lr 5e-6).
+   - Then the action expert alone, trained to the teacher's velocity at the teacher's own denoising states (1,000 updates, lr 5e-6), with four antithetic noise draws per frame (plan item 2).
+
+The stages were designed on 32 development frames from episodes 20–27. A first attempt that trained everything jointly at lr 2e-5 made development error worse: from 0.10–0.12 at the start to 0.3–0.5. In a diagnostic run, cache matching alone brought it to 0.057, and the expert stage after it to 0.038.
+
+Every arm was scored against the full policy with matched noise on the study's 30 held-out test episodes, at the study's test frames and its later frames.
+
+| Variant | Parameters | MSE to teacher, test frames | Later frames |
+|---|---:|---:|---:|
+| Teacher | 450.0M | | |
+| Dead weight removed | 395.4M | 0 (exact) | 0 (exact) |
+| Halved, columns kept, no refit | 276.3M | 0.409 | 0.212 |
+| Halved, energy selection and refit | 276.3M | 0.032 | 0.023 |
+| Recovered, one draw per frame | 276.3M | 0.022 | 0.009 |
+| **Recovered, four draws per frame** | **276.3M** | **0.019** | **0.008** |
+| Random selection, then the same recovery | 276.3M | 0.065 | 0.029 |
+
+The final policy is 38.6% smaller than the teacher, and 26.4 of those percentage points come from lossy compression rather than dead weight. Paired episode bootstraps for the final policy:
+
+| Comparison | Test frames | Later frames |
+|---|---:|---:|
+| Refit against no refit, before training | 92.3% lower [89.9, 94.6], 30/30 | 89.1% lower [81.8, 93.7] |
+| Recovery against its start | 39.3% lower [19.2, 55.4] | 65.6% lower [45.5, 77.3] |
+| Four draws against one | 13.4% lower [7.8, 17.6] | 13.8% lower [−2.2, 27.1] |
+| Four draws against one, first action | 22.3% lower [10.5, 31.7] | 24.5% lower [12.6, 29.3] |
+| Energy selection against random, same recovery | 70.3% lower [57.0, 80.4] | 72.6% lower [58.5, 81.8] |
+
+Batch-one latency for the full policy (prefix and ten denoising steps): 2.89 s against 2.15 s on 8 CPU threads (25.5% faster), and 0.280 s against 0.266 s on an L4 (5% faster).
+
+Against the recorded demonstrations, the compressed policy's error is 2.09 on the test frames and 0.719 on the later frames, against the teacher's 2.04 and 0.715. Those numbers say little: the error to the teacher (0.019) is about 1% of the teacher's own error to the demonstrations, and the unrecovered refit policy scores *below* the teacher on the test frames (2.04). The demonstration comparison has the proxy problems of section 3, item 5.
+
+What this does not show: task success in closed loop, which needs a robot or simulator; other tasks or embodiments; and variation across recovery seeds, since each arm was trained once. Four antithetic draws, the one robot follow-up kept from section 4, help here too, on test frames and on the first action in both frame sets.
 
 ## Reproduce
 
@@ -174,8 +258,19 @@ bash scripts/capacity/submit.sh perm-s2 g6.2xlarge load=base gpuenv permanence:2
 # the cells that hit the BOS row, rerun without it
 bash scripts/capacity/submit.sh perm-s0-nobos g6.2xlarge load=base gpuenv \
   permanence:0:a:--budgets,8192,--recipes,energy,--drop-bos-row emit
+# round two: the learning-rate sweep (one job per seed), LRD at the lab's rate, the guard, a 1B student
+bash scripts/capacity/submit.sh lrsweep-s0 g6.2xlarge load=base gpuenv permanence:0:d emit
+bash scripts/capacity/submit.sh lrdlr-s0 g6.2xlarge load=base gpuenv \
+  permanence:0:a:--budgets,2048,8192,--recipes,lrd,--lrd-lr,2e-4 emit
+bash scripts/capacity/submit.sh guard g6.2xlarge load=base gpuenv \
+  permanence:0:a:--budgets,8192,--recipes,energy,--guard-zero-rows emit
+bash scripts/capacity/submit.sh danube g6e.4xlarge load=base gpuenv permanence:0:c:--budgets,256,2048 emit
+# SmolVLA, one job per arm, then merge and compare
+bash scripts/capacity/submit.sh vla-base g6.2xlarge load=base vlaenv vla:base emit
+bash scripts/capacity/submit.sh vla-multi g6.2xlarge load=base vlaenv vla:multi emit   # also single, random
 anyscale job logs --id <job> > job.log
 python scripts/capacity/fetch.py job.log <tag> <destination>
+python scripts/capacity/vla_compare.py "$KIT" vla.json vla-base/next/vla.json vla-multi/next/vla.json ...
 ```
 
 The baseline job takes about 25 minutes on a 32-vCPU node; the CPU follow-ups 15–20 minutes; each permanence seed about 45 minutes on one L4. Follow-up jobs restore the baseline's work directory from artifact storage.
