@@ -89,3 +89,26 @@ def test_recording_with_grad_enabled_keeps_no_autograd_graph():
             mlp(torch.randn(16, 8))
     assert rec.gram[0].grad_fn is None and not rec.gram[0].requires_grad
     assert rec.count[0] == 48
+
+
+def test_a_narrowed_hf_model_round_trips_through_save_pretrained(tmp_path):
+    """The documented recipe (narrow every MLP, then set config.intermediate_size) reloads."""
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    cfg = transformers.LlamaConfig(vocab_size=64, hidden_size=32, intermediate_size=64,
+                                   num_hidden_layers=2, num_attention_heads=4,
+                                   num_key_value_heads=4, max_position_embeddings=32)
+    model = transformers.LlamaForCausalLM(cfg).eval()
+    x = torch.randint(0, 64, (2, 12))
+    mlps = [layer.mlp for layer in model.model.layers]
+    with GramRecorder([m.down_proj for m in mlps]) as rec:
+        model(x)
+    for m, gram in zip(mlps, rec.gram, strict=True):
+        keep = energy_units(gram, m.down_proj.weight, 32)
+        narrow_mlp(m, keep, writer_weight=refit_writer(gram, m.down_proj.weight, keep))
+    assert all(m.intermediate_size == 32 for m in mlps)
+    model.config.intermediate_size = 32
+    model.save_pretrained(tmp_path)
+    back = transformers.AutoModelForCausalLM.from_pretrained(tmp_path).eval()
+    with torch.no_grad():
+        assert torch.equal(model(x).logits, back(x).logits)

@@ -4,26 +4,27 @@ Three backends:
 
 ``"exact"``
     Accumulate the full ``C x C`` covariance via
-    :class:`asd.profiling.activation_capture.CovarianceAccumulator`,
+    :class:`substill.profiling.activation_capture.CovarianceAccumulator`,
     then ``torch.linalg.eigh``. Correctness baseline.
 
 ``"randomized"``
-    Halko-Martinsson-Tropp randomized SVD on a streamed sketch
-    ``Y = X @ Omega`` with ``Omega`` a ``(C, k + p)`` Gaussian matrix
-    and ``p=10`` oversampling. Two power iterations on the accumulated
-    ``Y`` improve tail accuracy. Memory ``O(C * (k + p))`` — never
-    materializes ``C x C``.
+    Halko-Martinsson-Tropp randomized range finder on a streamed sketch
+    ``C @ Omega`` with ``Omega`` a ``(C, k + p)`` Gaussian matrix and
+    ``p=10`` oversampling. Memory ``O(C * (k + p))``; never materializes
+    ``C x C``. One pass over the data, so no power iterations.
 
 ``"oja"``
     Online k-PCA via normalized Oja updates on a rank-k projector
     ``U in R^{C x k}`` with periodic QR re-orthogonalization.
 
-The backend is auto-selected in :func:`substill.profile` when ``C >= 1024``
-or when the teacher has more than ``1e9`` parameters.
+All three estimate the principal subspace of the **centered** covariance, so they agree on
+data with a non-zero mean. :func:`auto_backend` suggests a backend for a channel count;
+:func:`substill.profile` currently always uses the exact covariance.
 """
 
 from __future__ import annotations
 
+import warnings
 from typing import Literal
 
 import torch
@@ -44,7 +45,7 @@ class StreamingPCA:
         k: int,
         backend: Backend = "exact",
         oversample: int = 10,
-        power_iter: int = 2,
+        power_iter: int = 0,
         oja_lr: float = 1e-2,
         oja_reortho_every: int = 50,
         device: str | torch.device = "cpu",
@@ -59,6 +60,10 @@ class StreamingPCA:
             raise ValueError(f"k ({k}) must be <= channels ({channels})")
         if backend not in ("exact", "randomized", "oja"):
             raise ValueError(f"unknown backend: {backend!r}")
+        if power_iter:
+            warnings.warn(
+                "StreamingPCA ignores power_iter: a power iteration needs another pass over "
+                "the data, which a one-pass sketch does not take.", UserWarning, stacklevel=2)
 
         self.channels = channels
         self.k = k
@@ -74,6 +79,7 @@ class StreamingPCA:
         self._gen.manual_seed(seed)
         self._n_samples = 0
         self._step = 0
+        self._sum = torch.zeros(channels, device=self.device, dtype=dtype)  # for centering
 
         if backend == "exact":
             self._acc = CovarianceAccumulator(channels)
@@ -112,14 +118,16 @@ class StreamingPCA:
             return
 
         x = x.to(device=self.device, dtype=self.dtype)
+        self._sum += x.sum(0)
 
         if self.backend == "randomized":
-            # Accumulate X^T X @ Omega without building C x C.
+            # Accumulate X^T X @ Omega without building C x C; centered at finalize.
             self._Y += x.T @ (x @ self._omega)
             return
 
         if self.backend == "oja":
-            # Oja: U <- U + lr * (I - U U^T) X^T X U / N
+            # Oja: U <- U + lr * (I - U U^T) X^T X U / N, on data centered by the running mean.
+            x = x - self._sum / self._n_samples
             xt_x_u = x.T @ (x @ self._U)
             proj = self._U @ (self._U.T @ xt_x_u)
             self._U = self._U + (self.oja_lr / max(1, n)) * (xt_x_u - proj)
@@ -150,14 +158,13 @@ class StreamingPCA:
         if self.backend == "randomized":
             if self._n_samples == 0:
                 raise RuntimeError("StreamingPCA.update was never called")
-            Y = self._Y / float(self._n_samples)  # ~ C @ Omega
-            for _ in range(self.power_iter):
-                Q, _ = torch.linalg.qr(Y)
-                Y = Y @ (Q.T @ Y)  # C @ (Q Q^T) @ Omega ~ power-iterated sketch
+            # Centered sketch: (E[x x^T] - mu mu^T) @ Omega.
+            mu = self._sum / float(self._n_samples)
+            Y = self._Y / float(self._n_samples) - mu.unsqueeze(1) * (mu @ self._omega)
             Q, _ = torch.linalg.qr(Y)
             # Project and solve small eigenproblem: B = Q^T C Q is approximated
             # by Q^T (C @ Omega) @ pinv(Q^T Omega)
-            QtY = Q.T @ (self._Y / float(self._n_samples))  # (k+p, k+p)
+            QtY = Q.T @ Y  # (k+p, k+p)
             QtOmega = Q.T @ self._omega  # (k+p, k+p)
             # Solve for small covariance B : B @ QtOmega = QtY
             B = torch.linalg.lstsq(QtOmega.T, QtY.T).solution.T

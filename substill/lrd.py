@@ -86,6 +86,7 @@ from .compression.llama_absorb import (
 from .compression.restricted import RestrictedLlama, StiefelAdamV, ffn_energy_indices
 from .compression.seq_absorb import residual_basis
 from .losses.generative_kd import forward_kl, reverse_kl, skew_kl
+from .util.hf import head_dim_of
 from .util.zero_rows import freeze_rows, zero_rows
 
 __all__ = [
@@ -126,6 +127,21 @@ def _require_llama_family(teacher: nn.Module) -> None:
             f"Llama family (Llama, Mistral, ...); {type(teacher).__name__} does not "
             f"expose the required q/k/v/o + gate/up/down projections without bias. "
             f"The restriction map (substill/compression/restricted.py) is architecture-specific."
+        )
+    c = teacher.config
+    heads, hidden = int(c.num_attention_heads), int(c.hidden_size)
+    if head_dim_of(c) * heads != hidden:
+        raise NotImplementedError(
+            f"{type(teacher).__name__} sets head_dim={head_dim_of(c)} with {heads} heads, so "
+            f"its attention width ({head_dim_of(c) * heads}) differs from hidden_size "
+            f"({hidden}). The restriction keeps whole heads inside the residual subspace and "
+            f"needs the two to match; this Llama-family variant is not supported."
+        )
+    attn = teacher.model.layers[0].self_attn
+    if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
+        raise NotImplementedError(
+            f"{type(teacher).__name__} normalizes queries and keys per head (q_norm/k_norm), "
+            f"which the restriction map does not carry; this teacher is not supported."
         )
 
 
@@ -170,10 +186,9 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
         raise ValueError(f"width_ratio must be in (0, 1], got {width_ratio}")
     _require_llama_family(teacher)
     c = teacher.config
-    d = int(c.hidden_size)
     heads = int(c.num_attention_heads)
     kv_heads = int(getattr(c, "num_key_value_heads", heads))
-    head_dim = d // heads
+    head_dim = head_dim_of(c)
     if heads % kv_heads != 0:
         raise ValueError(
             f"teacher has {heads} query heads over {kv_heads} kv heads, which do not divide; "
@@ -315,7 +330,7 @@ class LRDConfig:
     """
     # --- data / bookkeeping ---
     calib_batches: int = 16
-    shuffle: bool = True       # draw training batches in seeded random order (see _cycle_ids)
+    shuffle: bool = True       # draw training batches in seeded random order (see _cycle_batches)
     seed: int = 0
     device: str | None = None  # None -> teacher's device, else "cuda"/"cpu"
     log_every: int = 0         # >0 prints running KD loss every N steps
@@ -367,12 +382,13 @@ class LRDResult:
 # ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
-def _as_input_ids(batch) -> Tensor:
+def _as_batch(batch) -> tuple[Tensor, Tensor | None]:
+    """``(input_ids, attention_mask or None)`` from a tensor, dict or tuple batch."""
     if isinstance(batch, Tensor):
-        return batch
+        return batch, None
     if isinstance(batch, dict):
-        return batch["input_ids"]
-    return batch[0]
+        return batch["input_ids"], batch.get("attention_mask")
+    return batch[0], (batch[1] if len(batch) > 1 else None)
 
 
 def _cosine_warmup(opt, steps: int, warm_frac: float, floor: float = 0.0):
@@ -393,7 +409,8 @@ def _cosine_warmup(opt, steps: int, warm_frac: float, floor: float = 0.0):
     return torch.optim.lr_scheduler.LambdaLR(opt, lr_at)
 
 
-def _restriction_consistency(V: Tensor, hs_s: Tensor, t_hidden) -> Tensor:
+def _restriction_consistency(V: Tensor, hs_s: Tensor, t_hidden,
+                             mask: Tensor | None = None) -> Tensor:
     """Scale-invariant per-layer agreement between the student stream and ``V^T h_T``.
 
     The student *is* the teacher restricted to ``V``, so its residual stream should point
@@ -413,7 +430,10 @@ def _restriction_consistency(V: Tensor, hs_s: Tensor, t_hidden) -> Tensor:
     """
     t_proj = torch.stack([h.float() @ V for h in t_hidden[1:]], dim=0)   # (L, B, T, k)
     cos = torch.nn.functional.cosine_similarity(hs_s, t_proj, dim=-1)    # (L, B, T)
-    return 1.0 - cos.mean()
+    if mask is None:
+        return 1.0 - cos.mean()
+    w = mask.to(cos.dtype).expand_as(cos)                                # padding counts 0
+    return 1.0 - (cos * w).sum() / w.sum().clamp_min(1.0)
 
 
 class LearnedRestriction:
@@ -455,8 +475,11 @@ class LearnedRestriction:
         torch.manual_seed(c.seed)
         dev = self.device
 
-        calib = [{"input_ids": _as_input_ids(b).to(dev)}
-                 for b in _take(calib_loader, c.calib_batches)]
+        calib = []
+        for b in _take(calib_loader, c.calib_batches):
+            ids, mask = _as_batch(b)
+            calib.append({"input_ids": ids.to(dev)} if mask is None else
+                         {"input_ids": ids.to(dev), "attention_mask": mask.to(dev)})
         if not calib:
             raise ValueError("calib_loader yielded no batches")
 
@@ -522,25 +545,29 @@ class LearnedRestriction:
         aux_until = int(c.aux_until_frac * c.steps)
 
         history: list[dict] = []
-        for step, ids in enumerate(
-                _cycle_ids(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)):
+        for step, (ids, mask) in enumerate(
+                _cycle_batches(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)):
             use_aux = c.aux_w > 0 and step < aux_until
+            # Logits at position t predict token t+1: score t only when both are real tokens,
+            # so a padded batch trains exactly like the same batch without its padding.
+            kd_mask = None if mask is None else mask[:, :-1] * mask[:, 1:]
+            aux = None
             if use_aux:
                 with torch.no_grad():
-                    t_out = teacher(input_ids=ids, output_hidden_states=True)
+                    t_out = teacher(input_ids=ids, attention_mask=mask, output_hidden_states=True)
                     t_logits = t_out.logits[:, :-1]
-                s_out, hs_s = rm.hidden_and_logits(ids, stream=c.aux_stream)
-                loss = kd_fn(s_out.logits[:, :-1], t_logits)
+                s_out, hs_s = rm.hidden_and_logits(ids, stream=c.aux_stream, attention_mask=mask)
+                kd = kd_fn(s_out.logits[:, :-1], t_logits, mask=kd_mask)
                 # Anneal the aux term to zero: it shapes V's early travel, then hands off to
                 # the true KD objective so the final basin is chosen by KD alone.
                 lam = c.aux_w * (1.0 - step / max(1, c.steps))
-                aux = _restriction_consistency(rm.V, hs_s, t_out.hidden_states)
-                loss = loss + lam * aux
+                aux = _restriction_consistency(rm.V, hs_s, t_out.hidden_states, mask)
+                loss = kd + lam * aux
             else:
                 with torch.no_grad():
-                    t_logits = teacher(input_ids=ids).logits[:, :-1]
-                s_logits = rm(ids).logits[:, :-1]
-                loss = kd_fn(s_logits, t_logits)
+                    t_logits = teacher(input_ids=ids, attention_mask=mask).logits[:, :-1]
+                s_logits = rm(ids, attention_mask=mask).logits[:, :-1]
+                kd = loss = kd_fn(s_logits, t_logits, mask=kd_mask)
 
             opt_v.zero_grad(set_to_none=True)
             if opt_d is not None:
@@ -560,10 +587,13 @@ class LearnedRestriction:
                 opt_d.step()
                 sch_d.step()
 
-            lv = float(loss.detach())
-            history.append({"step": step, "kd": lv})
+            # `kd` is the distillation loss alone; `loss` adds the annealed aux term.
+            rec = {"step": step, "kd": float(kd.detach()), "loss": float(loss.detach())}
+            if aux is not None:
+                rec["aux"] = float(aux.detach())
+            history.append(rec)
             if c.log_every and (step % c.log_every == 0 or step == c.steps - 1):
-                print(f"[lrd] step {step:>5}/{c.steps}  kd={lv:.4f}", flush=True)
+                print(f"[lrd] step {step:>5}/{c.steps}  kd={rec['kd']:.4f}", flush=True)
 
         self.history = history
         return self
@@ -633,9 +663,11 @@ def _take(loader, n: int) -> list:
     return out
 
 
-def _cycle_ids(loader, steps: int, device, *, seed: int = 0, shuffle: bool = True,
-               buffer_cap: int = 16384):
-    """Yield exactly ``steps`` ``input_ids`` tensors, in seeded random order by default.
+def _cycle_batches(loader, steps: int, device, *, seed: int = 0, shuffle: bool = True,
+                   buffer_cap: int = 16384):
+    """Yield exactly ``steps`` ``(input_ids, attention_mask)`` pairs, seeded-random by default.
+
+    ``attention_mask`` is ``None`` for batches that carry none.
 
     A plain, *unshuffled* list is a natural thing to hand this API -- but training the
     projection ``V`` on the residual stream is unusually sensitive to a low-diversity data
@@ -646,13 +678,13 @@ def _cycle_ids(loader, steps: int, device, *, seed: int = 0, shuffle: bool = Tru
     driver's ``_batches`` and making the public entry point robust to how the caller's
     loader is built. Pass ``shuffle=False`` when the loader already shuffles every epoch.
     """
-    buf: list[Tensor] = []
+    buf: list[tuple[Tensor, Tensor | None]] = []
     truncated = False
     for i, batch in enumerate(loader):
         if i >= buffer_cap:
             truncated = True
             break
-        buf.append(_as_input_ids(batch))
+        buf.append(_as_batch(batch))
     if not buf:
         raise ValueError("train_loader yielded no batches")
     if truncated:
@@ -665,9 +697,13 @@ def _cycle_ids(loader, steps: int, device, *, seed: int = 0, shuffle: bool = Tru
             f"shuffle=False.",
             RuntimeWarning, stacklevel=2)
 
+    def on_device(pair):
+        ids, mask = pair
+        return ids.to(device), (None if mask is None else mask.to(device))
+
     if not shuffle:
         for s in range(steps):
-            yield buf[s % len(buf)].to(device)
+            yield on_device(buf[s % len(buf)])
         return
 
     g = torch.Generator().manual_seed(seed)
@@ -675,4 +711,4 @@ def _cycle_ids(loader, steps: int, device, *, seed: int = 0, shuffle: bool = Tru
     for s in range(steps):
         if s % len(buf) == 0:
             order = torch.randperm(len(buf), generator=g).tolist()
-        yield buf[order[s % len(buf)]].to(device)
+        yield on_device(buf[order[s % len(buf)]])

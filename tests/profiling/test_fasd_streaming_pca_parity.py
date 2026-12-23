@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 import torch
 
 from substill.profiling.streaming_pca import StreamingPCA
@@ -44,8 +45,8 @@ def test_streaming_pca_exact_matches_eigh():
     eigvals, eigvecs = torch.linalg.eigh(cov)
     order = torch.argsort(eigvals, descending=True)
     ref = eigvecs[:, order][:, :k]
-    # Exact backend uses raw covariance (not centered), so principal
-    # angle shouldn't be exactly zero but should be small on this data.
+    # Exact uses the centered covariance (biased, /N), the reference here is /(N-1):
+    # the same eigenvectors, so the angle is round-off.
     ang = _principal_angle_deg(basis, ref, k)
     assert ang < 5.0, f"exact backend top-k should align within 5 deg, got {ang:.2f}"
 
@@ -79,3 +80,22 @@ def test_streaming_pca_oja_runs_and_produces_orthonormal_basis():
     eye = torch.eye(k)
     err = (basis.T @ basis - eye).abs().max().item()
     assert err < 1e-3, f"oja output should be orthonormal, got max err {err}"
+
+
+def test_streaming_pca_backends_agree_on_data_with_a_non_zero_mean():
+    """Every backend estimates the centered covariance; a large mean must not steer them."""
+    C, k = 32, 4
+    shift = 2.0 * torch.randn(C, generator=torch.Generator().manual_seed(7))
+    batches = [b + shift for b in _synthetic_batches(C=C, k=k, N=2048, batch=256, seed=3)]
+    exact = StreamingPCA(channels=C, k=k, backend="exact")
+    rand = StreamingPCA(channels=C, k=k, backend="randomized", seed=1)
+    for b in batches:
+        exact.update(b)
+        rand.update(b)
+    ang = _principal_angle_deg(exact.top_k()[0], rand.top_k()[0], k)
+    assert ang < 5.0, f"randomized should track the centered subspace, got {ang:.2f} deg"
+
+
+def test_streaming_pca_warns_that_power_iter_does_nothing():
+    with pytest.warns(UserWarning, match="power_iter"):
+        StreamingPCA(channels=8, k=2, backend="randomized", power_iter=2)

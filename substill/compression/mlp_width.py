@@ -99,6 +99,11 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
 
     ``writer_weight`` replaces the down-projection (e.g. from `refit_writer`); by default the
     kept columns are used. Biases on the input side are sliced; the output bias is kept.
+
+    A Hugging Face model also stores the MLP width in ``model.config.intermediate_size``. Set
+    it to the new width after narrowing every layer, or ``from_pretrained`` will reject the
+    saved weights. HF configs hold one width for all layers, so narrow them uniformly when the
+    model is to be saved that way.
     """
     if all(hasattr(mlp, n) for n in ("gate_proj", "up_proj", "down_proj")):
         inputs, out_name = ("gate_proj", "up_proj"), "down_proj"
@@ -132,4 +137,6 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
     if old.bias is not None:
         out.bias.copy_(old.bias)
     setattr(mlp, out_name, out)
+    if isinstance(getattr(mlp, "intermediate_size", None), int):
+        mlp.intermediate_size = len(ix)  # HF MLPs record their width; keep it truthful
     return mlp

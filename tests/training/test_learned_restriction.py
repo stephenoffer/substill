@@ -111,20 +111,20 @@ def test_unsupported_teacher_raises():
             gpt2, _data(), config=LRDConfig(hidden=8, intermediate=16, n_head=1, n_kv=1))
 
 
-def test_cycle_ids_shuffles_deterministically_and_covers_the_buffer():
+def test_cycle_batches_shuffles_deterministically_and_covers_the_buffer():
     """The training-batch sampler must randomize order (seeded) yet touch every batch.
 
     Walking an unshuffled loader in order costs ~20 PPL when training the projection
-    (measured 2026-07-11), so `_cycle_ids` buffers and draws a seeded permutation. Pin that
+    (measured 2026-07-11), so `_cycle_batches` buffers and draws a seeded permutation. Pin that
     it is (a) deterministic per seed, (b) order-randomizing, (c) exhaustive over one pass,
     and (d) sequential when explicitly disabled.
     """
-    from substill.lrd import _cycle_ids
+    from substill.lrd import _cycle_batches
 
     loader = [{"input_ids": torch.tensor([[i]])} for i in range(8)]
 
     def drawn(**kw):
-        return [int(x.item()) for x in _cycle_ids(loader, 8, "cpu", **kw)]
+        return [int(ids.item()) for ids, _mask in _cycle_batches(loader, 8, "cpu", **kw)]
 
     a = drawn(seed=0)
     assert sorted(a) == list(range(8))          # exhaustive over one pass
@@ -149,10 +149,79 @@ def test_joint_training_moves_V_and_reduces_kd_stably():
     # The teacher is GQA (4 q heads over 2 kv heads, G=2), so a 2-q-head student needs
     # n_kv=1 to keep G. Asking for n_kv=2 would re-pair the heads -- see
     # `check_head_geometry` and `tests/compression/test_lrd_soundness.py`.
-    cfg = LRDConfig(hidden=16, intermediate=32, n_head=2, n_kv=1, steps=12,
+    # `aux_w=0` makes the optimized objective KD alone, so "descends KD" is a real claim. With
+    # the aux term on, the logged `kd` excludes it, and early steps trade KD for alignment.
+    cfg = LRDConfig(hidden=16, intermediate=32, n_head=2, n_kv=1, steps=12, aux_w=0.0,
                     lr=3e-3, v_lr=3e-2, calib_batches=4, device="cpu", seed=0)
     lrd = LearnedRestriction(t, cfg).prepare(data).fit(data)
     kd = [h["kd"] for h in lrd.history]
     assert lrd.principal_angle() > 0                  # V rotated off its init
     assert all(v == v and v < float("inf") for v in kd)  # finite throughout
-    assert kd[-1] <= kd[0]                              # descended the objective
+    assert kd[-1] < kd[0]                               # descended the objective
+    assert all(h["kd"] == h["loss"] for h in lrd.history)  # no aux term mixed in
+
+
+def test_history_logs_kd_apart_from_the_aux_term():
+    """`kd` is the distillation loss alone; the aux term is logged beside it, not inside it."""
+    t = _tiny_llama()
+    cfg = LRDConfig(hidden=16, intermediate=32, n_head=2, n_kv=1, steps=3, aux_w=1.0,
+                    calib_batches=3, device="cpu", seed=0)
+    lrd = LearnedRestriction(t, cfg).prepare(_data()).fit(_data())
+    first = lrd.history[0]
+    assert first["aux"] > 0
+    assert first["loss"] == pytest.approx(first["kd"] + cfg.aux_w * first["aux"], rel=1e-5)
+
+
+def test_student_keeps_the_teacher_s_rope_scaling_and_token_ids():
+    """A Llama-3.x teacher's `llama3` RoPE scaling and eos ids must reach the student.
+
+    At full width the restricted student is the teacher in another basis, so its logits match
+    the teacher's exactly -- but only if both use the same rotary embedding.
+    """
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    torch.manual_seed(0)
+    rope = {"rope_type": "llama3", "factor": 8.0, "low_freq_factor": 1.0,
+            "high_freq_factor": 4.0, "original_max_position_embeddings": 16}
+    cfg = LlamaConfig(vocab_size=61, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+                      num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64,
+                      tie_word_embeddings=False, rope_scaling=rope, bos_token_id=3,
+                      eos_token_id=[4, 5])
+    t = LlamaForCausalLM(cfg).eval()
+    lrd = LearnedRestriction(t, LRDConfig.for_ratio(t, 1.0, steps=1, calib_batches=3,
+                                                    device="cpu")).prepare(_data())
+    student = lrd.fold()
+    assert student.config.eos_token_id == [4, 5] and student.config.bos_token_id == 3
+    ids = _data()[0]["input_ids"]
+    with torch.no_grad():
+        a, b = student(input_ids=ids).logits, t(input_ids=ids).logits
+    assert torch.allclose(a, b, atol=1e-4, rtol=1e-4), (a - b).abs().max()
+
+
+def test_padding_is_masked_out_of_training():
+    """Right-padded batches train exactly like the same batches without the padding."""
+    t = _tiny_llama()
+    plain = _data(n=4, seq=12)
+    pad = 0
+    padded = []
+    for b in plain:
+        ids = torch.cat([b["input_ids"], torch.full((2, 4), pad)], dim=1)
+        mask = torch.cat([torch.ones(2, 12, dtype=torch.long),
+                          torch.zeros(2, 4, dtype=torch.long)], dim=1)
+        padded.append({"input_ids": ids, "attention_mask": mask})
+    cfg = LRDConfig.for_ratio(t, 0.5, steps=4, calib_batches=4, device="cpu", seed=0,
+                              shuffle=False)
+    a = LearnedRestriction(t, cfg).prepare(plain).fit(plain)
+    b = LearnedRestriction(t, cfg).prepare(padded).fit(padded)
+    ka, kb = [h["kd"] for h in a.history], [h["kd"] for h in b.history]
+    assert kb == pytest.approx(ka, rel=1e-4, abs=1e-7)
+
+
+def test_teachers_the_restriction_cannot_carry_raise():
+    """A head_dim that doesn't tile hidden_size (Mistral-Nemo style) must raise, not slice."""
+    from transformers import LlamaConfig, LlamaForCausalLM
+
+    cfg = LlamaConfig(vocab_size=61, hidden_size=32, intermediate_size=64, num_hidden_layers=1,
+                      num_attention_heads=4, num_key_value_heads=2, head_dim=16)
+    with pytest.raises(NotImplementedError, match="head_dim"):
+        LRDConfig.for_ratio(LlamaForCausalLM(cfg), 0.5)

@@ -91,9 +91,11 @@ import torch.nn as nn
 from torch import Tensor
 from torch.func import functional_call
 
+from ..util.hf import head_dim_of
 from .llama_absorb import (
     absorb_llama,
     build_narrow_llama,
+    calib_forward,
     check_head_geometry,
     norm_param_names,
 )
@@ -331,18 +333,26 @@ def ffn_energy_indices(teacher, calib, interm: int, device="cuda",
     L = teacher.config.num_hidden_layers
     d_int = teacher.config.intermediate_size
     acc = [torch.zeros(d_int, dtype=torch.float64, device=device) for _ in range(L)]
+    keep: list[Tensor] = []  # the current batch's real-token mask, set before each forward
 
     def mk(li):
         def hook(_m, inp, _o):
-            acc[li] += (inp[0].detach().double() ** 2).reshape(-1, d_int).sum(0)
+            a = inp[0].detach().double().reshape(-1, d_int)
+            if keep:
+                a = a[keep[0]]
+            acc[li] += (a ** 2).sum(0)
         return hook
 
     hooks = [layer.mlp.down_proj.register_forward_hook(mk(li))
              for li, layer in enumerate(teacher.model.layers)]
-    for b in calib:
-        teacher(input_ids=b["input_ids"].to(device))
-    for h in hooks:
-        h.remove()
+    try:
+        for b in calib:
+            mask = b.get("attention_mask") if isinstance(b, dict) else None
+            keep[:] = [] if mask is None else [mask.to(device).bool().reshape(-1)]
+            calib_forward(teacher, b, device)
+    finally:
+        for h in hooks:
+            h.remove()
 
     out = []
     for li, a in enumerate(acc):
@@ -463,7 +473,7 @@ class RestrictedLlama(nn.Module):
         self.free = free
 
         tc = folded.config
-        self.head_dim = tc.hidden_size // tc.num_attention_heads
+        self.head_dim = head_dim_of(tc)
         self.q_rows = n_head * self.head_dim
         self.kv_rows = n_kv * self.head_dim
         self.interm = idx[0].numel()
@@ -595,8 +605,11 @@ class RestrictedLlama(nn.Module):
         return p
 
     # -- forward ------------------------------------------------------------
-    def forward(self, input_ids: Tensor):
+    def forward(self, input_ids: Tensor, attention_mask: Tensor | None = None):
         """Logits of the student, wrapped like a HF output so `eval_ppl` works.
+
+        ``attention_mask`` is passed to the attention exactly as a HF model takes it, so padded
+        batches see the same masking the teacher does.
 
         The embedding and the unembedding are *never materialized*: ``W_E V`` is a
         ``(vocab, k)`` matrix, but only the batch's rows are needed, and
@@ -610,13 +623,15 @@ class RestrictedLlama(nn.Module):
         if self.free:
             emb = emb + self.D_emb[input_ids]
         h = functional_call(self.skeleton.model, self.restricted_params(),
-                            kwargs={"inputs_embeds": emb}).last_hidden_state
+                            kwargs={"inputs_embeds": emb,
+                                    "attention_mask": attention_mask}).last_hidden_state
         logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
         if self.free:
             logits = logits + h @ self.D_lm.T
         return _Out(logits)
 
-    def hidden_and_logits(self, input_ids: Tensor, *, stream: str = "residual"):
+    def hidden_and_logits(self, input_ids: Tensor, *, stream: str = "residual",
+                          attention_mask: Tensor | None = None):
         """Like :meth:`forward`, but also return the per-layer stream the aux loss matches.
 
         Returns ``(logits, hs)`` with ``hs`` a ``(L, B, T, k)`` stack in the same ``k``-space as
@@ -657,7 +672,8 @@ class RestrictedLlama(nn.Module):
         hooks = [layer.register_forward_hook(grab) for layer in self.skeleton.model.layers]
         try:
             out = functional_call(self.skeleton.model, params,
-                                  kwargs={"inputs_embeds": emb})
+                                  kwargs={"inputs_embeds": emb,
+                                          "attention_mask": attention_mask})
         finally:
             for h_ in hooks:
                 h_.remove()

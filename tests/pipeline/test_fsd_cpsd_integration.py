@@ -63,7 +63,10 @@ def test_cpsd_components_compose_and_train():
     B = 64
 
     # --- teacher with genuinely low-rank activations (so a "right" subspace exists) ---
-    X = torch.randn(2048, latent) @ torch.randn(latent, d)   # inputs live in `latent` dims
+    # One mixing matrix for all data: the bases are fitted on X, so evaluation and training
+    # batches must come from the same `latent`-dimensional subspace.
+    M = torch.randn(latent, d)
+    X = torch.randn(2048, latent) @ M                       # inputs live in `latent` dims
     W1 = torch.randn(h, d)
     b1 = torch.randn(h)
     head = nn.Linear(h, vocab)
@@ -82,7 +85,7 @@ def test_cpsd_components_compose_and_train():
     V_out_rand = torch.linalg.qr(torch.randn(h, keep))[0]
 
     def kd_of(s_logits, n=512):
-        xb = torch.randn(n, latent) @ torch.randn(latent, d)
+        xb = torch.randn(n, latent) @ M
         return skew_kl(s_logits(xb), teacher_logits(xb), alpha=0.1).item()
 
     _, _, s_cpi = _build(W1, b1, head, V_in_cpi, V_out_cpi)
@@ -107,7 +110,7 @@ def test_cpsd_components_compose_and_train():
     gate_opt = torch.optim.Adam(student.gate.parameters(), lr=2e-2)
 
     def train_kd():
-        xb = torch.randn(B, latent) @ torch.randn(latent, d)
+        xb = torch.randn(B, latent) @ M
         return skew_kl(s_logits(xb), teacher_logits(xb), alpha=0.1)
 
     with torch.no_grad():

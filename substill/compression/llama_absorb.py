@@ -43,6 +43,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.hf import head_dim_of
+
 __all__ = [
     "gamma_fold_llama",
     "untie_lm_head",
@@ -186,6 +188,23 @@ def gamma_fold_llama(teacher: nn.Module) -> nn.Module:
     return t
 
 
+def calib_forward(model, batch, device, **kwargs):
+    """Run one calibration batch; return ``(output, keep)``.
+
+    ``keep`` is a flat boolean mask over the batch's ``B*T`` positions: ``True`` for real
+    tokens. A batch without an ``attention_mask`` keeps every position. Statistics computed
+    from calibration data select rows with it, so padding never counts as data.
+    """
+    ids = batch["input_ids"].to(device)
+    mask = batch.get("attention_mask") if isinstance(batch, dict) else None
+    if mask is not None:
+        mask = mask.to(device)
+        kwargs["attention_mask"] = mask
+    out = model(input_ids=ids, **kwargs)
+    keep = (torch.ones_like(ids, dtype=torch.bool) if mask is None else mask.bool()).reshape(-1)
+    return out, keep
+
+
 @torch.no_grad()
 def llama_residual_second_moment(teacher, calib, *, device="cuda") -> Tensor:
     """``E[h h^T]`` pooled over every residual state (all ``hidden_states``)."""
@@ -194,10 +213,9 @@ def llama_residual_second_moment(teacher, calib, *, device="cuda") -> Tensor:
     acc = torch.zeros(d, d, dtype=torch.float64, device=device)
     n = 0
     for b in calib:
-        hs = teacher(input_ids=b["input_ids"].to(device),
-                     output_hidden_states=True).hidden_states
-        for h in hs:
-            x = h.reshape(-1, d).double()
+        out, keep = calib_forward(teacher, b, device, output_hidden_states=True)
+        for h in out.hidden_states:
+            x = h.reshape(-1, d)[keep].double()
             acc += x.T @ x
             n += x.shape[0]
     return (acc / max(n, 1)).float()
@@ -245,10 +263,13 @@ def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
     names = norm_param_names(teacher)
     acc = torch.zeros(len(names), d, d, dtype=torch.float32, device=device)
     n = torch.zeros(len(names), dtype=torch.float64, device=device)
+    keep: list[Tensor] = []  # the current batch's real-token mask, set before each forward
 
     def mk(i):
         def pre(_m, inp):
             x = inp[0].detach().to(device).float().reshape(-1, d)
+            if keep:
+                x = x[keep[0]]
             acc[i] += x.T @ x
             n[i] += x.shape[0]
         return pre
@@ -257,10 +278,14 @@ def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
             for m in (layer.input_layernorm, layer.post_attention_layernorm)]
     mods.append(teacher.model.norm)
     hooks = [m.register_forward_pre_hook(mk(i)) for i, m in enumerate(mods)]
-    for b in calib:
-        teacher(input_ids=b["input_ids"].to(device))
-    for h in hooks:
-        h.remove()
+    try:
+        for b in calib:
+            mask = b.get("attention_mask") if isinstance(b, dict) else None
+            keep[:] = [] if mask is None else [mask.to(device).bool().reshape(-1)]
+            calib_forward(teacher, b, device)
+    finally:
+        for h in hooks:
+            h.remove()
     return acc / n.clamp_min(1).float().view(-1, 1, 1)
 
 
@@ -315,27 +340,31 @@ def rms_gain(S: Tensor, V: Tensor) -> float:
 
 @torch.no_grad()
 def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
-    """Construct an empty narrowed Llama with the given hidden/FFN/head geometry."""
+    """Construct an empty narrowed Llama with the given hidden/FFN/head geometry.
+
+    The config starts from the teacher's, so everything that is not a width carries over:
+    RoPE scaling (Llama-3.x's ``llama3`` rope type), the bos/eos/pad token ids that
+    ``generate()`` stops on, the norm epsilon, the activation. Rebuilding it from a handful of
+    fields used to drop those, which made a Llama-3.x student use plain RoPE and so differ
+    from its own teacher before any training.
+    """
     from transformers import LlamaConfig, LlamaForCausalLM
 
-    t = teacher.config
-    head_dim = int(t.hidden_size) // int(t.num_attention_heads)
-    cfg = LlamaConfig(
-        vocab_size=int(t.vocab_size),
+    fields = teacher.config.to_dict()
+    for key in ("architectures", "model_type", "_name_or_path", "auto_map", "dtype",
+                "torch_dtype", "transformers_version"):
+        fields.pop(key, None)
+    fields.update(
         hidden_size=int(k),
         intermediate_size=int(interm),
-        num_hidden_layers=int(t.num_hidden_layers),
         num_attention_heads=int(n_head),
         num_key_value_heads=int(n_kv),
-        head_dim=head_dim,
-        max_position_embeddings=int(getattr(t, "max_position_embeddings", 2048)),
-        rms_norm_eps=float(getattr(t, "rms_norm_eps", 1e-6)),
-        rope_theta=float(getattr(t, "rope_theta", 10000.0)),
-        hidden_act=getattr(t, "hidden_act", "silu"),
+        head_dim=head_dim_of(teacher.config),
         attention_bias=False,
+        mlp_bias=False,
         tie_word_embeddings=False,
     )
-    return LlamaForCausalLM(cfg)
+    return LlamaForCausalLM(LlamaConfig(**fields))
 
 
 @torch.no_grad()
@@ -353,7 +382,7 @@ def absorb_llama(teacher, student, V: Tensor, interm_bases: list[Tensor],
     V = V.float()
     t, s = teacher, student
     tc, sc = t.config, s.config
-    head_dim = int(tc.hidden_size) // int(tc.num_attention_heads)
+    head_dim = head_dim_of(tc)
     nh, nkv = int(sc.num_attention_heads), int(sc.num_key_value_heads)
     check_head_geometry(t, nh, nkv)
     q_rows, kv_rows = nh * head_dim, nkv * head_dim
