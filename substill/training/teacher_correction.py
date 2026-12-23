@@ -15,6 +15,7 @@ import torch
 import torch.nn as nn
 
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
+from ..util.device import resolve_device
 
 
 def correct_teacher(
@@ -24,7 +25,7 @@ def correct_teacher(
     steps: int = 500,
     lr: float = 5e-6,
     grad_accum: int = 1,
-    device: str | torch.device = "cpu",
+    device: str | torch.device | None = None,
     clip_grad: float | None = 1.0,
 ) -> dict[str, float]:
     """Run a short LM-loss fine-tune of ``teacher`` on ``loader``.
@@ -32,8 +33,8 @@ def correct_teacher(
     The teacher's parameters are updated in place. Returns a small
     dict with ``{"initial_loss", "final_loss", "steps"}``.
     """
+    device = resolve_device(teacher, device)
     teacher.train()
-    teacher.to(device)
     opt = torch.optim.AdamW([p for p in teacher.parameters() if p.requires_grad], lr=lr)
     opt.zero_grad()
 

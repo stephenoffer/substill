@@ -27,6 +27,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..losses.generative_kd import kd_loss
+from ..util.device import resolve_device
 from .resnet import (
     _bottlenecks,
     build_resnet_student,
@@ -133,9 +134,8 @@ def distill_gated_then_harden(
     Returns the hardened student's top-1 and the per-block channel choice, so it can be
     compared head-to-head with the variance-selection student at the **same width**.
     """
-    if device is None:
-        device = next(teacher.parameters()).device
-    teacher.to(device).eval()
+    device = resolve_device(teacher, device)
+    teacher.eval()
     kd_fn = kd_loss(generative_kd)
     flags = [p.requires_grad for p in teacher.parameters()]
     try:

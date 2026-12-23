@@ -27,6 +27,7 @@ from .profiling.behavioral_rank import choose_behavioral_rank
 from .profiling.token_weighting import Method as WeightMethod
 from .profiling.token_weighting import compute_weights
 from .util.batches import logits_of, run, to_device
+from .util.device import eval_mode, resolve_device
 
 # -- BranchProfile / TeacherProfile ------------------------------------
 
@@ -78,8 +79,7 @@ class TeacherProfile:
             d["kl_curve"] = [list(pair) for pair in b.kl_curve]
             d["slice"] = None if b.slice is None else list(b.slice)
             branches.append(d)
-        payload = {"format": _PROFILE_FORMAT, "version": 1, "meta": self.meta,
-                   "branches": branches}
+        payload = {"format": _PROFILE_FORMAT, "version": 1, "meta": self.meta, "branches": branches}
         _require_plain(payload, "profile")
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +94,8 @@ class TeacherProfile:
             raise ValueError(
                 f"{path} is not a substill profile file. Profiles saved before substill 0.6 "
                 f"were pickles, which can run code when loaded, so they are no longer read; "
-                f"re-run substill.profile() and save the result again.") from e
+                f"re-run substill.profile() and save the result again."
+            ) from e
         if not isinstance(payload, dict) or payload.get("format") != _PROFILE_FORMAT:
             raise ValueError(f"{path} is not a substill profile file")
         branches = []
@@ -123,7 +124,8 @@ def _require_plain(value, where: str) -> None:
     elif not isinstance(value, _PLAIN):
         raise TypeError(
             f"{where}: {type(value).__name__} cannot be saved in a profile; use tensors, "
-            f"numbers, strings, lists and dicts")
+            f"numbers, strings, lists and dicts"
+        )
 
 
 @dataclass
@@ -201,115 +203,115 @@ def profile(
         Max batches used for the rank-picking forward passes. Smaller
         than ``n_calib_batches`` is fine; default takes up to 8.
     """
-    if device is None:
-        try:
-            device = next(model.parameters()).device
-        except StopIteration:
-            device = torch.device("cpu")
-    model.eval()
-    model.to(device)
-
-    if pca_backend not in ("auto", "exact"):
-        warnings.warn(
-            f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
-            f"ignored. Use substill.StreamingPCA for streaming estimates.",
-            UserWarning,
-            stacklevel=2,
-        )
-    if branches is None:
-        branches = autodetect_branches(model, mode=mode)
-    branches = list(branches)
-
-    # Read the loader once. The first batches score the behavioral rank and also open the PCA
-    # pass, so a one-shot iterator works and every branch is ranked on the same data.
-    max_b = behavioral_calib_batches or min(8, n_calib_batches or 8)
-    it = iter(dataloader)
-    behavioral_batches = list(itertools.islice(it, max_b))
-    if not behavioral_batches:
-        raise ValueError("dataloader yielded no batches")
-    head = behavioral_batches if n_calib_batches is None else behavioral_batches[:n_calib_batches]
-    tail = (
-        it if n_calib_batches is None else itertools.islice(it, max(0, n_calib_batches - len(head)))
-    )
-
-    # PCA accumulation pass.
-    engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
-    accumulators = engine.run(itertools.chain(head, tail), device=device)
-
-    # Optional per-batch token weights for the rank scoring, from one teacher pass.
-    weight_list: list[Tensor | None] | None = None
-    if token_weighting != "uniform" and token_weighting is not None:
-        weight_list = []
-        with torch.no_grad():
-            for b in behavioral_batches:
-                if token_weighting == "entropy":
-                    t_logits = logits_of(run(model, to_device(b, device)))
-                    weight_list.append(
-                        compute_weights("entropy", teacher_logits=t_logits, device=t_logits.device)
-                    )
-                else:
-                    # disagreement / completion need inputs profile() doesn't carry: uniform.
-                    weight_list.append(None)
-
-    branch_profiles: list[BranchProfile] = []
-    for spec in branches:
-        acc = accumulators.get(spec.name)
-        if acc is None:
-            continue
-        C = acc.num_channels
-        # The accumulator holds the exact streamed covariance; decompose it directly.
-        cov = acc.finalize().to(device).float()
-        cov = 0.5 * (cov + cov.T)
-        eigvals, eigvecs = torch.linalg.eigh(cov)
-        order = torch.argsort(eigvals, descending=True)
-        eigvals = eigvals[order].clamp_min(0.0)
-        eigvecs = eigvecs[:, order].contiguous()
-        var_rank = _variance_rank(eigvals, variance_threshold)
-
-        k_ceiling = min(max_rank or C, C)
-        chosen_k, kl_curve = choose_behavioral_rank(
-            model,
-            spec,
-            eigvecs,
-            behavioral_batches,
-            tol=rank_tol,
-            search=search,
-            token_weights=weight_list,
-            max_rank=k_ceiling,
-            min_rank=min_rank,
-            device=device,
-        )
-
-        branch_profiles.append(
-            BranchProfile(
-                name=spec.name,
-                kind=spec.kind,
-                module_path=spec.module_path,
-                principal_components=eigvecs.detach().cpu(),
-                eigenvalues=eigvals.detach().cpu(),
-                behavioral_rank=int(chosen_k),
-                variance_rank=int(var_rank),
-                channels=int(C),
-                kl_curve=list(kl_curve),
-                slice=spec.slice,
-                calibration_meta={
-                    "n_samples": int(acc.n),
-                    "pca_backend": "exact",
-                    "rank_tol": float(rank_tol),
-                    "token_weighting": token_weighting or "uniform",
-                },
+    device = resolve_device(model, device)
+    with eval_mode(model):  # measuring only: the caller's model keeps its mode
+        if pca_backend not in ("auto", "exact"):
+            warnings.warn(
+                f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
+                f"ignored. Use substill.StreamingPCA for streaming estimates.",
+                UserWarning,
+                stacklevel=2,
             )
+        if branches is None:
+            branches = autodetect_branches(model, mode=mode)
+        branches = list(branches)
+
+        # Read the loader once. The first batches score the behavioral rank and also open the PCA
+        # pass, so a one-shot iterator works and every branch is ranked on the same data.
+        max_b = behavioral_calib_batches or min(8, n_calib_batches or 8)
+        it = iter(dataloader)
+        behavioral_batches = list(itertools.islice(it, max_b))
+        if not behavioral_batches:
+            raise ValueError("dataloader yielded no batches")
+        head = (
+            behavioral_batches if n_calib_batches is None else behavioral_batches[:n_calib_batches]
+        )
+        tail = (
+            it
+            if n_calib_batches is None
+            else itertools.islice(it, max(0, n_calib_batches - len(head)))
         )
 
-    return TeacherProfile(
-        branches=branch_profiles,
-        meta={
-            "n_branches": len(branch_profiles),
-            "rank_tol": float(rank_tol),
-            "mode": mode,
-            "device": str(device),
-        },
-    )
+        # PCA accumulation pass.
+        engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
+        accumulators = engine.run(itertools.chain(head, tail), device=device)
+
+        # Optional per-batch token weights for the rank scoring, from one teacher pass.
+        weight_list: list[Tensor | None] | None = None
+        if token_weighting != "uniform" and token_weighting is not None:
+            weight_list = []
+            with torch.no_grad():
+                for b in behavioral_batches:
+                    if token_weighting == "entropy":
+                        t_logits = logits_of(run(model, to_device(b, device)))
+                        weight_list.append(
+                            compute_weights(
+                                "entropy", teacher_logits=t_logits, device=t_logits.device
+                            )
+                        )
+                    else:
+                        # disagreement / completion need inputs profile() doesn't carry: uniform.
+                        weight_list.append(None)
+
+        branch_profiles: list[BranchProfile] = []
+        for spec in branches:
+            acc = accumulators.get(spec.name)
+            if acc is None:
+                continue
+            C = acc.num_channels
+            # The accumulator holds the exact streamed covariance; decompose it directly.
+            cov = acc.finalize().to(device).float()
+            cov = 0.5 * (cov + cov.T)
+            eigvals, eigvecs = torch.linalg.eigh(cov)
+            order = torch.argsort(eigvals, descending=True)
+            eigvals = eigvals[order].clamp_min(0.0)
+            eigvecs = eigvecs[:, order].contiguous()
+            var_rank = _variance_rank(eigvals, variance_threshold)
+
+            k_ceiling = min(max_rank or C, C)
+            chosen_k, kl_curve = choose_behavioral_rank(
+                model,
+                spec,
+                eigvecs,
+                behavioral_batches,
+                tol=rank_tol,
+                search=search,
+                token_weights=weight_list,
+                max_rank=k_ceiling,
+                min_rank=min_rank,
+                device=device,
+            )
+
+            branch_profiles.append(
+                BranchProfile(
+                    name=spec.name,
+                    kind=spec.kind,
+                    module_path=spec.module_path,
+                    principal_components=eigvecs.detach().cpu(),
+                    eigenvalues=eigvals.detach().cpu(),
+                    behavioral_rank=int(chosen_k),
+                    variance_rank=int(var_rank),
+                    channels=int(C),
+                    kl_curve=list(kl_curve),
+                    slice=spec.slice,
+                    calibration_meta={
+                        "n_samples": int(acc.n),
+                        "pca_backend": "exact",
+                        "rank_tol": float(rank_tol),
+                        "token_weighting": token_weighting or "uniform",
+                    },
+                )
+            )
+
+        return TeacherProfile(
+            branches=branch_profiles,
+            meta={
+                "n_branches": len(branch_profiles),
+                "rank_tol": float(rank_tol),
+                "mode": mode,
+                "device": str(device),
+            },
+        )
 
 
 # -- capture -----------------------------------------------------------

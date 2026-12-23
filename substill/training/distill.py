@@ -34,6 +34,7 @@ from ..compression.width_pruner import StudentConfig, plan_progressive_stages
 from ..losses.generative_kd import contrastive_response_loss, kd_loss
 from ..losses.subspace import F_ASDLoss, Schedule, default_schedule
 from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
+from ..util.device import resolve_device
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
 from .reabsorb import reabsorb_gpt2
@@ -119,13 +120,9 @@ def distill(
 
     See the plan file for the stage breakdown.
     """
-    if device is None:
-        try:
-            device = next(teacher.parameters()).device
-        except StopIteration:
-            device = torch.device("cpu")
-    teacher.to(device).eval()
-    student.to(device)
+    device = resolve_device(teacher, device)  # None: where the teacher already is
+    resolve_device(student, device)
+    teacher.eval()
     # All-zero embedding rows (e.g. llama-160m's BOS) stay zero; see substill.util.zero_rows.
     freeze_zero_embedding_rows(student)
 

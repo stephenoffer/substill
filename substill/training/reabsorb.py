@@ -65,6 +65,7 @@ from ..autodetect import BranchSpec
 from ..builders import gpt2_absorb_targets, gpt2_residual_basis
 from ..compression.absorbed_init import _infer_layout, absorbed_bias, absorbed_weight
 from ..profiling.activation_capture import BranchCaptureEngine
+from ..util.device import eval_mode, resolve_device
 
 
 @torch.no_grad()
@@ -82,45 +83,42 @@ def recompute_principal_components(
     Architecture-affecting fields (rank, channels, slice, kind, name) are
     preserved so re-absorption can re-use the same student layout.
     """
-    if device is None:
-        device = next(teacher.parameters()).device
-    teacher.eval()
-    teacher.to(device)
-
-    branches = [
-        BranchSpec(
-            name=b.name,
-            module_path=b.module_path,
-            kind=b.kind,  # type: ignore[arg-type]
-            slice=b.slice,
-        )
-        for b in profile.branches
-    ]
-    engine = BranchCaptureEngine(teacher, branches, accumulator_device=str(device))
-    accumulators = engine.run(list(calib_batches), device=device)
-
-    new_branches: list[BranchProfile] = []
-    for old in profile.branches:
-        acc = accumulators.get(old.name)
-        if acc is None:
-            # No fresh data for this branch — keep old PCA.
-            new_branches.append(old)
-            continue
-        cov = acc.finalize().to(device).float()
-        cov = 0.5 * (cov + cov.T)
-        eigvals, eigvecs = torch.linalg.eigh(cov)
-        order = torch.argsort(eigvals, descending=True)
-        eigvals = eigvals[order].clamp_min(0.0)
-        eigvecs = eigvecs[:, order].contiguous()
-        new_branches.append(
-            replace(
-                old,
-                principal_components=eigvecs.detach().cpu(),
-                eigenvalues=eigvals.detach().cpu(),
+    device = resolve_device(teacher, device)
+    with eval_mode(teacher):  # measuring only: the caller's model keeps its mode
+        branches = [
+            BranchSpec(
+                name=b.name,
+                module_path=b.module_path,
+                kind=b.kind,  # type: ignore[arg-type]
+                slice=b.slice,
             )
-        )
+            for b in profile.branches
+        ]
+        engine = BranchCaptureEngine(teacher, branches, accumulator_device=str(device))
+        accumulators = engine.run(list(calib_batches), device=device)
 
-    return TeacherProfile(branches=new_branches, meta={**profile.meta, "refreshed": True})
+        new_branches: list[BranchProfile] = []
+        for old in profile.branches:
+            acc = accumulators.get(old.name)
+            if acc is None:
+                # No fresh data for this branch — keep old PCA.
+                new_branches.append(old)
+                continue
+            cov = acc.finalize().to(device).float()
+            cov = 0.5 * (cov + cov.T)
+            eigvals, eigvecs = torch.linalg.eigh(cov)
+            order = torch.argsort(eigvals, descending=True)
+            eigvals = eigvals[order].clamp_min(0.0)
+            eigvecs = eigvecs[:, order].contiguous()
+            new_branches.append(
+                replace(
+                    old,
+                    principal_components=eigvecs.detach().cpu(),
+                    eigenvalues=eigvals.detach().cpu(),
+                )
+            )
+
+        return TeacherProfile(branches=new_branches, meta={**profile.meta, "refreshed": True})
 
 
 def _rotation_in(V_in_new: Tensor, V_in_old: Tensor) -> Tensor:

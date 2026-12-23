@@ -58,7 +58,7 @@ def bootstrap_principal_angles(
     spatial_subsample: int = 1,
     batch_size: int = 128,
     num_workers: int = 2,
-    device: str = "cpu",
+    device: str | None = None,
     seed: int = 0,
 ) -> dict[str, StabilityStats]:
     """Bootstrap principal angles between top-k subspaces per layer.

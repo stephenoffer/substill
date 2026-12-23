@@ -39,7 +39,6 @@ Usage::
         teacher,
         profile,           # already-collected TeacherProfile with PCs + eigenvalues
         calib_loader,
-        device="cuda",
     )
     # scores: dict[branch_name] -> Tensor of shape (k_max,)
 """
@@ -54,6 +53,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
+from ..util.device import eval_mode, resolve_device
 
 
 @dataclass
@@ -154,114 +154,112 @@ def score_directions(
     -------
     dict[branch_name -> DirectionScores]
     """
-    if device is None:
-        device = next(teacher.parameters()).device
-    teacher.eval()  # disable dropout, but allow grads
-    teacher.to(device)
-    # We do NOT freeze teacher params: the autograd graph needs leaf parameters
-    # with requires_grad=True for backward to compute the activation grads.
-    # We zero out any accumulated grads on teacher params after each batch
-    # so the teacher's state is unchanged on exit.
-    saved_requires = {name: p.requires_grad for name, p in teacher.named_parameters()}
-    for p in teacher.parameters():
-        p.requires_grad_(True)
+    device = resolve_device(teacher, device)
+    with eval_mode(teacher):  # no dropout while scoring; the caller's mode is restored
+        # We do NOT freeze teacher params: the autograd graph needs leaf parameters
+        # with requires_grad=True for backward to compute the activation grads.
+        # We zero out any accumulated grads on teacher params after each batch
+        # so the teacher's state is unchanged on exit.
+        saved_requires = {name: p.requires_grad for name, p in teacher.named_parameters()}
+        for p in teacher.parameters():
+            p.requires_grad_(True)
 
-    # Install hooks on all branches.
-    hooks: dict[str, _GradHook] = {}
-    for b in profile.branches:
-        h = _GradHook(b.name, b.slice)
-        h.install(teacher.get_submodule(b.module_path))
-        hooks[b.name] = h
+        # Install hooks on all branches.
+        hooks: dict[str, _GradHook] = {}
+        for b in profile.branches:
+            h = _GradHook(b.name, b.slice)
+            h.install(teacher.get_submodule(b.module_path))
+            hooks[b.name] = h
 
-    # Pre-allocate accumulators for sum of squared grad-inner-products,
-    # per branch, per direction.
-    accumulators: dict[str, Tensor] = {}
-    counts: dict[str, int] = {}
-    for b in profile.branches:
-        k = int(b.principal_components.shape[1])
-        if max_rank is not None:
-            k = min(k, max_rank)
-        accumulators[b.name] = torch.zeros(k, dtype=torch.float64)
-        counts[b.name] = 0
+        # Pre-allocate accumulators for sum of squared grad-inner-products,
+        # per branch, per direction.
+        accumulators: dict[str, Tensor] = {}
+        counts: dict[str, int] = {}
+        for b in profile.branches:
+            k = int(b.principal_components.shape[1])
+            if max_rank is not None:
+                k = min(k, max_rank)
+            accumulators[b.name] = torch.zeros(k, dtype=torch.float64)
+            counts[b.name] = 0
 
-    try:
-        for batch in calib_batches:
-            batch = to_device(batch, device)
+        try:
+            for batch in calib_batches:
+                batch = to_device(batch, device)
 
-            # We need the activations to require grad. Easiest: run forward,
-            # capture activations via the hook (which records detached refs);
-            # but for grad to flow we need them attached. So we re-do the
-            # forward with grad enabled — which we already are.
-            #
-            # The hook captures the sliced output of each branch module. For
-            # grad to flow back into the slice, the backward graph must include
-            # those tensors. Forward inside teacher already builds the graph;
-            # calling backward on the loss propagates into the slice.
+                # We need the activations to require grad. Easiest: run forward,
+                # capture activations via the hook (which records detached refs);
+                # but for grad to flow we need them attached. So we re-do the
+                # forward with grad enabled — which we already are.
+                #
+                # The hook captures the sliced output of each branch module. For
+                # grad to flow back into the slice, the backward graph must include
+                # those tensors. Forward inside teacher already builds the graph;
+                # calling backward on the loss propagates into the slice.
 
-            # Reset captured grads for this batch.
+                # Reset captured grads for this batch.
+                for h in hooks.values():
+                    h.captured_grad = None
+                    h.captured_input = None
+
+                # Next-token CE against the batch's own targets (labels, else input_ids with padding
+                # ignored), the same targets the training loss uses.
+                if loss_fn != "ce":
+                    raise NotImplementedError(f"loss_fn={loss_fn!r} not supported yet")
+                labels = labels_of(batch)
+                if labels is None:
+                    raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
+                ce = shift_ce(logits_of(run(teacher, batch)), labels)
+
+                # Backward.
+                ce.backward()
+
+                # Project per-branch grad onto its eigenvectors.
+                for b in profile.branches:
+                    h = hooks[b.name]
+                    if h.captured_grad is None:
+                        continue
+                    g = h.captured_grad.to(dtype=torch.float64)  # (..., C_branch)
+                    U = b.principal_components.to(device=g.device, dtype=g.dtype)  # (C, C)
+                    k = accumulators[b.name].shape[0]
+                    Uk = U[:, :k]  # (C, k)
+                    # g shape (..., C). Project: (..., k) = g @ Uk.
+                    proj = g @ Uk
+                    # Sum over all leading dims of squared projection.
+                    sq = proj.pow(2).reshape(-1, k).sum(dim=0)  # (k,)
+                    accumulators[b.name] = accumulators[b.name] + sq.cpu()
+                    counts[b.name] += int(proj.reshape(-1, k).shape[0])
+
+                # Zero grads accumulated on teacher params (none, since frozen) and clear the graph.
+                for p in teacher.parameters():
+                    if p.grad is not None:
+                        p.grad = None
+        finally:
             for h in hooks.values():
-                h.captured_grad = None
-                h.captured_input = None
+                h.remove()
+            # Restore requires_grad.
+            for name, p in teacher.named_parameters():
+                p.requires_grad_(saved_requires.get(name, p.requires_grad))
 
-            # Next-token CE against the batch's own targets (labels, else input_ids with padding
-            # ignored), the same targets the training loss uses.
-            if loss_fn != "ce":
-                raise NotImplementedError(f"loss_fn={loss_fn!r} not supported yet")
-            labels = labels_of(batch)
-            if labels is None:
-                raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
-            ce = shift_ce(logits_of(run(teacher, batch)), labels)
+        # Build DirectionScores per branch.
+        out_scores: dict[str, DirectionScores] = {}
+        for b in profile.branches:
+            k = accumulators[b.name].shape[0]
+            eigvals = b.eigenvalues
+            if eigvals is None:
+                eigvals = torch.ones(k, dtype=torch.float64)
+            else:
+                eigvals = eigvals[:k].to(dtype=torch.float64)
+            n = max(1, counts[b.name])
+            grad_inner_sq = accumulators[b.name] / n
+            q = eigvals.cpu() * grad_inner_sq
+            out_scores[b.name] = DirectionScores(
+                branch_name=b.name,
+                eigenvalues=eigvals.cpu(),
+                grad_inner_sq=grad_inner_sq.cpu(),
+                q=q.cpu(),
+            )
 
-            # Backward.
-            ce.backward()
-
-            # Project per-branch grad onto its eigenvectors.
-            for b in profile.branches:
-                h = hooks[b.name]
-                if h.captured_grad is None:
-                    continue
-                g = h.captured_grad.to(dtype=torch.float64)  # (..., C_branch)
-                U = b.principal_components.to(device=g.device, dtype=g.dtype)  # (C, C)
-                k = accumulators[b.name].shape[0]
-                Uk = U[:, :k]  # (C, k)
-                # g shape (..., C). Project: (..., k) = g @ Uk.
-                proj = g @ Uk
-                # Sum over all leading dims of squared projection.
-                sq = proj.pow(2).reshape(-1, k).sum(dim=0)  # (k,)
-                accumulators[b.name] = accumulators[b.name] + sq.cpu()
-                counts[b.name] += int(proj.reshape(-1, k).shape[0])
-
-            # Zero grads accumulated on teacher params (none, since frozen) and clear the graph.
-            for p in teacher.parameters():
-                if p.grad is not None:
-                    p.grad = None
-    finally:
-        for h in hooks.values():
-            h.remove()
-        # Restore requires_grad.
-        for name, p in teacher.named_parameters():
-            p.requires_grad_(saved_requires.get(name, p.requires_grad))
-
-    # Build DirectionScores per branch.
-    out_scores: dict[str, DirectionScores] = {}
-    for b in profile.branches:
-        k = accumulators[b.name].shape[0]
-        eigvals = b.eigenvalues
-        if eigvals is None:
-            eigvals = torch.ones(k, dtype=torch.float64)
-        else:
-            eigvals = eigvals[:k].to(dtype=torch.float64)
-        n = max(1, counts[b.name])
-        grad_inner_sq = accumulators[b.name] / n
-        q = eigvals.cpu() * grad_inner_sq
-        out_scores[b.name] = DirectionScores(
-            branch_name=b.name,
-            eigenvalues=eigvals.cpu(),
-            grad_inner_sq=grad_inner_sq.cpu(),
-            q=q.cpu(),
-        )
-
-    return out_scores
+        return out_scores
 
 
 __all__ = ["DirectionScores", "score_directions"]

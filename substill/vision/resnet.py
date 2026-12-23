@@ -32,6 +32,7 @@ from torch import Tensor
 
 from ..compression.absorbed_init import absorbed_linear_init
 from ..losses.generative_kd import kd_loss
+from ..util.device import resolve_device
 
 
 def _is_bottleneck(m: nn.Module) -> bool:
@@ -67,9 +68,8 @@ def channel_variance_scores(
     higher score means the channel carries more activation variance (the importance signal
     the builder selects on). Cheap: a single forward over ``n_batches`` calibration batches.
     """
-    if device is None:
-        device = next(model.parameters()).device
-    model.eval().to(device)
+    device = resolve_device(model, device)
+    model.eval()
     blocks = list(_bottlenecks(model))
     acc: dict[str, dict[str, list]] = {
         name: {"conv1": [0.0, 0], "conv2": [0.0, 0]} for name, _ in blocks
@@ -225,9 +225,8 @@ def top1_accuracy(
     model: nn.Module, loader: Iterable, *, device=None, max_batches: int | None = None
 ) -> float:
     """Compute top-1 classification accuracy of ``model`` over ``loader``."""
-    if device is None:
-        device = next(model.parameters()).device
-    model.eval().to(device)
+    device = resolve_device(model, device)
+    model.eval()
     correct = total = 0
     for bi, batch in enumerate(loader):
         if max_batches is not None and bi >= max_batches:
@@ -260,10 +259,10 @@ def distill_classifier(
     cross-entropy term on the labels (``ce_weight``) stabilizes early training. No
     on-policy/rollout stages (those are language-generation specific).
     """
-    if device is None:
-        device = next(student.parameters()).device
-    teacher.to(device).eval()
-    student.to(device).train()
+    device = resolve_device(student, device)  # None: where the student already is
+    resolve_device(teacher, device)
+    teacher.eval()
+    student.train()
     kd_fn = kd_loss(generative_kd)
     opt = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=lr)
     history: list[dict] = []

@@ -22,6 +22,7 @@ from torch import Tensor
 
 from ..autodetect import BranchSpec
 from ..util.batches import run, to_device
+from ..util.device import accum_device, eval_mode, resolve_device
 
 VALID_SOURCES = ("output", "delta", "branch")
 
@@ -81,7 +82,8 @@ class CovarianceAccumulator:
     def _ensure_buffers(self, act: Tensor) -> None:
         if self.sum_x is not None:
             return
-        dev = self.device if self.device is not None else act.device
+        # float64 sums: on the CPU when activations come from an Apple GPU (no float64 there).
+        dev = accum_device(self.device if self.device is not None else act.device)
         self.device = dev
         self.sum_x = torch.zeros(self.num_channels, device=dev, dtype=torch.float64)
         self.sum_xx = torch.zeros(
@@ -245,13 +247,14 @@ class ActivationCaptureEngine:
             hook = module.register_forward_hook(self._make_hook(name))
             self._hooks.append(hook)
 
-    def run(self, dataloader: Iterable, device: str = "cpu") -> dict[str, CovarianceAccumulator]:
+    def run(
+        self, dataloader: Iterable, device: str | torch.device | None = None
+    ) -> dict[str, CovarianceAccumulator]:
         """Run the model on ``dataloader`` (images, or ``(images, labels)`` pairs)."""
-        self.model.eval()
-        self.model.to(device)
+        device = resolve_device(self.model, device)
         self.register_hooks()
         try:
-            with torch.no_grad():
+            with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
                     x = batch[0] if isinstance(batch, (tuple, list)) else batch
                     self.model(x.to(device))
@@ -297,7 +300,7 @@ class BranchCaptureEngine:
     Usage::
 
         engine = BranchCaptureEngine(model, branches)
-        accumulators = engine.run(dataloader, device="cuda")
+        accumulators = engine.run(dataloader)
         # accumulators[branch.name] -> CovarianceAccumulator
     """
 
@@ -361,13 +364,12 @@ class BranchCaptureEngine:
         self,
         dataloader,
         *,
-        device: str | torch.device = "cpu",
+        device: str | torch.device | None = None,
     ) -> dict[str, CovarianceAccumulator]:
+        device = resolve_device(self.model, device)
         self.register_hooks()
         try:
-            self.model.eval()
-            self.model.to(device)
-            with torch.no_grad():
+            with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
                     run(self.model, to_device(batch, device))
         finally:

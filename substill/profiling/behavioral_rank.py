@@ -40,6 +40,7 @@ from torch.nn import functional as F
 
 from ..autodetect import BranchSpec
 from ..util.batches import logits_of, run, to_device
+from ..util.device import eval_mode, resolve_device
 
 Search = Literal["bisect", "linear"]
 
@@ -213,80 +214,79 @@ def choose_behavioral_rank(
     if max_rank < min_rank:
         raise ValueError(f"max_rank ({max_rank}) must be >= min_rank ({min_rank})")
 
-    teacher.eval()
-    if device is None:
-        device = next(teacher.parameters()).device
-    teacher.to(device)
+    device = resolve_device(teacher, device)
+    with eval_mode(teacher):  # measuring only: the caller's model keeps its mode
+        calib_list = list(calib_batches)
+        weights_list: list[Tensor | None] | None
+        if token_weights is not None:
+            weights_list = list(token_weights)
+            if len(weights_list) != len(calib_list):
+                raise ValueError("token_weights must have the same length as calib_batches")
+        else:
+            weights_list = None
 
-    calib_list = list(calib_batches)
-    weights_list: list[Tensor | None] | None
-    if token_weights is not None:
-        weights_list = list(token_weights)
-        if len(weights_list) != len(calib_list):
-            raise ValueError("token_weights must have the same length as calib_batches")
-    else:
-        weights_list = None
+        # Cache reference logits once.
+        ref_logits: list[Tensor] = []
+        for batch in calib_list:
+            ref_logits.append(_run_teacher(teacher, batch, device).detach())
 
-    # Cache reference logits once.
-    ref_logits: list[Tensor] = []
-    for batch in calib_list:
-        ref_logits.append(_run_teacher(teacher, batch, device).detach())
+        def eval_k(k: int) -> float:
+            return _score_rank(
+                teacher, spec, basis, k, calib_list, device, ref_logits, weights_list
+            )
 
-    def eval_k(k: int) -> float:
-        return _score_rank(teacher, spec, basis, k, calib_list, device, ref_logits, weights_list)
+        kl_curve: list[tuple[int, float]] = []
 
-    kl_curve: list[tuple[int, float]] = []
+        if search == "linear":
+            ladder = _default_ladder(max_rank)
+            ladder = [k for k in ladder if k >= min_rank]
+            if not ladder or ladder[-1] != max_rank:
+                ladder.append(max_rank)
+            chosen = max_rank
+            for k in ladder:
+                score = eval_k(k)
+                kl_curve.append((k, score))
+                if score <= tol:
+                    chosen = k
+                    break
+            return chosen, kl_curve
 
-    if search == "linear":
-        ladder = _default_ladder(max_rank)
-        ladder = [k for k in ladder if k >= min_rank]
-        if not ladder or ladder[-1] != max_rank:
-            ladder.append(max_rank)
-        chosen = max_rank
-        for k in ladder:
-            score = eval_k(k)
-            kl_curve.append((k, score))
-            if score <= tol:
-                chosen = k
+        # Bisect on [lo, hi].
+        lo, hi = min_rank, max_rank
+        score_hi = eval_k(hi)
+        kl_curve.append((hi, score_hi))
+        if score_hi > tol:
+            # Full rank itself doesn't meet tolerance — the teacher *needs* more
+            # than `max_rank` directions to preserve its output. Return max_rank
+            # as the best feasible answer and flag it via the KL curve so the
+            # caller can decide whether to raise `max_rank`.
+            return max_rank, kl_curve
+        score_lo = eval_k(lo)
+        kl_curve.append((lo, score_lo))
+        if score_lo <= tol:
+            return lo, kl_curve
+        chosen = hi
+        # Early-stop: if the KL between adjacent evaluations is below
+        # `tol/10`, further bisection is just noise — treat as "converged".
+        plateau_tol = tol / 10.0
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            score_mid = eval_k(mid)
+            kl_curve.append((mid, score_mid))
+            if score_mid <= tol:
+                chosen = mid
+                hi = mid
+            else:
+                lo = mid
+            # Plateau detection: if the last two evals are within plateau_tol
+            # we're in the noise floor.
+            if (
+                len(kl_curve) >= 2
+                and abs(kl_curve[-1][1] - kl_curve[-2][1]) < plateau_tol
+                and kl_curve[-1][1] <= tol * 1.5
+            ):
                 break
         return chosen, kl_curve
-
-    # Bisect on [lo, hi].
-    lo, hi = min_rank, max_rank
-    score_hi = eval_k(hi)
-    kl_curve.append((hi, score_hi))
-    if score_hi > tol:
-        # Full rank itself doesn't meet tolerance — the teacher *needs* more
-        # than `max_rank` directions to preserve its output. Return max_rank
-        # as the best feasible answer and flag it via the KL curve so the
-        # caller can decide whether to raise `max_rank`.
-        return max_rank, kl_curve
-    score_lo = eval_k(lo)
-    kl_curve.append((lo, score_lo))
-    if score_lo <= tol:
-        return lo, kl_curve
-    chosen = hi
-    # Early-stop: if the KL between adjacent evaluations is below
-    # `tol/10`, further bisection is just noise — treat as "converged".
-    plateau_tol = tol / 10.0
-    while lo + 1 < hi:
-        mid = (lo + hi) // 2
-        score_mid = eval_k(mid)
-        kl_curve.append((mid, score_mid))
-        if score_mid <= tol:
-            chosen = mid
-            hi = mid
-        else:
-            lo = mid
-        # Plateau detection: if the last two evals are within plateau_tol
-        # we're in the noise floor.
-        if (
-            len(kl_curve) >= 2
-            and abs(kl_curve[-1][1] - kl_curve[-2][1]) < plateau_tol
-            and kl_curve[-1][1] <= tol * 1.5
-        ):
-            break
-    return chosen, kl_curve
 
 
 __all__ = ["choose_behavioral_rank", "Search"]

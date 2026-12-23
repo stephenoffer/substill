@@ -44,6 +44,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.device import accum_device, eval_mode, resolve_device
 from ..util.hf import head_dim_of
 
 __all__ = [
@@ -205,19 +206,20 @@ def calib_forward(model, batch, device, **kwargs):
 
 
 @torch.no_grad()
-def llama_residual_second_moment(teacher, calib, *, device="cuda") -> Tensor:
+def llama_residual_second_moment(teacher, calib, *, device=None) -> Tensor:
     """``E[h h^T]`` pooled over every residual state (all ``hidden_states``)."""
-    teacher = teacher.to(device).eval()
+    dev = resolve_device(teacher, device)
     d = int(teacher.config.hidden_size)
-    acc = torch.zeros(d, d, dtype=torch.float64, device=device)
+    acc = torch.zeros(d, d, dtype=torch.float64, device=accum_device(dev))
     n = 0
-    for b in calib:
-        out, keep = calib_forward(teacher, b, device, output_hidden_states=True)
-        for h in out.hidden_states:
-            x = h.reshape(-1, d)[keep].double()
-            acc += x.T @ x
-            n += x.shape[0]
-    return (acc / max(n, 1)).float()
+    with eval_mode(teacher):
+        for b in calib:
+            out, keep = calib_forward(teacher, b, dev, output_hidden_states=True)
+            for h in out.hidden_states:
+                x = h.reshape(-1, d)[keep].to(acc.device, torch.float64)
+                acc += x.T @ x
+                n += x.shape[0]
+    return (acc / max(n, 1)).float().to(dev)
 
 
 def norm_param_names(teacher: nn.Module) -> list[str]:
@@ -235,7 +237,7 @@ def norm_param_names(teacher: nn.Module) -> list[str]:
 
 
 @torch.no_grad()
-def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
+def llama_norm_input_second_moments(teacher, calib, *, device=None) -> Tensor:
     """``E[h h^T]`` at the input of *each* RMSNorm: a ``(2L+1, d, d)`` stack.
 
     `llama_residual_second_moment` pools every residual state into one matrix. That is the
@@ -257,16 +259,16 @@ def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
     irrelevant to a gain, and worth halving a transient that would otherwise be 3.4 GB on a
     2.7B teacher.
     """
-    teacher = teacher.to(device).eval()
+    dev = resolve_device(teacher, device)
     d = int(teacher.config.hidden_size)
     names = norm_param_names(teacher)
-    acc = torch.zeros(len(names), d, d, dtype=torch.float32, device=device)
-    n = torch.zeros(len(names), dtype=torch.float64, device=device)
+    acc = torch.zeros(len(names), d, d, dtype=torch.float32, device=dev)
+    n = torch.zeros(len(names), dtype=torch.float64, device=accum_device(dev))
     keep: list[Tensor] = []  # the current batch's real-token mask, set before each forward
 
     def mk(i):
         def pre(_m, inp):
-            x = inp[0].detach().to(device).float().reshape(-1, d)
+            x = inp[0].detach().to(dev).float().reshape(-1, d)
             if keep:
                 x = x[keep[0]]
             acc[i] += x.T @ x
@@ -282,18 +284,19 @@ def llama_norm_input_second_moments(teacher, calib, *, device="cuda") -> Tensor:
     mods.append(teacher.model.norm)
     hooks = [m.register_forward_pre_hook(mk(i)) for i, m in enumerate(mods)]
     try:
-        for b in calib:
-            mask = b.get("attention_mask") if isinstance(b, dict) else None
-            keep[:] = [] if mask is None else [mask.to(device).bool().reshape(-1)]
-            calib_forward(teacher, b, device)
+        with eval_mode(teacher):
+            for b in calib:
+                mask = b.get("attention_mask") if isinstance(b, dict) else None
+                keep[:] = [] if mask is None else [mask.to(dev).bool().reshape(-1)]
+                calib_forward(teacher, b, dev)
     finally:
         for h in hooks:
             h.remove()
-    return acc / n.clamp_min(1).float().view(-1, 1, 1)
+    return acc / n.clamp_min(1).float().to(dev).view(-1, 1, 1)
 
 
 @torch.no_grad()
-def llama_balanced_second_moment(teacher, calib, *, device="cuda") -> Tensor:
+def llama_balanced_second_moment(teacher, calib, *, device=None) -> Tensor:
     """``E[h h^T]`` pooled over the residual stream with each layer weighted **equally**.
 
     `llama_residual_second_moment` *sums* the raw second moment of every residual state. But a

@@ -1,0 +1,74 @@
+"""Device handling shared by every entry point.
+
+The rules:
+
+* ``device=None`` (the default everywhere) means "where the model already is". Nothing moves.
+* An explicit ``device`` moves the model there -- unless the model is dispatched over several
+  devices with ``device_map`` (accelerate), which cannot be moved as a whole and is left alone.
+* Inputs go to the model's input-embedding device, which is right for dispatched models too.
+* Functions that only measure a model put it in eval mode and give it back in the mode it had.
+* float64 statistics are kept on the CPU when the model is on an Apple GPU, which has no
+  float64.
+"""
+
+from __future__ import annotations
+
+import warnings
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+import torch
+from torch import nn
+
+
+def _input_device(model: nn.Module) -> torch.device:
+    try:
+        weight = model.get_input_embeddings().weight
+    except (AttributeError, NotImplementedError):
+        weight = next(model.parameters(), None)
+    return weight.device if weight is not None else torch.device("cpu")
+
+
+def _dispatched(model: nn.Module) -> bool:
+    return len(set(getattr(model, "hf_device_map", {}).values())) > 1
+
+
+def resolve_device(model: nn.Module, device: str | torch.device | None = None) -> torch.device:
+    """Return the device ``model``'s inputs belong on, moving the model only if asked to."""
+    if device is None:
+        return _input_device(model)
+    device = torch.device(device)
+    if _dispatched(model):
+        here = _input_device(model)
+        if device != here:
+            warnings.warn(
+                f"{type(model).__name__} is dispatched over several devices (device_map); it "
+                f"is not moved to {device}, and its inputs go to {here}.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return here
+    model.to(device)
+    return device
+
+
+@contextmanager
+def eval_mode(*models: nn.Module) -> Iterator[None]:
+    """Put ``models`` in eval mode inside the block; restore each one's own mode after."""
+    modes = [m.training for m in models]
+    try:
+        for m in models:
+            m.eval()
+        yield
+    finally:
+        for m, was_training in zip(models, modes, strict=True):
+            m.train(was_training)
+
+
+def accum_device(device: str | torch.device) -> torch.device:
+    """Where float64 statistics for a model on ``device`` live: there, or on the CPU for MPS."""
+    device = torch.device(device)
+    return torch.device("cpu") if device.type == "mps" else device
+
+
+__all__ = ["accum_device", "eval_mode", "resolve_device"]

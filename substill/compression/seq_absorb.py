@@ -110,6 +110,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
+from ..util.device import accum_device, resolve_device
+
 BasisMethod = Literal["identity", "random_sel", "select", "select_gn", "pca", "gn", "whiten"]
 
 # Empirical note (GPT-2, k=324, measured):
@@ -132,7 +134,7 @@ def residual_second_moment(
     teacher: nn.Module,
     calib: list[dict],
     *,
-    device: str | torch.device = "cuda",
+    device: str | torch.device | None = None,
     include_final: bool = True,
 ) -> Tensor:
     """Uncentered second moment ``E[h h^T]`` pooled over every residual state.
@@ -141,19 +143,20 @@ def residual_second_moment(
     add states from different blocks), so the statistic must be pooled over all
     of ``hidden_states``, not taken from one branch.
     """
-    teacher = teacher.to(device).eval()
+    device = resolve_device(teacher, device)
+    teacher.eval()
     d = int(teacher.config.n_embd)
-    acc = torch.zeros(d, d, dtype=torch.float64, device=device)
+    acc = torch.zeros(d, d, dtype=torch.float64, device=accum_device(device))
     n = 0
     for b in calib:
         ids = b["input_ids"].to(device)
         hs = teacher(input_ids=ids, output_hidden_states=True).hidden_states
         states = hs if include_final else hs[:-1]
         for h in states:
-            x = h.reshape(-1, d).double()
+            x = h.reshape(-1, d).to(acc.device, torch.float64)
             acc += x.T @ x
             n += x.shape[0]
-    return (acc / max(n, 1)).float()
+    return (acc / max(n, 1)).float().to(device)
 
 
 @torch.no_grad()
@@ -628,7 +631,7 @@ def sequential_absorb_gpt2(
     calib: list[dict],
     cfg: SeqAbsorbConfig,
     *,
-    device: str | torch.device = "cuda",
+    device: str | torch.device | None = None,
 ):
     """Build and drift-correct a narrow GPT-2 student. Returns ``(student, info)``.
 
@@ -637,7 +640,8 @@ def sequential_absorb_gpt2(
     student stream is re-propagated through the *fitted* block, so block ``l+1``
     sees the drift it will actually face at inference.
     """
-    teacher = teacher.to(device).eval()
+    device = resolve_device(teacher, device)
+    teacher = teacher.eval()
     if cfg.gamma_fold:
         teacher = gamma_fold_gpt2(teacher).to(device).eval()
     for p in teacher.parameters():
@@ -858,7 +862,7 @@ def closed_form_absorb_gpt2(
     calib: list[dict],
     cfg: SeqAbsorbConfig,
     *,
-    device: str | torch.device = "cuda",
+    device: str | torch.device | None = None,
 ):
     """The gap-closing sequential fit, solved exactly instead of by Adam.
 
@@ -877,7 +881,8 @@ def closed_form_absorb_gpt2(
     baseline ~500 extra distillation steps and thereby loses; this reaches it in a few
     seconds. Returns ``(student, info)``.
     """
-    teacher = teacher.to(device).eval()
+    device = resolve_device(teacher, device)
+    teacher = teacher.eval()
     S = residual_second_moment(teacher, calib, device=device)
     M_full = logit_metric(teacher).to(device)
     V = residual_basis(S, cfg.k, method=cfg.basis, M=M_full).to(device)

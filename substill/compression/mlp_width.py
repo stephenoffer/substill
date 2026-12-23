@@ -21,6 +21,8 @@ from collections.abc import Callable, Sequence
 import torch
 from torch import Tensor, nn
 
+from ..util.device import accum_device
+
 
 class GramRecorder:
     """Accumulate ``sum a a^T`` over the inputs of each given down-projection.
@@ -47,7 +49,7 @@ class GramRecorder:
             a = a if self.select is None else self.select(module, a)
             a = a.reshape(-1, a.shape[-1])
             a = a if a.dtype == torch.float64 else a.float()  # at least fp32
-            g = (a.T @ a).double()
+            g = (a.T @ a).to(accum_device(a.device), torch.float64)  # Apple GPU: sum on CPU
             self.gram[i] = g if self.gram[i] is None else self.gram[i] + g
             self.count[i] += len(a)
 
@@ -70,7 +72,7 @@ def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
     """Indices, ascending, of the ``keep`` units writing the most output energy."""
     if not 0 < keep <= writer.shape[1] or gram.shape != (writer.shape[1],) * 2:
         raise ValueError("keep must be in [1, width] and gram must be width x width")
-    score = gram.diagonal() * writer.double().square().sum(0).to(gram.device)
+    score = gram.diagonal() * writer.to(gram.device, torch.float64).square().sum(0)
     return score.topk(keep).indices.sort().values
 
 
@@ -85,7 +87,7 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
         raise ValueError("ridge must be non-negative")
     g = gram.double()
     S = units.to(g.device)
-    W = writer.double().to(g.device)
+    W = writer.to(g.device, torch.float64)
     G = g[S][:, S]
     lam = ridge * G.diagonal().mean()
     rhs = g[S] @ W.T + lam * W[:, S].T

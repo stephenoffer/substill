@@ -37,6 +37,7 @@ from torch.nn import functional as F
 
 from ..losses.generative_kd import skew_kl
 from ..util.batches import logits_of, run, to_device
+from ..util.device import resolve_device
 
 Scheme = Literal["awq", "minmax"]
 
@@ -324,7 +325,7 @@ def qad_finetune(
     steps: int = 500,
     lr: float = 5e-6,
     skew_alpha: float = 0.1,
-    device: str | torch.device = "cpu",
+    device: str | torch.device | None = None,
 ) -> dict[str, float]:
     """Quantization-aware fine-tune with STE through the quant op.
 
@@ -337,10 +338,10 @@ def qad_finetune(
     if not trainable:
         return {"final_loss": float("nan")}
     opt = torch.optim.AdamW(trainable, lr=lr)
+    device = resolve_device(teacher, device)  # None: where the teacher already is
+    resolve_device(student, device)
     teacher.eval()
     student.train()
-    teacher.to(device)
-    student.to(device)
     last: float = float("nan")
     seen = 0
     for batch in loader:

@@ -91,6 +91,7 @@ import torch.nn as nn
 from torch import Tensor
 from torch.func import functional_call
 
+from ..util.device import accum_device, eval_mode, resolve_device
 from ..util.hf import head_dim_of
 from .llama_absorb import (
     absorb_llama,
@@ -293,7 +294,7 @@ class StiefelAdamV(torch.optim.Optimizer):
 # ---------------------------------------------------------------------------
 @torch.no_grad()
 def ffn_energy_indices(
-    teacher, calib, interm: int, device="cuda", V: Tensor | None = None
+    teacher, calib, interm: int, device=None, V: Tensor | None = None
 ) -> list[Tensor]:
     """Indices of the ``interm`` FFN neurons that write the most into the residual stream.
 
@@ -318,18 +319,19 @@ def ffn_energy_indices(
     near-duplicate neurons is double-counted. Fixing that means a subset-selection problem,
     not a ranking; it is out of scope here and noted in ``docs/learned_restriction.md``.)
     """
-    teacher = teacher.to(device).eval()
+    device = resolve_device(teacher, device)
+    stats = accum_device(device)  # float64 lives on the CPU when the model is on an Apple GPU
     L = teacher.config.num_hidden_layers
     d_int = teacher.config.intermediate_size
-    acc = [torch.zeros(d_int, dtype=torch.float64, device=device) for _ in range(L)]
+    acc = [torch.zeros(d_int, dtype=torch.float64, device=stats) for _ in range(L)]
     keep: list[Tensor] = []  # the current batch's real-token mask, set before each forward
 
     def mk(li):
         def hook(_m, inp, _o):
-            a = inp[0].detach().double().reshape(-1, d_int)
+            a = inp[0].detach().reshape(-1, d_int)
             if keep:
                 a = a[keep[0]]
-            acc[li] += (a**2).sum(0)
+            acc[li] += a.to(stats, torch.float64).square().sum(0)
 
         return hook
 
@@ -338,10 +340,11 @@ def ffn_energy_indices(
         for li, layer in enumerate(teacher.model.layers)
     ]
     try:
-        for b in calib:
-            mask = b.get("attention_mask") if isinstance(b, dict) else None
-            keep[:] = [] if mask is None else [mask.to(device).bool().reshape(-1)]
-            calib_forward(teacher, b, device)
+        with eval_mode(teacher):
+            for b in calib:
+                mask = b.get("attention_mask") if isinstance(b, dict) else None
+                keep[:] = [] if mask is None else [mask.to(device).bool().reshape(-1)]
+                calib_forward(teacher, b, device)
     finally:
         for h in hooks:
             h.remove()
@@ -351,10 +354,10 @@ def ffn_energy_indices(
         if interm >= d_int:
             out.append(torch.arange(d_int, device=device))
             continue
-        W_d = teacher.model.layers[li].mlp.down_proj.weight.detach().to(device).double()
-        write = W_d if V is None else V.to(device).double().T @ W_d  # (d or k, d_int)
+        W_d = teacher.model.layers[li].mlp.down_proj.weight.detach().to(stats, torch.float64)
+        write = W_d if V is None else V.to(stats, torch.float64).T @ W_d  # (d or k, d_int)
         score = a * write.pow(2).sum(0)  # E[a_i^2]*||write_i||^2
-        out.append(torch.argsort(score, descending=True)[:interm])
+        out.append(torch.argsort(score, descending=True)[:interm].to(device))
     return out
 
 
