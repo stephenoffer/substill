@@ -236,7 +236,7 @@ Every arm was scored against the full policy with matched noise on the study's 3
 | Halved, energy selection and refit | 276.3M | 0.032 | 0.023 |
 | Recovered, one draw per frame | 276.3M | 0.022 | 0.009 |
 | **Recovered, four draws per frame** | **276.3M** | **0.019** | **0.008** |
-| Random selection, then the same recovery | 276.3M | 0.065 | 0.029 |
+| Random selection, no refit, then the same recovery | 276.3M | 0.065 | 0.029 |
 
 ```{image} assets/results_vla.png
 :class: only-light
@@ -256,7 +256,7 @@ The final policy is 38.6% smaller than the teacher, and 26.4 of those percentage
 | Recovery against its start | 39.3% lower [19.2, 55.4] | 65.6% lower [45.5, 77.3] |
 | Four draws against one | 13.4% lower [7.8, 17.6] | 13.8% lower [−2.2, 27.1] |
 | Four draws against one, first action | 22.3% lower [10.5, 31.7] | 24.5% lower [12.6, 29.3] |
-| Energy selection against random, same recovery | 70.3% lower [57.0, 80.4] | 72.6% lower [58.5, 81.8] |
+| Energy selection and refit against random selection without refit, same recovery | 70.3% lower [57.0, 80.4] | 72.6% lower [58.5, 81.8] |
 
 Batch-one latency for the full policy (prefix and ten denoising steps): 2.89 s against 2.15 s on 8 CPU threads (25.5% faster), and 0.280 s against 0.266 s on an L4 (5% faster).
 

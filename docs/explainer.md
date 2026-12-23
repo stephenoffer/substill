@@ -19,12 +19,12 @@ of this page explains each step.
 
 ```{image} assets/substill.gif
 :class: only-light
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
 ```{image} assets/substill-dark.gif
 :class: only-dark
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
 ## The insight: a trained network doesn't use all of itself
@@ -118,6 +118,20 @@ reaches lower perplexity at the same number of training steps, and every one of 
 seeds beats every baseline seed. Each step costs about 1.8× as much, so at equal wall-clock
 time the simpler recipe is still ahead.
 
+Recent SVD-based compression methods choose the subspace with a fixed rule. Rebuild each
+rule inside the same pipeline and train identically, and the rules tie with each other while
+learning the subspace beats them all:
+
+```{image} assets/results_svd.png
+:class: only-light
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+```
+
+```{image} assets/results_svd-dark.png
+:class: only-dark
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+```
+
 The tightest comparison is against LRD's own code with `V` frozen, which reproduces the PCA
 baseline. The only difference between the two is whether `V` may rotate, and with both
 tuned, rotating it is worth 2.7% [2.4, 3.1] of perplexity.
@@ -157,6 +171,19 @@ The result is 39% smaller and 25.5% faster on a CPU:
 ```{image} assets/results_vla-dark.png
 :class: only-dark
 :alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+For scale, here is how it compares in size with other open robot policies. The compressed
+model was only compared against SmolVLA itself, not against these:
+
+```{image} assets/vla_sizes.png
+:class: only-light
+:alt: Parameters of open robot policies: OpenVLA 7.0B, pi0 3.3B, SmolVLA 450M, SmolVLA with substill 276M
+```
+
+```{image} assets/vla_sizes-dark.png
+:class: only-dark
+:alt: Parameters of open robot policies: OpenVLA 7.0B, pi0 3.3B, SmolVLA 450M, SmolVLA with substill 276M
 ```
 
 Its actions stay close to the full policy's: the remaining error is about 1% of the full

@@ -127,32 +127,26 @@ W = rng.normal(size=(8, 8))
 V = np.linalg.qr(rng.normal(size=(8, 4)))[0]
 PCA_DEG, LEARNED_DEG = 30.0, 14.0
 OVERVIEW = [
+    ("Measure", "Run sample data through your\nmodel. Find the few directions\nit actually uses."),
     (
-        "Profile",
-        "Run calibration data through\nthe teacher. Find the few\n"
-        "directions V its activations use.",
-    ),
-    (
-        "Restrict",
-        "Project every weight onto them:\nW_s = Vᵀ W V. The student starts\n"
-        "as the teacher, seen through\nfewer dimensions.",
+        "Shrink",
+        "Build a smaller model from the\noriginal's own weights, kept to\n"
+        "those directions. It starts from\nwhat the original learned.",
     ),
     (
         "Train",
-        "Rotate V (kept orthonormal) and\nthe student's weights together\n"
-        "to match the teacher's outputs.",
+        "Train the small model to copy\nthe original, adjusting the\ndirections as it learns.",
     ),
-    (
-        "Fold",
-        "Fold V into the weights. The\nstudent is a plain, smaller\nmodel: nothing custom to run.",
-    ),
+    ("Export", "Get back an ordinary, smaller\nPyTorch model. Nothing custom\nto run."),
 ]
 
 
-def line(ax, deg, color, style="-", label=None, length=2.6):
+def line(ax, deg, color, style="-", label=None, length=2.6, low=False):
     d = np.array([np.cos(np.radians(deg)), np.sin(np.radians(deg))]) * length
     ax.plot([-d[0], d[0]], [-d[1], d[1]], style, color=color, lw=2.5, solid_capstyle="round")
-    if label:
+    if label and low:
+        ax.text(-d[0], -d[1] - 0.38, label, color=color, fontsize=12, weight="bold")
+    elif label:
         ax.text(d[0] * 1.02, d[1] * 1.02 + 0.12, label, color=color, fontsize=12, weight="bold")
 
 
@@ -194,8 +188,8 @@ def layers(ax, t, left_color, right_color, shrink_to):
                 (3.9 + 1.2 * (1 - shrink), y), 2.4 * shrink, 0.26, color=right_color, alpha=0.9
             )
         )
-    ax.text(1.5, -1.42, "teacher", ha="center", fontsize=12, color=C["ink"])
-    ax.text(5.1, -1.42, "student", ha="center", fontsize=12, color=C["ink"])
+    ax.text(1.5, -1.42, "original", ha="center", fontsize=12, color=C["ink"])
+    ax.text(5.1, -1.42, "smaller model", ha="center", fontsize=12, color=C["ink"])
     ax.text(3.3, 0.0, "→", ha="center", va="center", fontsize=24, color=C["ink2"])
 
 
@@ -208,25 +202,33 @@ def overview(ax, fig, step, t):
         n = int(len(CLOUD) * ease(t / 0.6))
         ax.scatter(*CLOUD[:n].T, s=14, color=C["blue"], alpha=0.55, linewidths=0)
         if t > 0.6:
-            line(ax, PCA_DEG, C["orange"], label="V", length=2.6 * ease((t - 0.6) / 0.35))
+            line(
+                ax, PCA_DEG, C["orange"], "-", "key directions", 2.6 * ease((t - 0.6) / 0.35), True
+            )
     elif step == 1:
         a_w, a_v, a_s = ease(t / 0.25), ease((t - 0.25) / 0.3), ease((t - 0.6) / 0.3)
         x = matrix(ax, V.T, 0.15, 0, C["orange"], a_v, "Vᵀ")
-        x = matrix(ax, W, x + 0.15, 0, C["blue"], a_w, "W  (teacher)")
+        x = matrix(ax, W, x + 0.15, 0, C["blue"], a_w, "original")
         x = matrix(ax, V, x + 0.15, 0, C["orange"], a_v, "V")
         ax.text(x + 0.3, 0, "=", fontsize=22, ha="center", va="center", color=C["ink2"], alpha=a_s)
-        matrix(ax, V.T @ W @ V, x + 0.6, 0, C["aqua"], a_s, "W_s  (student)")
+        matrix(ax, V.T @ W @ V, x + 0.6, 0, C["aqua"], a_s, "smaller")
     elif step == 2:
         ax.scatter(*CLOUD.T, s=14, color=C["blue"], alpha=0.25, linewidths=0)
         line(ax, PCA_DEG, C["muted"], "--", "start")
-        line(ax, PCA_DEG + (LEARNED_DEG - PCA_DEG) * ease(t / 0.85), C["orange"], label="V")
+        line(
+            ax,
+            PCA_DEG + (LEARNED_DEG - PCA_DEG) * ease(t / 0.85),
+            C["orange"],
+            "-",
+            "learned",
+        )
         inset = fig.add_axes((0.6, 0.1, 0.3, 0.22), facecolor=C["surface"])
         steps = np.linspace(0, 1, 60)
         loss = 0.25 + 0.75 * np.exp(-4.5 * steps)
         k = max(2, int(len(steps) * ease(t / 0.85)))
         inset.plot(steps[:k], loss[:k], color=C["orange"], lw=2)
         inset.set(xlim=(0, 1), ylim=(0, 1.1), xticks=[], yticks=[])
-        inset.set_title("loss to teacher", fontsize=10, color=C["ink2"])
+        inset.set_title("gap to the original", fontsize=10, color=C["ink2"])
         for s in inset.spines.values():
             s.set_color(C["muted"])
     else:
@@ -243,21 +245,20 @@ ERR = [
 UNITS = np.random.default_rng(3).gamma(1.4, 1.0, 16) + 0.15
 KEEP = set(np.argsort(UNITS)[-8:])
 NARROW = [
-    ("Score", "Run calibration data. Score each\nhidden unit by the output energy\nit writes."),
+    ("Score", "Run sample data through the\nmodel. Measure how much each\nneuron contributes."),
     (
         "Keep",
-        "Keep the half that writes the most.\nCutting alone leaves a large error\n"
-        "in SmolVLA's actions.",
+        "Keep the half that contributes\nmost. Cutting alone changes\nthe robot's actions a lot.",
     ),
     (
         "Refit",
-        "Refit the layer's output weights so\nthe kept units cover for the\n"
-        f"dropped ones: {ERR[0] / ERR[1]:.0f}× less error,\nbefore any training.",
+        "Re-solve the layer's output\nweights so the kept neurons\n"
+        f"cover for the cut ones: {ERR[0] / ERR[1]:.0f}×\ncloser, before any training.",
     ),
     (
-        "Recover",
-        "Distill against the original, in\ntwo stages. SmolVLA ends 39%\n"
-        "smaller, its actions close to\nthe full policy's.",
+        "Train",
+        "Train it to copy the original.\nThe robot policy ends 39%\nsmaller and acts close to\n"
+        "the original.",
     ),
 ]
 
@@ -277,13 +278,13 @@ def narrowing(ax, fig, step, t):
         ax.add_patch(
             Rectangle((0.3 + j * 0.6, 4.2), 0.45, 5.2 * grow * u / top, color=color, alpha=alpha)
         )
-    ax.text(0.3, 3.5, "hidden units, by output energy", fontsize=11, color=C["ink2"])
+    ax.text(0.3, 3.5, "neurons, by contribution", fontsize=11, color=C["ink2"])
     if step == 0:
         return
     # error meter: action MSE to the full policy, linear scale
     start, end = {1: (0.0, ERR[0]), 2: (ERR[0], ERR[1]), 3: (ERR[1], ERR[2])}[step]
     value = start + (end - start) * ease(t / 0.7)
-    ax.text(0.3, 2.35, "action error to the full policy", fontsize=11, color=C["ink2"])
+    ax.text(0.3, 2.35, "difference from the original's actions", fontsize=11, color=C["ink2"])
     ax.add_patch(Rectangle((0.3, 0.6), 9.4, 1.2, color=C["grid"]))
     ax.add_patch(
         Rectangle(
@@ -324,17 +325,17 @@ def vla_chart(path):
         figsize=(10, 3.4),
         dpi=200,
         facecolor=C["surface"],
-        gridspec_kw={"wspace": 0.75, "left": 0.13, "right": 0.97, "top": 0.8, "bottom": 0.17},
+        gridspec_kw={"wspace": 0.75, "left": 0.17, "right": 0.97, "top": 0.8, "bottom": 0.17},
     )
     rows = [
-        ("Parameters", small / teacher, f"{small / 1e6:.0f}M of {teacher / 1e6:.0f}M"),
+        ("Model size", small / teacher, f"{small / 1e6:.0f}M of {teacher / 1e6:.0f}M"),
         (
-            "CPU latency",
+            "Response time, CPU",
             lat["halved"]["cpu"] / lat["teacher"]["cpu"],
             f"{lat['halved']['cpu']:.2f} s vs {lat['teacher']['cpu']:.2f} s",
         ),
         (
-            "GPU latency",
+            "Response time, GPU",
             lat["halved"]["gpu"] / lat["teacher"]["gpu"],
             f"{lat['halved']['gpu']:.3f} s vs {lat['teacher']['gpu']:.3f} s",
         ),
@@ -356,16 +357,16 @@ def vla_chart(path):
         a.text(106, yi, text, va="center", fontsize=10, color=C["ink2"])
     a.axvline(100, color=C["ink2"], lw=1.2, ls="--")
     a.set(yticks=y, yticklabels=[r[0] for r in rows], xlim=(0, 175), xticks=[0, 50, 100])
-    a.set_xticklabels(["0%", "50%", "100% = full"])
+    a.set_xticklabels(["0%", "50%", "100% = original"])
     a.tick_params(axis="y", labelsize=11, labelcolor=C["ink"])
     a.set_title("Smaller and faster", loc="left", fontsize=13, weight="bold", color=C["ink"])
 
     style(b)
     arms = [
-        ("Cut only", "halved_energy_no_refit"),
+        ("Cut in half", "halved_energy_no_refit"),
         ("Cut + refit", "halved_energy_refit"),
-        ("Random cut + distill", "recovered_random"),
-        ("substill: cut + refit\n+ distill", "recovered_multi"),
+        ("Random cut + train", "recovered_random"),
+        ("substill: cut + refit\n+ train", "recovered_multi"),
     ]
     vals = [ARMS[k]["test"]["mean_teacher_mse"] for _, k in arms]
     y = np.arange(len(arms))[::-1]
@@ -375,12 +376,12 @@ def vla_chart(path):
         b.text(v + 0.008, yi, f"{v:.3f}", va="center", fontsize=10, color=C["ink"])
     b.set(yticks=y, yticklabels=[n for n, _ in arms], xlim=(0, 0.5))
     b.tick_params(axis="y", labelsize=11, labelcolor=C["ink"])
-    b.set_title("Close to the full policy", loc="left", fontsize=13, weight="bold", color=C["ink"])
+    b.set_title("Acts like the original", loc="left", fontsize=13, weight="bold", color=C["ink"])
     b.set_xlabel(
-        "action error to the full policy (MSE, lower is better)", fontsize=9, color=C["ink2"]
+        "difference from the original's actions (lower is better)", fontsize=9, color=C["ink2"]
     )
     fig.suptitle(
-        "SmolVLA (450M), SO-100 pick-and-place, 30 held-out episodes",
+        "SmolVLA robot policy (450M parameters), tested on 30 recorded pick-and-place episodes",
         x=0.02,
         ha="left",
         fontsize=10,
@@ -411,7 +412,10 @@ def llm_chart(path):
     )
     for ax, n in zip(axes, (2048, 8192), strict=True):
         style(ax)
-        rows = [("Prune, then distill", base[n], C["orange"]), ("substill", ours[n], C["blue"])]
+        rows = [
+            ("Prune + distill", base[n], C["orange"]),
+            ("substill", ours[n], C["blue"]),
+        ]
         for yi, (_, keys, color) in zip((1, 0), rows, strict=True):
             ppl = [runs[k]["wiki"]["ppl"]["base"] for k in keys]
             ax.scatter(
@@ -430,14 +434,117 @@ def llm_chart(path):
         ax.set_yticklabels([r[0] for r in rows] if n == 2048 else [], fontsize=11, color=C["ink"])
         lo, hi = ax.get_xlim()
         ax.set_xlim(lo - 0.6, hi + 0.6)
-        ax.set_title(f"after {n:,} steps", loc="left", fontsize=12, weight="bold", color=C["ink"])
-        ax.set_xlabel("perplexity, lower is better (one dot per seed)", fontsize=9, color=C["ink2"])
+        ax.set_title(
+            {2048: "Short training", 8192: "Longer training"}[n] + f" ({n:,} steps)",
+            loc="left",
+            fontsize=12,
+            weight="bold",
+            color=C["ink"],
+        )
+        ax.set_xlabel(
+            "perplexity: lower is better · one dot per training run", fontsize=9, color=C["ink2"]
+        )
     fig.suptitle(
-        "Llama-160M compressed 3.07× to 53M parameters, WikiText-2: every substill "
-        "seed beats every baseline seed",
+        "Llama-160M shrunk 3× (160M → 53M parameters): substill beats the usual "
+        "prune-then-distill approach on every training run",
         x=0.02,
         ha="left",
         fontsize=10,
+        color=C["ink2"],
+    )
+    fig.savefig(path, facecolor=C["surface"])
+    plt.close(fig)
+
+
+# Parameter counts as stated by each model's paper: OpenVLA (arXiv 2406.09246), pi0 (arXiv
+# 2410.24164, Section IV: "a total of 3.3 billion parameters"), SmolVLA (arXiv 2506.01844).
+VLA_SIZES = [("OpenVLA", 7.0e9), ("π0", 3.3e9), ("SmolVLA", 450e6)]
+
+# Frozen-subspace methods rebuilt and distilled identically: docs/learned_restriction.md, 11b
+# and 11f (Llama-160M, 3.07x; mean, sd, runs). Measured before 0.5's learning-rate change.
+SVD_METHODS = [
+    ("Activation SVD\n(LASER, ASVD)", 74.96, 1.13, 6),
+    ("Activation + influence\n(AIR)", 75.00, 1.07, 6),
+    ("Whitened SVD\n(SVD-LLM)", 74.97, 1.28, 3),
+    ("substill\n(learned subspace)", 71.25, 1.12, 6),
+]
+
+
+def size_chart(path):
+    rows = [*VLA_SIZES, ("SmolVLA + substill", ARMS["recovered_multi"]["parameters"])]
+    fig, ax = plt.subplots(figsize=(10, 2.6), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.2, right=0.97, top=0.74, bottom=0.12)
+    style(ax)
+    y = np.arange(len(rows))[::-1]
+    colors = [C["muted"]] * (len(rows) - 1) + [C["blue"]]
+    ax.barh(y, [n / 1e9 for _, n in rows], height=0.55, color=colors)
+    for yi, (_, n) in zip(y, rows, strict=True):
+        text = f"{n / 1e9:.1f}B" if n >= 1e9 else f"{n / 1e6:.0f}M"
+        ax.text(n / 1e9 + 0.08, yi, text, va="center", fontsize=11, weight="bold", color=C["ink"])
+    ax.set(yticks=y, xlim=(0, 7.8), xticks=[0, 1, 2, 3, 4, 5, 6, 7])
+    ax.set_yticklabels([r[0] for r in rows], fontsize=11, color=C["ink"])
+    ax.set_xticklabels([f"{t}B" if t else "0" for t in range(8)])
+    fig.suptitle(
+        "For scale: parameters of open robot policies",
+        x=0.02,
+        ha="left",
+        fontsize=13,
+        weight="bold",
+        color=C["ink"],
+    )
+    fig.text(
+        0.02,
+        0.83,
+        "Size only. The compressed policy was compared against SmolVLA, not against these models.",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    fig.savefig(path, facecolor=C["surface"])
+    plt.close(fig)
+
+
+def svd_chart(path):
+    fig, ax = plt.subplots(figsize=(10, 3.2), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.24, right=0.97, top=0.76, bottom=0.17)
+    style(ax)
+    y = np.arange(len(SVD_METHODS))[::-1]
+    for yi, (_, mean, sd, _) in zip(y, SVD_METHODS, strict=True):
+        ours = yi == 0
+        color = C["blue"] if ours else C["ink2"]
+        ax.plot([mean - sd, mean + sd], [yi, yi], color=color, lw=2, solid_capstyle="round")
+        ax.scatter(
+            [mean], [yi], s=110, color=color, edgecolors=C["surface"], linewidths=2, zorder=3
+        )
+        ax.text(
+            mean + sd + 0.2,
+            yi,
+            f"{mean:.2f}",
+            va="center",
+            fontsize=11,
+            weight="bold" if ours else "normal",
+            color=C["ink"],
+        )
+    ax.set(yticks=y, ylim=(-0.6, len(SVD_METHODS) - 0.4), xlim=(69, 77.5))
+    ax.set_yticklabels([m[0] for m in SVD_METHODS], fontsize=10.5, color=C["ink"])
+    ax.set_xlabel(
+        "perplexity: lower is better · mean ± sd over 6 runs (SVD-LLM: 3)",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    fig.suptitle(
+        "Every SVD-style method ties. Learning the subspace beats them all.",
+        x=0.02,
+        ha="left",
+        fontsize=13,
+        weight="bold",
+        color=C["ink"],
+    )
+    fig.text(
+        0.02,
+        0.85,
+        "Llama-160M shrunk 3×; each method picks the subspace, then all are "
+        "distilled identically. Measured before 0.5's learning-rate change.",
+        fontsize=9,
         color=C["ink2"],
     )
     fig.savefig(path, facecolor=C["surface"])
@@ -453,6 +560,8 @@ def draw_all():
         animation(ASSETS / f"mlp_narrowing{suffix}.gif", NARROW, narrowing)
         vla_chart(ASSETS / f"results_vla{suffix}.png")
         llm_chart(ASSETS / f"results_llm{suffix}.png")
+        size_chart(ASSETS / f"vla_sizes{suffix}.png")
+        svd_chart(ASSETS / f"results_svd{suffix}.png")
     for p in sorted(ASSETS.iterdir()):
         print(f"{p.relative_to(ROOT)}  {p.stat().st_size / 1e3:.0f} kB")
 

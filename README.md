@@ -1,52 +1,76 @@
 <h1 align="center">substill</h1>
 
-<p align="center"><b>Smaller LLMs and robot policies that still behave like the originals.</b></p>
+<p align="center">
+  <b>Make AI models smaller, faster and cheaper to run, without starting over.</b><br>
+  For LLMs and robot policies, in a few lines of PyTorch.
+</p>
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/substill-dark.gif">
     <img src="docs/assets/substill.gif" width="820"
-         alt="Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model">
+         alt="Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model">
   </picture>
 </p>
 
 <p align="center">
-  <b>39% smaller</b> robot policy &nbsp;·&nbsp; <b>25.5% faster</b> on CPU &nbsp;·&nbsp; LLM students that beat prune-then-distill on <b>every seed</b>
+  <b>39% smaller</b> robot policy &nbsp;·&nbsp; <b>25% faster</b> on CPU &nbsp;·&nbsp; beats prune-and-distill on <b>every run</b>
 </p>
 
-Shrinking a model usually means deleting parts of it and hoping training repairs the damage. Substill starts the small model (the *student*) as the big one (the *teacher*): the same weights, seen through only the directions the teacher actually uses. Then it keeps adjusting those directions while the student learns to copy the teacher. At the end you get an ordinary PyTorch model, with nothing extra to run.
+## Why substill
+
+Big models are expensive to serve, slow to respond, and too heavy for robots, laptops and edge devices. The usual fix is to cut a model down and retrain it to win back what was lost. That retraining is slow, and the smaller model usually ends up noticeably worse.
+
+Substill builds the small model from the big model's own weights, keeping only the directions the big model actually uses. The small model starts from what the big one already learned, then trains to copy it. You get back an ordinary PyTorch model.
+
+- **Cheaper to serve.** Fewer parameters means less memory and less compute per request.
+- **Faster on modest hardware.** The compressed robot policy responds 25.5% faster on a CPU.
+- **Nothing new to deploy.** The output is a standard PyTorch model. Llama-family LLMs come back as a regular Hugging Face `LlamaForCausalLM`.
+- **A few lines of code.** One call for Llama-family LLMs, four for the MLPs of any transformer.
 
 ## Results
 
-### A robot policy, 39% smaller
+### Robot policies: SmolVLA, 39% smaller
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results_vla-dark.png">
   <img src="docs/assets/results_vla.png" width="900"
-       alt="SmolVLA: parameters down 38.6% (276M of 450M), CPU latency down 25.5% (2.15 s vs 2.89 s), GPU latency down 5.0%. Action error to the full policy: cut only 0.409, cut and refit 0.032, random cut and distill 0.065, substill 0.019">
+       alt="SmolVLA: model size down 38.6% (276M of 450M), CPU response time down 25.5%, GPU down 5.0%. Difference from the original's actions: cut in half 0.409, cut and refit 0.032, random cut and train 0.065, substill 0.019">
 </picture>
 
-[SmolVLA](https://huggingface.co/lerobot/smolvla_base) cut to 276M parameters, scored on 30 held-out SO-100 pick-and-place episodes. Halving every MLP on its own leaves a large error (0.409). Refitting each layer's output weights fixes most of that before any training (0.032), and distillation finishes the job (0.019). That is about 1% of the policy's own error against human demonstrations. Picking the units at random instead of by output energy ends 3.4× worse.
+[SmolVLA](https://huggingface.co/lerobot/smolvla_base) is Hugging Face's open robot-arm policy. Substill cut it from 450M to 276M parameters. On 30 recorded pick-and-place episodes, the smaller policy's actions differ from the original's by 0.019, about 1% of the original's own error against human demonstrations. Just cutting, with no refit or training, leaves it 21× further off. Cutting at random and skipping the refit leaves it 3.4× further off, even after the same training.
 
-### An LLM, 3× smaller
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/vla_sizes-dark.png">
+  <img src="docs/assets/vla_sizes.png" width="900"
+       alt="Parameters of open robot policies: OpenVLA 7.0B, pi0 3.3B, SmolVLA 450M, SmolVLA with substill 276M">
+</picture>
+
+### LLMs: a better small model from the same training
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results_llm-dark.png">
   <img src="docs/assets/results_llm.png" width="900"
-       alt="Llama-160M compressed to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each">
+       alt="Llama-160M shrunk to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three runs each">
 </picture>
 
-Same student size, same data, three seeds each: substill reaches lower perplexity than pruning and then distilling, and every one of its seeds beats every baseline seed. Learning the directions also beats freezing them after an SVD, by 2.7% [2.4, 3.1] with both tuned. Each step costs about 1.8× as much, so at equal wall-clock time the baseline is still ahead.
+Shrink Llama-160M 3× and train both ways on the same data: substill's model scores better than the usual prune-then-distill approach on every run, after short and longer training alike.
 
-## Quickstart
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results_svd-dark.png">
+  <img src="docs/assets/results_svd.png" width="900"
+       alt="Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25">
+</picture>
+
+It also beats the way SVD-based compression methods (LASER, ASVD, AIR, SVD-LLM) choose what to keep, with each rule rebuilt inside the same pipeline and trained identically. Those methods pick directions with a fixed rule. Every fixed rule ties with the others, and learning the directions beats them all.
+
+## Get started
 
 ```bash
 pip install "substill[llm] @ git+https://github.com/stephenoffer/substill"
 ```
 
-### Compress an LLM
-
-Llama-family models (Llama, Mistral), including grouped-query attention and tied embeddings:
+**Shrink an LLM** (Llama, Mistral, including grouped-query attention and tied embeddings):
 
 ```python
 import substill
@@ -57,18 +81,16 @@ result = substill.learned_restriction_distill(
     teacher, train_loader,  # any iterable of {"input_ids": ...} batches
     config=substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000),
 )
-student = result.student  # a plain, narrower LlamaForCausalLM
+student = result.student  # a regular, half-width LlamaForCausalLM
 ```
 
-### Narrow the MLPs of any model
+**Shrink the MLPs of any model.** This is how SmolVLA got smaller:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mlp_narrowing-dark.gif">
   <img src="docs/assets/mlp_narrowing.gif" width="820"
-       alt="Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)">
+       alt="Four steps: score each neuron by its contribution, keep the top half, refit the output weights (difference from the original 0.409 to 0.032), train to copy the original (0.019)">
 </picture>
-
-This is how SmolVLA got smaller. It works on gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`) MLPs:
 
 ```python
 mlps = [layer.mlp for layer in model.model.layers]
@@ -82,22 +104,23 @@ for m, gram in zip(mlps, rec.gram):
     substill.narrow_mlp(m, keep, writer_weight=weight)
 ```
 
-Then distill against the original. For SmolVLA, two stages worked: the vision-language model first, matched on the teacher's key/value cache, then the action expert, matched on the teacher's denoising velocity ([script](scripts/capacity/vla_compress.py)).
+Then train the smaller model to copy the original. The full SmolVLA recipe is [one script](scripts/capacity/vla_compress.py). New to all this? The [plain-language explainer](docs/explainer.md) assumes no background.
 
-## How it works
+## For researchers
 
-1. **Profile.** Run calibration data through the teacher and find the directions `V` its activations actually use.
-2. **Restrict.** Project every weight onto them, `W_s = Vᵀ W V`. The student starts as the teacher seen through fewer dimensions, so its layers still fit together.
-3. **Train.** Learn `V` on the Stiefel manifold, so it stays orthonormal, together with the student's weights, against the teacher's outputs.
-4. **Fold.** Multiply `V` into the weights. What's left is a standard model.
+- **Learn the subspace, don't pick it.** The student is the teacher restricted to a subspace, `W_s = Vᵀ W V`. Substill trains `V` on the Stiefel manifold, together with a free residual, against the distillation loss through the whole network. Fixed rules for choosing `V` (activation SVD, AIR, SVD-LLM) all land in a dead heat; training it beats every one ([write-up](docs/learned_restriction.md)).
+- **Distilling flow-matching robot policies.** For SmolVLA, distill in two stages: first the vision-language model on the teacher's key/value cache, then the action expert on the teacher's denoising velocity along its own trajectories. Training both at once was unstable in our runs. Four antithetic noise draws per frame beat one, by 13% [8, 18].
+- **A closed-form head start.** Ranking MLP neurons by output energy and refitting the output projection by ridge regression cuts action error 13× before a single gradient step.
+- **Tools for probing what a student lost.** Shared-query attention routes and a prefix copy route measure capacity a distilled model is missing ([docs/capacity.md](docs/capacity.md)).
 
-New to compression? The [plain-language explainer](docs/explainer.md) assumes no background. The full method, controls and ablations are in [docs/learned_restriction.md](docs/learned_restriction.md).
+The robot and prune-then-distill results come with their scripts, Anyscale job commands, per-run results and paired bootstrap intervals in the [capacity audit](docs/capacity_audit.md). The SVD comparison is in the [LRD write-up](docs/learned_restriction.md), and the model sizes are from the [OpenVLA](https://arxiv.org/abs/2406.09246), [π0](https://arxiv.org/abs/2410.24164) and [SmolVLA](https://arxiv.org/abs/2506.01844) papers.
 
-## Limits
+## Where it stands
 
-- The robot results are offline action error on one task, one training run per variant. Success rate on a robot or in simulation is not measured yet.
-- LLM quality is measured at 160M parameters. A 1.05B student of H2O Danube3-4B trains on one L40S (33 GiB peak), but it was not trained to convergence.
-- Before 0.5 this README claimed a 5.0% margin over frozen bases. That was at a learning rate too high for both sides; with both tuned it is 2.7%.
+- Robot results come from recorded episodes of one task. Task success on a robot or in simulation is not measured yet.
+- LLM quality is measured at 160M parameters. A 1.05B student of H2O Danube3-4B already trains on a single L40S GPU, but hasn't had a full-length training run.
+- Each training step takes about 1.8× as long as prune-then-distill's.
+- With both sides' learning rates tuned, learning the subspace beats freezing it by 2.7% [2.4, 3.1]. The SVD comparison above predates that tuning.
 
 <details>
 <summary><b>New in 0.5</b></summary>
@@ -106,7 +129,7 @@ New to compression? The [plain-language explainer](docs/explainer.md) assumes no
 - LRD's default learning rate is now 3e-4 instead of 1e-3, for 10% lower perplexity.
 - 1B+ students fit on one GPU: the restriction no longer keeps float32 copies of a bf16 teacher for the backward pass.
 - Zero embedding rows stay frozen. Llama-160M's BOS row is all zero, and training on it could send a 1e34 gradient through RMSNorm.
-- Attention capacity tools from the capacity study: shared-query attention routes and a prefix copy route ([docs/capacity.md](docs/capacity.md)).
+- Attention capacity tools from the capacity study: shared-query attention routes and a prefix copy route.
 
 </details>
 
@@ -114,11 +137,9 @@ New to compression? The [plain-language explainer](docs/explainer.md) assumes no
 
 ```bash
 python -m pytest                        # CPU only, no downloads
-python examples/learned_restriction.py  # LRD on a tiny Llama, CPU
+python examples/learned_restriction.py  # shrink a tiny Llama on CPU
 python scripts/make_figures.py          # redraw every figure from docs/results/
 ```
-
-Every run behind these numbers, with its script and Anyscale job command, is in [docs/capacity_audit.md](docs/capacity_audit.md); result summaries are in [docs/results/](docs/results/). Earlier audits that revised past headlines: [docs/init_findings.md](docs/init_findings.md) and [§9 of the LRD write-up](docs/learned_restriction.md).
 
 ## License
 

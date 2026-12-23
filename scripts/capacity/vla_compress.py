@@ -15,10 +15,10 @@ Steps, all on one GPU from the lab work directory (lab.sh vlaenv vla):
    states, with four antithetic noise draws per frame (plan item 2).
 
 Arms: dead weight only; halved with energy selection, before and after recovery; halved with
-random selection and recovery (the initialization control); recovery on one draw per frame
-instead of four. Every arm is scored against the full teacher on the same 30 held-out episodes
-(original and later frames) with the same noise, and against the recorded demonstrations.
-Writes next/vla.json.
+random selection, no refit, and recovery (the initialization control); recovery on one draw
+per frame instead of four. Every arm is scored against the full teacher on the same 30
+held-out episodes (original and later frames) with the same noise, and against the recorded
+demonstrations. Writes next/vla.json.
 """
 
 import json

@@ -1,67 +1,78 @@
 # substill
 
-**Shrink LLMs and robot policies into smaller models that still act like the original.**
+**Make AI models smaller, faster and cheaper to run, without starting over.** For LLMs and
+robot policies, in a few lines of PyTorch.
 
 ```{image} assets/substill.gif
 :class: only-light
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
 ```{image} assets/substill-dark.gif
 :class: only-dark
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
-`substill` starts the student from the teacher's own weights, seen through the few directions
-the teacher's activations actually use, and then learns those directions while it distills. The
-trained student folds back into an ordinary model, so inference costs nothing extra.
+Big models are expensive to serve, slow to respond, and too heavy for robots, laptops and edge
+devices. The usual fix is to cut a model down and retrain it to win back what was lost. That
+retraining is slow, and the smaller model usually ends up noticeably worse.
 
-Results as of December 2026 ([capacity audit](capacity_audit.md)):
+`substill` builds the small model from the big model's own weights, keeping only the directions
+the big model actually uses. The small model starts from what the big one already learned, then
+trains to copy it. You get back an ordinary PyTorch model: nothing new to deploy.
+
+## Results
+
+**A robot policy, 39% smaller.** SmolVLA, Hugging Face's open robot-arm policy, cut from 450M to
+276M parameters. Its actions stay close to the original's on 30 recorded pick-and-place
+episodes, and it responds 25.5% faster on a CPU.
 
 ```{image} assets/results_vla.png
 :class: only-light
-:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+:alt: SmolVLA: model size down 38.6% (276M of 450M), CPU response time down 25.5%, GPU down 5.0%. Difference from the original's actions: cut in half 0.409, cut and refit 0.032, random cut and train 0.065, substill 0.019
 ```
 
 ```{image} assets/results_vla-dark.png
 :class: only-dark
-:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+:alt: SmolVLA: model size down 38.6% (276M of 450M), CPU response time down 25.5%, GPU down 5.0%. Difference from the original's actions: cut in half 0.409, cut and refit 0.032, random cut and train 0.065, substill 0.019
 ```
+
+```{image} assets/vla_sizes.png
+:class: only-light
+:alt: Parameters of open robot policies: OpenVLA 7.0B, pi0 3.3B, SmolVLA 450M, SmolVLA with substill 276M
+```
+
+```{image} assets/vla_sizes-dark.png
+:class: only-dark
+:alt: Parameters of open robot policies: OpenVLA 7.0B, pi0 3.3B, SmolVLA 450M, SmolVLA with substill 276M
+```
+
+**A better small LLM from the same training.** Llama-160M shrunk 3×: substill beats the usual
+prune-then-distill approach on every run, and beats the subspace choices of SVD-based
+compression methods, each rebuilt in the same pipeline.
 
 ```{image} assets/results_llm.png
 :class: only-light
-:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+:alt: Llama-160M shrunk to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three runs each
 ```
 
 ```{image} assets/results_llm-dark.png
 :class: only-dark
-:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+:alt: Llama-160M shrunk to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three runs each
 ```
 
-- **SmolVLA, 39% smaller.** 450M to 276M parameters, action error to the full policy 0.019
-  (about 1% of the policy's own error to demonstrations), 25.5% faster on CPU. Offline only:
-  closed-loop success is not measured.
-- **Llama-160M compressed 3.07×.** Learned Restriction Distillation (LRD) beats prune-then-distill
-  at every seed: 61.1 against 63.6 perplexity after 8,192 steps. Against the same student with a
-  frozen SVD basis, both tuned, it is 2.7% [2.4, 3.1] better. See the [benchmarks](benchmarks.md).
-
-```{admonition} Soundness audit
-:class: important
-
-The restriction map was audited on 2026-07-13 and eight findings were fixed or withdrawn —
-including two bugs that silently produced a student that was **not** a restriction of its
-teacher, on **tied-embedding** models (Llama-3.2) and on **every GQA** model (Llama-3,
-Mistral). Neither was visible in any benchmark, because every teacher benchmarked was MHA with
-untied embeddings. The headline result reproduces and survives every fix — but the **margin
-shrinks from 6.8% to 5.0%**, and the claim that it *grows with scale* is withdrawn as unsupported. The audit found two bugs in the initialization that *both* arms
-share (a mis-scaled RMS gain, and a residual covariance dominated by the deepest layers). Neither
-hurt LRD much — a trained projection can compensate for a bad start — but both badly hurt the
-frozen-basis **baseline**, which cannot. Fixing them moves the baseline from 80.8 to **74.9**,
-which is where LRD itself used to be. Roughly half the published margin was baseline weakness.
-The audit is [§9–§11 of the LRD write-up](learned_restriction.md); it reports the corrections
-that bought nothing, and the one that cost the method half its margin, alongside the ones that
-worked.
+```{image} assets/results_svd.png
+:class: only-light
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
 ```
+
+```{image} assets/results_svd-dark.png
+:class: only-dark
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+```
+
+These results are offline for the robot policy and at 160M parameters for LLMs. The
+[capacity audit](capacity_audit.md) has every run behind them and what they do not show yet.
 
 ## Install
 
@@ -101,6 +112,12 @@ using the library, work through the [user guide](guide.md), with the
 [API reference](api.md) open alongside it. The [concepts](concepts.md) page explains why
 restriction works at all. And to check the evidence for yourself, read the
 [benchmarks](benchmarks.md) and the full [LRD study](learned_restriction.md).
+
+**How we check our numbers.** This project audits its own results and publishes the
+corrections: an earlier method whose gains did not survive re-measurement
+([init_findings](init_findings.md)), a July 2026 audit of LRD that fixed two silent bugs and cut
+the headline margin ([§9–§11 of the LRD write-up](learned_restriction.md)), and the December
+2026 [capacity audit](capacity_audit.md).
 
 ```{toctree}
 :maxdepth: 2

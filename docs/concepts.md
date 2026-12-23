@@ -6,12 +6,12 @@ assumes no background, read the [explainer](explainer.md) first. For the code, s
 
 ```{image} assets/substill.gif
 :class: only-light
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
 ```{image} assets/substill-dark.gif
 :class: only-dark
-:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+:alt: Four steps: measure the directions the original model uses, build a smaller model from its weights, train it to copy the original, export a plain PyTorch model
 ```
 
 ## The problem with cutting channels

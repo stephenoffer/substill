@@ -115,7 +115,20 @@ Surveying the recent methods (AIR, LASER, Swift-SVD, SVD-LLM v2, IO-SVD, SigmaSc
 COMPOT, SAES-SVD), every one picks its subspace by a *frozen surrogate* (activation,
 influence, reconstruction), and not one of them distills through the network.
 
-Reproducing each principle as the frozen basis and distilling identically (llama-160m,
+On the corrected covariance (n=6; [§11b](learned_restriction.md)), all the frozen principles
+tie and LRD beats every one:
+
+```{image} assets/results_svd.png
+:class: only-light
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+```
+
+```{image} assets/results_svd-dark.png
+:class: only-dark
+:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+```
+
+On the earlier, pooled covariance, the same contest read as follows. Reproducing each principle as the frozen basis and distilling identically (llama-160m,
 3.07×, n=3), LRD beats the **best** of them, AIR's activation+influence basis at 79.98
 PPL, by **5.7% (≈5σ)**.
 
