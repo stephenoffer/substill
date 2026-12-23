@@ -10,9 +10,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from substill._asd.profiling.activation_capture import ActivationCaptureEngine
 from substill.autodetect import BranchSpec
-from substill.profiling.activation_capture import BranchCaptureEngine
+from substill.profiling.activation_capture import ActivationCaptureEngine, BranchCaptureEngine
 
 
 def _toy_gpt2():

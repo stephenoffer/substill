@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from substill._asd.profiling.svd_analysis import (
+from substill.profiling.svd_analysis import (
     LayerProfile,
     profiles_to_stage_widths,
 )

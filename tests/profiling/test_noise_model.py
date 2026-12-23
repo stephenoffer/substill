@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from substill._asd.profiling.svd_analysis import SVDAnalyzer
+from substill.profiling.svd_analysis import SVDAnalyzer
 
 
 def test_default_behavior_is_variance_threshold():

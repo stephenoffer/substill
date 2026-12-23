@@ -23,21 +23,26 @@ classifiers = [
 ]
 dependencies = [
     "torch>=2.0",
-    "omegaconf>=2.3",
-    "tqdm",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "pytest-timeout", "ruff>=0.6"]
-viz = ["matplotlib>=3.7", "tensorboard"]
 llm = ["transformers>=4.30", "datasets>=2.0"]
+vision = ["torchvision"]
+viz = ["matplotlib>=3.7", "tensorboard"]
 docs = ["sphinx>=7.0", "furo>=2024.1", "myst-parser>=2.0"]
-all = ["pytest>=7.0", "pytest-timeout", "ruff>=0.6", "matplotlib>=3.7",
-       "tensorboard", "transformers>=4.30", "datasets>=2.0",
-       "sphinx>=7.0", "furo>=2024.1", "myst-parser>=2.0"]
+# The test suite exercises the LLM and vision paths, so dev pulls both in.
+dev = ["pytest>=7.0", "pytest-timeout", "ruff>=0.6", "transformers>=4.30", "torchvision"]
+all = ["substill[llm,vision,viz,docs,dev]"]
+
+[project.urls]
+Homepage = "https://github.com/stephenoffer/substill"
+Documentation = "https://stephenoffer.github.io/substill/"
 
 [tool.setuptools.packages.find]
 include = ["substill*", "fasd"]
+
+[tool.setuptools.package-data]
+substill = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

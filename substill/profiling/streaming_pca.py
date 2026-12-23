@@ -30,7 +30,7 @@ from typing import Literal
 import torch
 from torch import Tensor
 
-from substill._asd.profiling.activation_capture import CovarianceAccumulator
+from .activation_capture import CovarianceAccumulator
 
 Backend = Literal["exact", "randomized", "oja"]
 
