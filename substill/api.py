@@ -10,7 +10,7 @@ import itertools
 import pickle
 import warnings
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Literal
 
@@ -50,7 +50,11 @@ class BranchProfile:
 
 @dataclass
 class TeacherProfile:
-    """Pickle-safe branchwise teacher profile."""
+    """Branchwise teacher profile.
+
+    :meth:`save` writes a plain file of tensors, numbers and strings; :meth:`load` reads it
+    with ``torch.load(weights_only=True)``, so loading a profile never executes code from it.
+    """
 
     branches: list[BranchProfile]
     meta: dict = field(default_factory=dict)
@@ -67,18 +71,59 @@ class TeacherProfile:
     # save/load round-trip ------------------------------------------
 
     def save(self, path: str | Path) -> None:
+        """Write the profile to ``path`` (a ``torch.save`` file of plain values)."""
+        branches = []
+        for b in self.branches:
+            d = {f.name: getattr(b, f.name) for f in fields(b)}
+            d["kl_curve"] = [list(pair) for pair in b.kl_curve]
+            d["slice"] = None if b.slice is None else list(b.slice)
+            branches.append(d)
+        payload = {"format": _PROFILE_FORMAT, "version": 1, "meta": self.meta,
+                   "branches": branches}
+        _require_plain(payload, "profile")
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("wb") as f:
-            pickle.dump(self, f, protocol=pickle.HIGHEST_PROTOCOL)
+        torch.save(payload, path)
 
     @classmethod
     def load(cls, path: str | Path) -> TeacherProfile:
-        with Path(path).open("rb") as f:
-            obj = pickle.load(f)
-        if not isinstance(obj, cls):
-            raise TypeError(f"expected TeacherProfile at {path}, got {type(obj)}")
-        return obj
+        """Read a profile written by :meth:`save`. Never executes code from the file."""
+        try:
+            payload = torch.load(path, map_location="cpu", weights_only=True)
+        except pickle.UnpicklingError as e:
+            raise ValueError(
+                f"{path} is not a substill profile file. Profiles saved before substill 0.6 "
+                f"were pickles, which can run code when loaded, so they are no longer read; "
+                f"re-run substill.profile() and save the result again.") from e
+        if not isinstance(payload, dict) or payload.get("format") != _PROFILE_FORMAT:
+            raise ValueError(f"{path} is not a substill profile file")
+        branches = []
+        for d in payload["branches"]:
+            d = dict(d)
+            d["kl_curve"] = [tuple(pair) for pair in d["kl_curve"]]
+            d["slice"] = None if d["slice"] is None else tuple(d["slice"])
+            branches.append(BranchProfile(**d))
+        return cls(branches=branches, meta=payload["meta"])
+
+
+_PROFILE_FORMAT = "substill.TeacherProfile"
+_PLAIN = (Tensor, str, int, float, bool, type(None))
+
+
+def _require_plain(value, where: str) -> None:
+    """Raise unless ``value`` holds only tensors, numbers, strings, None, lists and dicts."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if not isinstance(k, str):
+                raise TypeError(f"{where}: dict keys must be strings, got {type(k).__name__}")
+            _require_plain(v, f"{where}.{k}")
+    elif isinstance(value, (list, tuple)):
+        for i, v in enumerate(value):
+            _require_plain(v, f"{where}[{i}]")
+    elif not isinstance(value, _PLAIN):
+        raise TypeError(
+            f"{where}: {type(value).__name__} cannot be saved in a profile; use tensors, "
+            f"numbers, strings, lists and dicts")
 
 
 @dataclass
