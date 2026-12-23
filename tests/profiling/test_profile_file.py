@@ -22,11 +22,19 @@ class _Payload:
 
 
 def _profile():
-    b = BranchProfile(name="a", kind="block.residual", module_path="a",
-                      principal_components=torch.eye(4), eigenvalues=torch.arange(4.0),
-                      behavioral_rank=2, variance_rank=3, channels=4,
-                      kl_curve=[(1, 0.5), (2, 0.1)], slice=(0, 4),
-                      calibration_meta={"n_samples": 8, "pca_backend": "exact"})
+    b = BranchProfile(
+        name="a",
+        kind="block.residual",
+        module_path="a",
+        principal_components=torch.eye(4),
+        eigenvalues=torch.arange(4.0),
+        behavioral_rank=2,
+        variance_rank=3,
+        channels=4,
+        kl_curve=[(1, 0.5), (2, 0.1)],
+        slice=(0, 4),
+        calibration_meta={"n_samples": 8, "pca_backend": "exact"},
+    )
     return TeacherProfile(branches=[b], meta={"mode": "residual", "rank_tol": 0.02})
 
 
