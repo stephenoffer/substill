@@ -83,6 +83,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.batches import run, to_device
+
 
 @dataclass
 class GQAConfig:
@@ -248,22 +250,10 @@ def collect_gqa_bases(
 
     try:
         for batch in calib_batches:
-            if isinstance(batch, dict):
-                batch = {
-                    k: (v.to(device) if isinstance(v, Tensor) else v)
-                    for k, v in batch.items()
-                }
-            elif isinstance(batch, Tensor):
-                batch = batch.to(device)
-
             # Reset captures.
             for h in hooks:
                 h.q = h.k = h.v = None
-
-            if isinstance(batch, dict):
-                teacher(**batch)
-            else:
-                teacher(batch)
+            run(teacher, to_device(batch, device))
 
             for i, h in enumerate(hooks):
                 if h.q is None or h.k is None or h.v is None:

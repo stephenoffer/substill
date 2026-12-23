@@ -23,6 +23,7 @@ from torch import Tensor
 from substill._asd.profiling.activation_capture import CovarianceAccumulator
 
 from ..autodetect import BranchSpec
+from ..util.batches import run, to_device
 
 
 def _get_module(root: nn.Module, path: str) -> nn.Module:
@@ -140,29 +141,10 @@ class BranchCaptureEngine:
             self.model.to(device)
             with torch.no_grad():
                 for batch in dataloader:
-                    inputs = self._extract_inputs(batch, device)
-                    if isinstance(inputs, dict):
-                        self.model(**inputs)
-                    elif isinstance(inputs, (tuple, list)):
-                        self.model(*inputs)
-                    else:
-                        self.model(inputs)
+                    run(self.model, to_device(batch, device))
         finally:
             self.cleanup()
         return dict(self._accumulators)
-
-    @staticmethod
-    def _extract_inputs(batch, device):
-        if isinstance(batch, dict):
-            return {
-                k: (v.to(device) if isinstance(v, Tensor) else v)
-                for k, v in batch.items()
-            }
-        if isinstance(batch, (tuple, list)):
-            return tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-        if isinstance(batch, Tensor):
-            return batch.to(device)
-        return batch
 
     def accumulator(self, name: str) -> CovarianceAccumulator:
         return self._accumulators[name]

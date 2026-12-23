@@ -13,46 +13,8 @@ from __future__ import annotations
 
 import torch
 import torch.nn as nn
-from torch import Tensor
 
-
-def _logits_and_labels(batch, output) -> tuple[Tensor, Tensor]:
-    """Pull ``(logits, labels)`` from a Huggingface-style batch + output."""
-    if hasattr(output, "logits"):
-        logits = output.logits
-    elif isinstance(output, Tensor):
-        logits = output
-    elif isinstance(output, (tuple, list)):
-        logits = output[0]
-    else:
-        raise TypeError(f"unsupported output type: {type(output)}")
-
-    # Derive labels from batch.
-    if isinstance(batch, dict):
-        if "labels" in batch:
-            labels = batch["labels"]
-        elif "input_ids" in batch:
-            labels = batch["input_ids"]
-        else:
-            raise KeyError("batch must contain 'labels' or 'input_ids'")
-    elif isinstance(batch, Tensor):
-        labels = batch
-    elif isinstance(batch, (tuple, list)) and len(batch) > 0 and isinstance(batch[0], Tensor):
-        labels = batch[0]
-    else:
-        raise TypeError(f"unsupported batch type: {type(batch)}")
-    return logits, labels
-
-
-def _shift_lm_loss(logits: Tensor, labels: Tensor, ignore_index: int = -100) -> Tensor:
-    """Next-token cross-entropy, HuggingFace style."""
-    shift_logits = logits[..., :-1, :].contiguous()
-    shift_labels = labels[..., 1:].contiguous()
-    return torch.nn.functional.cross_entropy(
-        shift_logits.view(-1, shift_logits.size(-1)),
-        shift_labels.view(-1),
-        ignore_index=ignore_index,
-    )
+from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
 
 
 def correct_teacher(
@@ -82,18 +44,11 @@ def correct_teacher(
     for batch in loader:
         if seen >= steps:
             break
-        if isinstance(batch, dict):
-            batch = {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
-            out = teacher(**batch)
-        elif isinstance(batch, Tensor):
-            batch = batch.to(device)
-            out = teacher(batch)
-        else:
-            batch = tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-            out = teacher(*batch)
-
-        logits, labels = _logits_and_labels(batch, out)
-        loss = _shift_lm_loss(logits, labels)
+        batch = to_device(batch, device)
+        labels = labels_of(batch)
+        if labels is None:
+            raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
+        loss = shift_ce(logits_of(run(teacher, batch)), labels)
         if not torch.isfinite(loss):
             continue
         if seen == 0 and micro == 0:

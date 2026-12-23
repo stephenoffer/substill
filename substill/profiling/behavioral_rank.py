@@ -39,6 +39,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from ..autodetect import BranchSpec
+from ..util.batches import logits_of, run, to_device
 from .activation_capture import _get_module
 
 Search = Literal["bisect", "linear"]
@@ -55,18 +56,6 @@ def _default_ladder(max_rank: int) -> list[int]:
         k = max(k + 1, k * 2)
     out.append(int(max_rank))
     return out
-
-
-@torch.no_grad()
-def _teacher_logits(teacher: nn.Module, batch) -> Tensor:
-    out = teacher(**batch) if isinstance(batch, dict) else teacher(batch)
-    if hasattr(out, "logits"):
-        return out.logits
-    if isinstance(out, Tensor):
-        return out
-    if isinstance(out, (tuple, list)) and len(out) > 0:
-        return out[0]
-    raise TypeError(f"teacher output has no .logits and is not a tensor: {type(out)}")
 
 
 def _weighted_kl(
@@ -130,23 +119,9 @@ def _patch_hook(spec: BranchSpec, V_k: Tensor):
     return hook
 
 
+@torch.no_grad()
 def _run_teacher(teacher: nn.Module, batch, device) -> Tensor:
-    if isinstance(batch, dict):
-        b = {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
-        return _teacher_logits(teacher, b)
-    if isinstance(batch, Tensor):
-        return _teacher_logits(teacher, batch.to(device))
-    if isinstance(batch, (tuple, list)):
-        moved = tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-        out = teacher(*moved)
-        if hasattr(out, "logits"):
-            return out.logits
-        if isinstance(out, Tensor):
-            return out
-        if isinstance(out, (tuple, list)):
-            return out[0]
-        raise TypeError(f"teacher output has no .logits: {type(out)}")
-    return _teacher_logits(teacher, batch)
+    return logits_of(run(teacher, to_device(batch, device)))
 
 
 @torch.no_grad()

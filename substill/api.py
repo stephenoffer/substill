@@ -6,7 +6,9 @@ states, and :class:`F_ASDLoss` plugs into the user's training loop.
 
 from __future__ import annotations
 
+import itertools
 import pickle
+import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,10 +24,9 @@ from .profiling.activation_capture import (
     BranchHiddenCapture,
 )
 from .profiling.behavioral_rank import choose_behavioral_rank
-from .profiling.stability import bootstrap_principal_angles  # noqa: F401
-from .profiling.streaming_pca import auto_backend
 from .profiling.token_weighting import Method as WeightMethod
 from .profiling.token_weighting import compute_weights
+from .util.batches import logits_of, run, to_device
 
 # -- BranchProfile / TeacherProfile ------------------------------------
 
@@ -105,35 +106,6 @@ def _variance_rank(eigvals: Tensor, threshold: float = 0.95) -> int:
     return max(1, min(k, eigvals.numel()))
 
 
-def _collect_calib_batches(
-    dataloader, n_batches: int, device
-) -> list:
-    batches = []
-    for i, b in enumerate(dataloader):
-        if i >= n_batches:
-            break
-        batches.append(b)
-    return batches
-
-
-def _teacher_forward_logits(model, batch, device):
-    if isinstance(batch, dict):
-        b = {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
-        out = model(**b)
-    elif isinstance(batch, Tensor):
-        out = model(batch.to(device))
-    else:
-        b = tuple(x.to(device) if isinstance(x, Tensor) else x for x in batch)
-        out = model(*b)
-    if hasattr(out, "logits"):
-        return out.logits
-    if isinstance(out, Tensor):
-        return out
-    if isinstance(out, (tuple, list)):
-        return out[0]
-    raise TypeError(f"teacher output type unrecognized: {type(out)}")
-
-
 def profile(
     model: nn.Module,
     dataloader,
@@ -174,8 +146,9 @@ def profile(
         ``"completion"``. Applied only to the behavioral-rank scoring
         step; PCA accumulation is always uniform across tokens.
     pca_backend
-        ``"auto"`` (default), or force ``"exact"`` / ``"randomized"``
-        / ``"oja"``. See :mod:`substill.profiling.streaming_pca`.
+        Kept for compatibility. The profile always computes the exact covariance from the
+        streamed sums (``"auto"`` and ``"exact"`` are silent; other values warn). For a
+        randomized or online estimate, feed :class:`substill.StreamingPCA` directly.
     n_calib_batches
         Max batches to consume from ``dataloader`` for PCA. ``None``
         means use all.
@@ -191,20 +164,43 @@ def profile(
     model.eval()
     model.to(device)
 
+    if pca_backend not in ("auto", "exact"):
+        warnings.warn(f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
+                      f"ignored. Use substill.StreamingPCA for streaming estimates.",
+                      UserWarning, stacklevel=2)
     if branches is None:
         branches = autodetect_branches(model, mode=mode)
     branches = list(branches)
 
+    # Read the loader once. The first batches score the behavioral rank and also open the PCA
+    # pass, so a one-shot iterator works and every branch is ranked on the same data.
+    max_b = behavioral_calib_batches or min(8, n_calib_batches or 8)
+    it = iter(dataloader)
+    behavioral_batches = list(itertools.islice(it, max_b))
+    if not behavioral_batches:
+        raise ValueError("dataloader yielded no batches")
+    head = behavioral_batches if n_calib_batches is None else behavioral_batches[:n_calib_batches]
+    tail = it if n_calib_batches is None else itertools.islice(
+        it, max(0, n_calib_batches - len(head)))
+
     # PCA accumulation pass.
     engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
-    acc_iter = dataloader if n_calib_batches is None else _limit_iter(dataloader, n_calib_batches)
-    accumulators = engine.run(acc_iter, device=device)
+    accumulators = engine.run(itertools.chain(head, tail), device=device)
 
-    # For backend selection.
-    try:
-        n_params = sum(p.numel() for p in model.parameters())
-    except Exception:
-        n_params = 0
+    # Optional per-batch token weights for the rank scoring, from one teacher pass.
+    weight_list: list[Tensor | None] | None = None
+    if token_weighting != "uniform" and token_weighting is not None:
+        weight_list = []
+        with torch.no_grad():
+            for b in behavioral_batches:
+                if token_weighting == "entropy":
+                    t_logits = logits_of(run(model, to_device(b, device)))
+                    weight_list.append(
+                        compute_weights("entropy", teacher_logits=t_logits,
+                                        device=t_logits.device))
+                else:
+                    # disagreement / completion need inputs profile() doesn't carry: uniform.
+                    weight_list.append(None)
 
     branch_profiles: list[BranchProfile] = []
     for spec in branches:
@@ -212,14 +208,7 @@ def profile(
         if acc is None:
             continue
         C = acc.num_channels
-        backend = pca_backend
-        if backend == "auto":
-            backend = auto_backend(C, n_params)
-        # Exact path re-uses the accumulator directly; other backends
-        # would need a second pass, which we keep out of the profile
-        # (StreamingPCA is independently exposed for users who want
-        # to feed it manually). Decode via eigendecomposition
-        # of the accumulated covariance.
+        # The accumulator holds the exact streamed covariance; decompose it directly.
         cov = acc.finalize().to(device).float()
         cov = 0.5 * (cov + cov.T)
         eigvals, eigvecs = torch.linalg.eigh(cov)
@@ -227,33 +216,6 @@ def profile(
         eigvals = eigvals[order].clamp_min(0.0)
         eigvecs = eigvecs[:, order].contiguous()
         var_rank = _variance_rank(eigvals, variance_threshold)
-
-        # Behavioral-rank scoring on a small calibration sub-batch set.
-        max_b = behavioral_calib_batches or min(8, n_calib_batches or 8)
-        behavioral_batches = _collect_calib_batches(dataloader, max_b, device)
-
-        # Optional per-batch token weights.
-        weight_list: list[Tensor | None] | None = None
-        if token_weighting != "uniform" and token_weighting is not None:
-            weight_list = []
-            with torch.no_grad():
-                for b in behavioral_batches:
-                    try:
-                        t_logits = _teacher_forward_logits(model, b, device)
-                    except Exception:
-                        weight_list.append(None)
-                        continue
-                    if token_weighting == "entropy":
-                        w = compute_weights(
-                            "entropy",
-                            teacher_logits=t_logits,
-                            device=t_logits.device,
-                        )
-                    else:
-                        # disagreement / completion require extra inputs we
-                        # don't carry in profile(); fall back to uniform.
-                        w = None
-                    weight_list.append(w)
 
         k_ceiling = min(max_rank or C, C)
         chosen_k, kl_curve = choose_behavioral_rank(
@@ -283,7 +245,7 @@ def profile(
                 slice=spec.slice,
                 calibration_meta={
                     "n_samples": int(acc.n),
-                    "pca_backend": backend,
+                    "pca_backend": "exact",
                     "rank_tol": float(rank_tol),
                     "token_weighting": token_weighting or "uniform",
                 },
@@ -299,13 +261,6 @@ def profile(
             "device": str(device),
         },
     )
-
-
-def _limit_iter(loader, n: int):
-    for i, b in enumerate(loader):
-        if i >= n:
-            break
-        yield b
 
 
 # -- capture -----------------------------------------------------------

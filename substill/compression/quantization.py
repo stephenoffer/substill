@@ -34,6 +34,9 @@ import torch.nn as nn
 from torch import Tensor
 from torch.nn import functional as F
 
+from ..losses.generative_kd import skew_kl
+from ..util.batches import logits_of, run, to_device
+
 Scheme = Literal["awq", "minmax"]
 
 
@@ -403,43 +406,16 @@ def qad_finetune(
         if seen >= steps:
             break
         seen += 1
-        batch = _move(batch, device)
+        batch = to_device(batch, device)
         with torch.no_grad():
-            t_logits = _logits(teacher(**batch) if isinstance(batch, dict) else teacher(batch))
-        s_out = student(**batch) if isinstance(batch, dict) else student(batch)
-        s_logits = _logits(s_out)
-        # skew KL student→mix
-        t_p = F.softmax(t_logits, dim=-1)
-        s_logp = F.log_softmax(s_logits, dim=-1)
-        s_p = s_logp.exp()
-        mix = skew_alpha * t_p + (1.0 - skew_alpha) * s_p
-        log_mix = mix.clamp_min(1e-12).log()
-        loss = (s_p * (s_logp - log_mix)).sum(dim=-1).mean()
+            t_logits = logits_of(run(teacher, batch))
+        s_logits = logits_of(run(student, batch))
+        loss = skew_kl(s_logits, t_logits, alpha=skew_alpha)  # KL(p_s || a p_t + (1-a) p_s)
         opt.zero_grad()
         loss.backward()
         opt.step()
         last = float(loss.detach().item())
     return {"final_loss": last, "steps": seen}
-
-
-def _move(batch, device):
-    if isinstance(batch, dict):
-        return {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
-    if isinstance(batch, (tuple, list)):
-        return tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-    if isinstance(batch, Tensor):
-        return batch.to(device)
-    return batch
-
-
-def _logits(out):
-    if hasattr(out, "logits"):
-        return out.logits
-    if isinstance(out, Tensor):
-        return out
-    if isinstance(out, (tuple, list)):
-        return out[0]
-    raise TypeError(f"no logits in {type(out)}")
 
 
 __all__ = [

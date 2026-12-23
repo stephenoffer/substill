@@ -51,9 +51,9 @@ from dataclasses import dataclass
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 from torch import Tensor
 
+from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
 from .activation_capture import _get_module
 
 
@@ -185,16 +185,7 @@ def score_directions(
 
     try:
         for batch in calib_batches:
-            # Move batch to device.
-            if isinstance(batch, dict):
-                batch = {
-                    k: (v.to(device) if isinstance(v, Tensor) else v)
-                    for k, v in batch.items()
-                }
-            elif isinstance(batch, Tensor):
-                batch = batch.to(device)
-            elif isinstance(batch, (tuple, list)):
-                batch = tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
+            batch = to_device(batch, device)
 
             # We need the activations to require grad. Easiest: run forward,
             # capture activations via the hook (which records detached refs);
@@ -211,39 +202,14 @@ def score_directions(
                 h.captured_grad = None
                 h.captured_input = None
 
-            # Forward.
-            if isinstance(batch, dict):
-                out = teacher(**batch)
-            elif isinstance(batch, Tensor):
-                out = teacher(batch)
-            else:
-                out = teacher(*batch)
-            logits = out.logits if hasattr(out, "logits") else out
-
-            # Compute next-token CE.
+            # Next-token CE against the batch's own targets (labels, else input_ids with padding
+            # ignored), the same targets the training loss uses.
             if loss_fn != "ce":
                 raise NotImplementedError(f"loss_fn={loss_fn!r} not supported yet")
-            labels = (
-                batch["input_ids"]
-                if isinstance(batch, dict) and "input_ids" in batch
-                else None
-            )
+            labels = labels_of(batch)
             if labels is None:
-                # Use shifted logits as a fallback (teacher-forced).
-                shift_logits = logits[..., :-1, :].contiguous()
-                shift_labels = (
-                    batch["labels"]
-                    if isinstance(batch, dict) and "labels" in batch
-                    else logits.argmax(-1)[..., 1:].contiguous()
-                )
-            else:
-                shift_logits = logits[..., :-1, :].contiguous()
-                shift_labels = labels[..., 1:].contiguous()
-            ce = F.cross_entropy(
-                shift_logits.view(-1, shift_logits.size(-1)),
-                shift_labels.view(-1),
-                reduction="mean",
-            )
+                raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
+            ce = shift_ce(logits_of(run(teacher, batch)), labels)
 
             # Backward.
             ce.backward()

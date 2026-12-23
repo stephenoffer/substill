@@ -27,6 +27,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.batches import run, to_device
+
 
 def block_diagonal_basis(
     group_bases: Tensor,
@@ -166,12 +168,7 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
             lambda m, inp, o, i=i: caps[i].__setitem__("v", o.detach())))
     try:
         for batch in calib_batches:
-            if isinstance(batch, dict):
-                batch = {k: (v.to(device) if isinstance(v, Tensor) else v)
-                         for k, v in batch.items()}
-                teacher(**batch)
-            else:
-                teacher(batch.to(device))
+            run(teacher, to_device(batch, device))
             for i in range(len(layers)):
                 c = caps[i]
                 if {"q", "k", "v"} <= c.keys():
@@ -234,11 +231,7 @@ def apply_ov_align_init(
         lambda m, inp, o, i=i: caps.__setitem__(i, o.detach())) for i in range(len(layers))]
     try:
         for batch in calib_batches:
-            if isinstance(batch, dict):
-                teacher(**{k: (v.to(device) if isinstance(v, Tensor) else v)
-                           for k, v in batch.items()})
-            else:
-                teacher(batch.to(device))
+            run(teacher, to_device(batch, device))
             for i in range(len(layers)):
                 v = caps.get(i)
                 if v is None:

@@ -38,6 +38,7 @@ from ..losses.generative_kd import (
     skew_kl,
 )
 from ..losses.subspace import F_ASDLoss, Schedule, default_schedule
+from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
 from .reabsorb import reabsorb_gpt2
@@ -60,36 +61,6 @@ def _apply_kd(
     if kind == "skew_kl":
         return skew_kl(student_logits, teacher_logits, mask=mask, temperature=temperature)
     raise ValueError(f"unknown KD: {kind!r}")
-
-
-def _logits(out):
-    if hasattr(out, "logits"):
-        return out.logits
-    if isinstance(out, Tensor):
-        return out
-    if isinstance(out, (tuple, list)):
-        return out[0]
-    raise TypeError(f"no .logits in {type(out)}")
-
-
-def _move_batch(batch, device):
-    if isinstance(batch, dict):
-        return {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
-    if isinstance(batch, (tuple, list)):
-        return tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-    if isinstance(batch, Tensor):
-        return batch.to(device)
-    return batch
-
-
-def _shift_ce(logits: Tensor, labels: Tensor, ignore_index: int = -100) -> Tensor:
-    shift_logits = logits[..., :-1, :].contiguous()
-    shift_labels = labels[..., 1:].contiguous()
-    return F.cross_entropy(
-        shift_logits.view(-1, shift_logits.size(-1)),
-        shift_labels.view(-1),
-        ignore_index=ignore_index,
-    )
 
 
 def _resolve_fold_frac(
@@ -289,16 +260,14 @@ def distill(
             batch = off
             source = "off"
 
-        batch = _move_batch(batch, device)
+        batch = to_device(batch, device)
 
         # Forward passes: student with grad, teacher frozen.
         with capture(teacher, profile, detach=True) as t_hiddens, torch.no_grad():
-            t_out = teacher(**batch) if isinstance(batch, dict) else teacher(batch)
-        t_logits = _logits(t_out)
+            t_logits = logits_of(run(teacher, batch))
 
         with capture(student, profile) as s_hiddens:
-            s_out = student(**batch) if isinstance(batch, dict) else student(batch)
-        s_logits = _logits(s_out)
+            s_logits = logits_of(run(student, batch))
 
         # Align logits shape if student/teacher output different sizes (shouldn't happen
         # with absorbed init, but guard anyway).
@@ -314,12 +283,9 @@ def distill(
 
         # Next-token task loss when labels available.
         task_loss = torch.zeros((), device=device)
-        if isinstance(batch, dict):
-            labels = batch.get("labels", batch.get("input_ids"))
-            if labels is not None:
-                task_loss = _shift_ce(s_logits, labels)
-        elif isinstance(batch, Tensor):
-            task_loss = _shift_ce(s_logits, batch)
+        labels = labels_of(batch)
+        if labels is not None:
+            task_loss = shift_ce(s_logits, labels)
 
         # Logit KD over generated tokens.
         kd_kind = generative_kd
@@ -348,12 +314,12 @@ def distill(
             # Build a teacher-reference sequence from the off-policy batch (approximate).
             try:
                 teacher_batch = next(iter(train_loader))
-                teacher_batch = _move_batch(teacher_batch, device)
+                teacher_batch = to_device(teacher_batch, device)
                 if isinstance(teacher_batch, dict) and "input_ids" in teacher_batch:
                     t_tokens = teacher_batch["input_ids"]
                     with torch.no_grad():
                         s_out_t = student(**teacher_batch)
-                        s_logits_t = _logits(s_out_t)[:, :-1].contiguous()
+                        s_logits_t = logits_of(s_out_t)[:, :-1].contiguous()
                     s_tokens = batch["input_ids"] if isinstance(batch, dict) else None
                     if s_tokens is not None:
                         min_B = min(s_logits_t.shape[0], s_logits.shape[0])
@@ -607,7 +573,7 @@ def _collect_reabsorb_calib(loader, n: int, device) -> list:
                 b = next(it)
             except StopIteration:
                 break
-        out.append(_move_batch(b, device))
+        out.append(to_device(b, device))
     return out
 
 
@@ -631,7 +597,8 @@ def _rollout_to_batch(r: RolloutBatch | None) -> dict | None:
     return {
         "input_ids": r.sequences,
         "attention_mask": r.attention_mask,
-        "labels": r.sequences.clone(),
+        # Padding from generation is not a target.
+        "labels": r.sequences.masked_fill(r.attention_mask == 0, IGNORE_INDEX),
     }
 
 
@@ -652,13 +619,7 @@ def _build_feature_cache(teacher, profile, loader, device) -> dict[str, list[Ten
     teacher.eval()
     with torch.no_grad(), capture(teacher, profile, detach=True) as hiddens:
         for batch in loader:
-            b = _move_batch(batch, device)
-            if isinstance(b, dict):
-                teacher(**b)
-            elif isinstance(b, Tensor):
-                teacher(b)
-            else:
-                teacher(*b)
+            run(teacher, to_device(batch, device))
             for bp in profile.branches:
                 if bp.name in hiddens:
                     V = bp.principal_components[:, : int(bp.behavioral_rank)].to(device).float()
@@ -673,21 +634,12 @@ def _eval_ppl(model, loader, device) -> float:
     total_tokens = 0
     with torch.no_grad():
         for batch in loader:
-            batch = _move_batch(batch, device)
-            if isinstance(batch, dict):
-                out = model(**batch)
-                labels = batch.get("labels", batch.get("input_ids"))
-            elif isinstance(batch, Tensor):
-                out = model(batch)
-                labels = batch
-            else:
-                out = model(*batch)
-                labels = batch[0]
-            logits = _logits(out)
+            batch = to_device(batch, device)
+            labels = labels_of(batch)
             if labels is None:
                 continue
-            loss = _shift_ce(logits, labels)
-            n = labels[..., 1:].numel()
+            loss = shift_ce(logits_of(run(model, batch)), labels)
+            n = int((labels[..., 1:] != IGNORE_INDEX).sum())
             total_loss += float(loss.item()) * n
             total_tokens += n
     if total_tokens == 0:
@@ -717,19 +669,10 @@ def _eval_kl(
     n = 0
     with torch.no_grad():
         for batch in loader:
-            batch = _move_batch(batch, device)
-            if isinstance(batch, dict):
-                t_logits = _logits(teacher(**batch))
-                s_logits = _logits(student(**batch))
-                mask = batch.get("attention_mask")
-            elif isinstance(batch, Tensor):
-                t_logits = _logits(teacher(batch))
-                s_logits = _logits(student(batch))
-                mask = None
-            else:
-                t_logits = _logits(teacher(*batch))
-                s_logits = _logits(student(*batch))
-                mask = None
+            batch = to_device(batch, device)
+            t_logits = logits_of(run(teacher, batch))
+            s_logits = logits_of(run(student, batch))
+            mask = batch.get("attention_mask") if isinstance(batch, dict) else None
             t_logp = F.log_softmax(t_logits, dim=-1)
             s_logp = F.log_softmax(s_logits, dim=-1)
             if direction == "forward":
