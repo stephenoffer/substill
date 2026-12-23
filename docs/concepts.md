@@ -4,6 +4,16 @@ This page explains the idea behind `substill` in depth. For a gentler introducti
 assumes no background, read the [explainer](explainer.md) first. For the code, see the
 [user guide](guide.md).
 
+```{image} assets/substill.gif
+:class: only-light
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
+
+```{image} assets/substill-dark.gif
+:class: only-dark
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
+
 ## The problem with cutting channels
 
 A trained network has far more dimensions than it actually uses. The obvious ways to
@@ -82,9 +92,10 @@ same recipe run on a 30M-parameter student and, in principle, on a frontier deco
 materializing `Vᵀ W V` per edge is affordable but keeping optimizer state for every
 teacher weight is not.
 
-One hyperparameter has to track teacher size: the Stiefel learning rate, which is roughly
-the rotation per step. Larger, deeper, more-compressed students accumulate rotation over
-more layers, so `v_lr` scales as `≈ 1/d`. `LRDConfig` sets it automatically.
+The Stiefel learning rate does not need retuning per teacher. With the default trust
+region, `v_lr` *is* the RMS angle, in radians, that `V` turns per step, a physical quantity
+that means the same thing on a 768-wide teacher as on a 2048-wide one. `LRDConfig` picks it
+automatically when left at `0` (see §9c of the [LRD write-up](learned_restriction.md)).
 
 ## Scope, and the vision analogue
 

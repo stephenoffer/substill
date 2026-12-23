@@ -1,8 +1,9 @@
 # User guide
 
-`substill` offers three entry points. Use **LRD** for Llama-family decoders; it is the
-verified method and the one to reach for by default. Use **`substill.vision`** for ResNet
-classifiers. The older **FSD/CPSD pipeline** is still here for reference, but its headline
+`substill` offers four entry points. Use **LRD** for Llama-family decoders; it is the
+verified method and the one to reach for by default. Use **MLP narrowing** to shrink the MLPs
+of any other transformer, such as a vision-language-action policy. Use **`substill.vision`**
+for ResNet classifiers. The older **FSD/CPSD pipeline** is still here for reference, but its headline
 numbers did not survive re-measurement, so don't build on it without reading the
 [audit](init_findings.md) first.
 
@@ -57,7 +58,7 @@ function-identical to the trained module and carries zero inference overhead.
 |---|---|---|
 | `hidden`, `intermediate`, `n_head`, `n_kv` | — | student geometry (use `for_ratio` to derive) |
 | `steps` | `2000` | training steps |
-| `lr` | `1e-3` | AdamW LR for the Euclidean residual `D` |
+| `lr` | `3e-4` | AdamW LR for the Euclidean residual `D` (was `1e-3` before 0.5; 3e-4 gives about 10% lower perplexity) |
 | `v_lr` | `0.0` | Stiefel step for `V`, in **radians of subspace rotation per step**; `0` selects the default. Dimensionless, so it needs no per-teacher constant (see `learned_restriction.md` §9c) |
 | `kd` | `"forward_kl"` | KD objective: `forward_kl` / `reverse_kl` / `skew_kl` |
 | `basis` | `"pca"` | `V0` initializer: `pca` / `identity` / `gn` |
@@ -74,6 +75,49 @@ geom = substill.plan_restricted_geometry(teacher, width_ratio=0.5)   # inspect t
 {func}`~substill.learned_restriction_distill` validates the teacher and raises a clear
 `NotImplementedError` on an unsupported architecture, so you will not get a silently wrong
 student.
+
+## MLP narrowing (any transformer)
+
+When LRD does not apply, for example to a vision-language-action policy, you can still shrink
+the MLPs, which usually hold most of the parameters. Score each hidden unit by the output
+energy it writes on calibration data, keep the top units, and refit the layer's output
+weights by ridge least squares so the kept units cover for the dropped ones. Then distill
+against the original.
+
+```{image} assets/mlp_narrowing.gif
+:class: only-light
+:alt: Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)
+```
+
+```{image} assets/mlp_narrowing-dark.gif
+:class: only-dark
+:alt: Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)
+```
+
+```python
+import substill
+
+mlps = [layer.mlp for layer in model.model.layers]
+with substill.GramRecorder([m.down_proj for m in mlps]) as rec:
+    for batch in calibration_batches:
+        model(**batch)
+
+for m, gram in zip(mlps, rec.gram):
+    keep = substill.energy_units(gram, m.down_proj.weight, keep=m.down_proj.in_features // 2)
+    weight = substill.refit_writer(gram, m.down_proj.weight, keep)
+    substill.narrow_mlp(m, keep, writer_weight=weight)
+```
+
+`narrow_mlp` handles gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`)
+layouts. `GramRecorder` takes an optional `select(module, x)` to drop rows that should not
+count, such as padded positions. `refit_writer`'s `ridge` (default 0.01, relative to the mean
+diagonal of the kept units' Gram block) pulls the refit toward the kept columns.
+
+On SmolVLA, halving every MLP this way and then distilling in two stages (the
+vision-language model on the teacher's key/value cache, then the action expert on the
+teacher's denoising velocity) gave a policy 39% smaller whose actions stay close to the
+original's. The recipe is `scripts/capacity/vla_compress.py`; the numbers are in the
+[capacity audit](capacity_audit.md).
 
 ## Vision (ResNet)
 

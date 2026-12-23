@@ -183,6 +183,16 @@ The study's recipe (energy-selected initialization, forward KL, lr 2e-4, cosine 
 | 2,048 | 87.6 / 86.1 / 85.8 | 100.8 | **84.2 / 82.8 / 82.6** |
 | 8,192 | 63.8 / 63.3 / 63.7 | 70.4 | **61.1 / 61.4 / 60.8** |
 
+```{image} assets/results_llm.png
+:class: only-light
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
+
+```{image} assets/results_llm-dark.png
+:class: only-dark
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
+
 Lab-recipe seeds 0 and 2 at 8,192 updates are the reruns from section 4: seed 0 with the zero-row guard below, seed 2 without the BOS row. At matched updates and tokens, every LRD seed beats every lab-recipe seed: 3.8% lower perplexity at 2,048 updates, 3.9% at 8,192. LRD costs about 1.8 times the wall time per update (about 715 s against 400 s at 8,192 updates on an L4), so at matched wall time the lab recipe is still ahead. The prefix route still helps this better student, by less: at 8,192 updates it cuts perplexity 7.1% with the teacher fit and 12.6% with the labels fit, against 8.7% and 14.0% for the lab recipe.
 
 ### A guard for zero embedding rows
@@ -227,6 +237,16 @@ Every arm was scored against the full policy with matched noise on the study's 3
 | Recovered, one draw per frame | 276.3M | 0.022 | 0.009 |
 | **Recovered, four draws per frame** | **276.3M** | **0.019** | **0.008** |
 | Random selection, then the same recovery | 276.3M | 0.065 | 0.029 |
+
+```{image} assets/results_vla.png
+:class: only-light
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+```{image} assets/results_vla-dark.png
+:class: only-dark
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
 
 The final policy is 38.6% smaller than the teacher, and 26.4 of those percentage points come from lossy compression rather than dead weight. Paired episode bootstraps for the final policy:
 

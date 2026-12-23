@@ -2,13 +2,41 @@
 
 **Shrink LLMs and robot policies into smaller models that still act like the original.**
 
-![Profile the teacher, restrict its weights, train the subspace, fold it into a plain model](assets/substill.gif)
+```{image} assets/substill.gif
+:class: only-light
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
+
+```{image} assets/substill-dark.gif
+:class: only-dark
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
 
 `substill` starts the student from the teacher's own weights, seen through the few directions
 the teacher's activations actually use, and then learns those directions while it distills. The
 trained student folds back into an ordinary model, so inference costs nothing extra.
 
 Results as of December 2026 ([capacity audit](capacity_audit.md)):
+
+```{image} assets/results_vla.png
+:class: only-light
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+```{image} assets/results_vla-dark.png
+:class: only-dark
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+```{image} assets/results_llm.png
+:class: only-light
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
+
+```{image} assets/results_llm-dark.png
+:class: only-dark
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
 
 - **SmolVLA, 39% smaller.** 450M to 276M parameters, action error to the full policy 0.019
   (about 1% of the policy's own error to demonstrations), 25.5% faster on CPU. Offline only:

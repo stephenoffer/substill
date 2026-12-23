@@ -41,6 +41,19 @@ order, seed, optimizer, and per-step wall-clock. All arms run 2000 steps, n=3.
 > 2.7% [2.4, 3.1]. LRD's default is now 3e-4. The table above has not been rerun at the new
 > rate. Details: [capacity audit, section 5](capacity_audit.md).
 
+Against a different baseline, prune-then-distill (energy-selected channels, then KD), at the
+same student size and data, LRD wins on every seed:
+
+```{image} assets/results_llm.png
+:class: only-light
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
+
+```{image} assets/results_llm-dark.png
+:class: only-dark
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
+
 The control is what makes this airtight: `pca_reparam` runs LRD's exact code path with the
 Stiefel learning rate set to zero, and it reproduces the PCA baseline. Turning on the `V`
 coordinate, and nothing else, is what drops the PPL. The win also holds at matched

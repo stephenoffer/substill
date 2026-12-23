@@ -14,7 +14,18 @@ enough to fit on a phone, while staying nearly as accurate.
 
 The usual framing calls the big model the **teacher** and the small one the **student**.
 Building a good student is what *model compression* and *knowledge distillation* are for.
-`substill` is a particular way of doing it.
+`substill` is a particular way of doing it. Here is the whole method in one picture; the rest
+of this page explains each step.
+
+```{image} assets/substill.gif
+:class: only-light
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
+
+```{image} assets/substill-dark.gif
+:class: only-dark
+:alt: Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model
+```
 
 ## The insight: a trained network doesn't use all of itself
 
@@ -90,27 +101,69 @@ recommends you use.
 
 ## What the numbers say
 
-On WikiText-2 perplexity, where lower is better, LRD beats the strongest frozen-basis
-baseline (PCA) by **6.8%**, at matched compute, over 3 seeds (95% CI [-8.4, -4.8] PPL, Welch p=0.002). That is a large gap,
-and every LRD seed beat every baseline seed.
+Compress Llama-160M about 3× and measure WikiText-2 perplexity, where lower is better:
 
-The comparison is unusually tight. The control arm runs LRD's exact code path with the
-rotation learning rate set to zero, which reproduces the PCA baseline. So the only thing
-that changes between the two arms is whether `V` is allowed to move, and turning that one
-coordinate on is worth 5.8 points of perplexity.
+```{image} assets/results_llm.png
+:class: only-light
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
 
-The margin also *grows* with the teacher. It reaches 16.8% on a 2.7B-parameter teacher,
-and the training gets steadier at scale rather than shakier. Against the recent wave of
-SVD-based compression methods, LRD beats the best of them (AIR) by 5.7%, which is the
-result you'd predict from the argument above: those methods all climb a frozen proxy, and
-that proxy turns out not to predict distilled quality.
+```{image} assets/results_llm-dark.png
+:class: only-dark
+:alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
+```
 
-The [benchmarks](benchmarks.md) page has the full tables, along with the controls and the
+Against the usual recipe (keep the channels that carry the most energy, then distill), LRD
+reaches lower perplexity at the same number of training steps, and every one of its three
+seeds beats every baseline seed. Each step costs about 1.8× as much, so at equal wall-clock
+time the simpler recipe is still ahead.
+
+The tightest comparison is against LRD's own code with `V` frozen, which reproduces the PCA
+baseline. The only difference between the two is whether `V` may rotate, and with both
+tuned, rotating it is worth 2.7% [2.4, 3.1] of perplexity.
+
+An earlier version of this page quoted a 6.8% margin that grew with model size. Neither
+survived. An audit found bugs that hurt the frozen baseline more than LRD, which cut the
+margin to 5.0%, and withdrew the scaling claim because the larger runs were too noisy to show
+a trend. Tuning the learning rate for both sides then brought the margin to 2.7%. The
+[benchmarks](benchmarks.md) page has the full tables, along with the controls and the
 commands to reproduce them.
 
 ## Does it work outside language models?
 
-Partly, and the way it fails is informative.
+**On a robot policy, yes.** SmolVLA is a 450M-parameter vision-language-action model: it
+looks at camera images and an instruction, and outputs arm movements. Over half of its
+parameters sit in MLP layers, and the simplest tool in `substill` shrinks them. Score each hidden unit by how
+much output it writes, keep the top half, refit the layer's output weights so the kept units
+cover for the dropped ones, then distill against the original:
+
+```{image} assets/mlp_narrowing.gif
+:class: only-light
+:alt: Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)
+```
+
+```{image} assets/mlp_narrowing-dark.gif
+:class: only-dark
+:alt: Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)
+```
+
+The result is 39% smaller and 25.5% faster on a CPU:
+
+```{image} assets/results_vla.png
+:class: only-light
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+```{image} assets/results_vla-dark.png
+:class: only-dark
+:alt: SmolVLA parameters down 38.6%, CPU latency down 25.5%, GPU latency down 5.0%; action error to the full policy 0.409 cut only, 0.032 with refit, 0.065 random cut and distill, 0.019 substill
+```
+
+Its actions stay close to the full policy's: the remaining error is about 1% of the full
+policy's own error against human demonstrations. That is measured offline on 30 held-out
+episodes of one task. Whether a robot running it succeeds as often has not been tested.
+
+**On a ConvNet, partly**, and the way it fails is informative.
 
 Restriction depends on the network having a *rotation-equivariant* residual stream. That
 is true of RMSNorm transformer decoders such as Llama and Mistral. It is not true of a
@@ -139,8 +192,9 @@ with the controls that isolate the win. The full account, including the bugs we 
 our own baselines, is in the [re-measurement audit](init_findings.md). Read it before
 citing any number from this project.
 
-What remains open: LRD is verified on Llama-family decoders up to 2.7B parameters, on
-WikiText-2, at short training budgets. A decisive head-to-head against published
+What remains open: LRD's quality is established on a 160M-parameter Llama, on WikiText-2, at
+short training budgets. A 1B student trains on one GPU but has not been trained to
+convergence, and the robot results are offline. A decisive head-to-head against published
 state-of-the-art on a large model, at a full training budget, is the next milestone rather
 than a finished claim.
 

@@ -1,35 +1,42 @@
-# substill
+<h1 align="center">substill</h1>
 
-**Smaller LLMs and robot policies that still behave like the originals.**
+<p align="center"><b>Smaller LLMs and robot policies that still behave like the originals.</b></p>
 
 <p align="center">
-  <img src="docs/assets/substill.gif" width="820"
-       alt="Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/substill-dark.gif">
+    <img src="docs/assets/substill.gif" width="820"
+         alt="Four steps: profile the teacher's activations, restrict its weights to that subspace, train the subspace, fold it into a plain smaller model">
+  </picture>
 </p>
 
-Most compression either cuts parts of a model and hopes training recovers the loss, or trains a small model from scratch. Substill starts the student *as* the teacher: the same weights, seen through the few directions the teacher actually uses. Then it learns those directions while it distills. The student folds back into a plain PyTorch model, with nothing custom at inference.
+<p align="center">
+  <b>39% smaller</b> robot policy &nbsp;·&nbsp; <b>25.5% faster</b> on CPU &nbsp;·&nbsp; LLM students that beat prune-then-distill on <b>every seed</b>
+</p>
+
+Shrinking a model usually means deleting parts of it and hoping training repairs the damage. Substill starts the small model (the *student*) as the big one (the *teacher*): the same weights, seen through only the directions the teacher actually uses. Then it keeps adjusting those directions while the student learns to copy the teacher. At the end you get an ordinary PyTorch model, with nothing extra to run.
 
 ## Results
 
-**A robot policy, 39% smaller.** [SmolVLA](https://huggingface.co/lerobot/smolvla_base) on SO-100 pick-and-place, scored offline against the full policy on 30 held-out episodes.
+### A robot policy, 39% smaller
 
-| | Full policy | Substill |
-|---|---:|---:|
-| Parameters | 450M | **276M** (−39%) |
-| Latency, CPU (8 threads), batch 1 | 2.89 s | **2.15 s** (−25.5%) |
-| Latency, L4 GPU, batch 1 | 0.280 s | 0.266 s (−5%) |
-| Action error to the full policy (MSE) | | **0.019** |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results_vla-dark.png">
+  <img src="docs/assets/results_vla.png" width="900"
+       alt="SmolVLA: parameters down 38.6% (276M of 450M), CPU latency down 25.5% (2.15 s vs 2.89 s), GPU latency down 5.0%. Action error to the full policy: cut only 0.409, cut and refit 0.032, random cut and distill 0.065, substill 0.019">
+</picture>
 
-The remaining error is about 1% of the full policy's own error against human demonstrations. Two choices matter most. Refitting each narrowed layer's output weights takes the error from 0.41 to 0.032 before any training. Keeping units by output energy instead of at random takes it from 0.065 to 0.019 after the same training.
+[SmolVLA](https://huggingface.co/lerobot/smolvla_base) cut to 276M parameters, scored on 30 held-out SO-100 pick-and-place episodes. Halving every MLP on its own leaves a large error (0.409). Refitting each layer's output weights fixes most of that before any training (0.032), and distillation finishes the job (0.019). That is about 1% of the policy's own error against human demonstrations. Picking the units at random instead of by output energy ends 3.4× worse.
 
-**An LLM that beats prune-then-distill.** Llama-160M compressed 3.07× to 53M parameters. WikiText-2 perplexity, lower is better, three seeds each:
+### An LLM, 3× smaller
 
-| Same student size, same data | 2,048 steps | 8,192 steps |
-|---|---:|---:|
-| Prune, then distill | 86.5 | 63.6 |
-| **Substill** | **83.2** | **61.1** |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/results_llm-dark.png">
+  <img src="docs/assets/results_llm.png" width="900"
+       alt="Llama-160M compressed to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each">
+</picture>
 
-Every substill seed beats every baseline seed. Learning the subspace beats freezing it after an SVD by 2.7% [2.4, 3.1], with both tuned. Each step costs about 1.8× as much, so at equal wall-clock time the baseline is still ahead.
+Same student size, same data, three seeds each: substill reaches lower perplexity than pruning and then distilling, and every one of its seeds beats every baseline seed. Learning the directions also beats freezing them after an SVD, by 2.7% [2.4, 3.1] with both tuned. Each step costs about 1.8× as much, so at equal wall-clock time the baseline is still ahead.
 
 ## Quickstart
 
@@ -37,7 +44,9 @@ Every substill seed beats every baseline seed. Learning the subspace beats freez
 pip install "substill[llm] @ git+https://github.com/stephenoffer/substill"
 ```
 
-**Compress a Llama-family LLM** (Llama, Mistral; grouped-query attention and tied embeddings included):
+### Compress an LLM
+
+Llama-family models (Llama, Mistral), including grouped-query attention and tied embeddings:
 
 ```python
 import substill
@@ -51,7 +60,15 @@ result = substill.learned_restriction_distill(
 student = result.student  # a plain, narrower LlamaForCausalLM
 ```
 
-**Narrow the MLPs of any model**, the step that shrank SmolVLA. Works on gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`) MLPs:
+### Narrow the MLPs of any model
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/mlp_narrowing-dark.gif">
+  <img src="docs/assets/mlp_narrowing.gif" width="820"
+       alt="Four steps: score hidden units by output energy, keep the top half, refit the output weights (action error 0.409 to 0.032), recover by distillation (0.019)">
+</picture>
+
+This is how SmolVLA got smaller. It works on gated (`gate_proj`/`up_proj`/`down_proj`) and plain (`fc1`/`fc2`) MLPs:
 
 ```python
 mlps = [layer.mlp for layer in model.model.layers]
@@ -69,12 +86,12 @@ Then distill against the original. For SmolVLA, two stages worked: the vision-la
 
 ## How it works
 
-1. **Profile.** Run calibration data through the teacher and find the subspace `V` its activations occupy.
-2. **Restrict.** Project every weight onto it, `W_s = Vᵀ W V`. The student starts as the teacher seen through fewer dimensions, so its layers still fit together.
+1. **Profile.** Run calibration data through the teacher and find the directions `V` its activations actually use.
+2. **Restrict.** Project every weight onto them, `W_s = Vᵀ W V`. The student starts as the teacher seen through fewer dimensions, so its layers still fit together.
 3. **Train.** Learn `V` on the Stiefel manifold, so it stays orthonormal, together with the student's weights, against the teacher's outputs.
 4. **Fold.** Multiply `V` into the weights. What's left is a standard model.
 
-Full method, controls and ablations: [docs/learned_restriction.md](docs/learned_restriction.md).
+New to compression? The [plain-language explainer](docs/explainer.md) assumes no background. The full method, controls and ablations are in [docs/learned_restriction.md](docs/learned_restriction.md).
 
 ## Limits
 
@@ -98,6 +115,7 @@ Full method, controls and ablations: [docs/learned_restriction.md](docs/learned_
 ```bash
 python -m pytest                        # CPU only, no downloads
 python examples/learned_restriction.py  # LRD on a tiny Llama, CPU
+python scripts/make_figures.py          # redraw every figure from docs/results/
 ```
 
 Every run behind these numbers, with its script and Anyscale job command, is in [docs/capacity_audit.md](docs/capacity_audit.md); result summaries are in [docs/results/](docs/results/). Earlier audits that revised past headlines: [docs/init_findings.md](docs/init_findings.md) and [§9 of the LRD write-up](docs/learned_restriction.md).
