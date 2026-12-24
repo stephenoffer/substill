@@ -48,8 +48,9 @@ episodes, and it responds 25.5% faster on a CPU.
 ```
 
 **A better small LLM from the same training.** Llama-160M shrunk 3×: substill beats the usual
-prune-then-distill approach on every run, and beats the subspace choices of SVD-based
-compression methods, each rebuilt in the same pipeline.
+prune-then-distill approach on every run at equal training steps, and beats the subspace choices
+of SVD-based compression methods, each rebuilt in the same pipeline. See
+[how substill compares](comparison.md) with ten other methods.
 
 ```{image} assets/results_llm.png
 :class: only-light
@@ -82,7 +83,7 @@ pip install "substill[llm] @ git+https://github.com/stephenoffer/substill"  # + 
 pip install -e ".[docs]"   # from a clone: + sphinx, furo, myst-parser (to build these docs)
 ```
 
-Requires Python 3.10+ and PyTorch 2.0+.
+Requires Python 3.10+ and PyTorch 2.2+; the `llm` extra needs transformers 4.46+.
 
 ## Quickstart
 
@@ -127,6 +128,7 @@ the headline margin ([§9–§11 of the LRD write-up](learned_restriction.md)), 
 
 guide
 concepts
+comparison
 ```
 
 ```{toctree}

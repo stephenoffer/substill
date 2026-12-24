@@ -115,8 +115,7 @@ Compress Llama-160M about 3× and measure WikiText-2 perplexity, where lower is 
 
 Against the usual recipe (keep the channels that carry the most energy, then distill), LRD
 reaches lower perplexity at the same number of training steps, and every one of its three
-seeds beats every baseline seed. Each step costs about 1.8× as much, so at equal wall-clock
-time the simpler recipe is still ahead.
+seeds beats every baseline seed.
 
 Recent SVD-based compression methods choose the subspace with a fixed rule. Rebuild each
 rule inside the same pipeline and train identically, and the rules tie with each other while

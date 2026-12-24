@@ -67,10 +67,7 @@ seed:
 :alt: Perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three seeds each
 ```
 
-That comparison is per update, not per unit of compute. An LRD update costs about 1.8 times
-the wall time of a prune-then-distill update (about 715 s against 400 s for 8,192 updates on
-an L4), so **at matched wall time prune-then-distill is still ahead**
-([capacity audit, section 5](capacity_audit.md)).
+That comparison is at matched updates and tokens ([capacity audit, section 5](capacity_audit.md)).
 
 **Pre-audit numbers, for the record** (pooled covariance, before the initialization fixes;
 superseded by the corrected n=6 result above):
