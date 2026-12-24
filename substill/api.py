@@ -1,6 +1,6 @@
 """Top-level F-ASD API: profile, capture, TeacherProfile, BranchProfile.
 
-Profile produces a pickle-safe snapshot, capture exposes per-branch hidden
+Profile produces a snapshot saved without pickle, capture exposes per-branch hidden
 states, and :class:`F_ASDLoss` plugs into the user's training loop.
 """
 
@@ -9,7 +9,7 @@ from __future__ import annotations
 import itertools
 import pickle
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Literal
@@ -18,16 +18,19 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from .autodetect import BranchSpec, autodetect_branches
+from .autodetect import BranchSpec, Mode, autodetect_branches
 from .profiling.activation_capture import (
     BranchCaptureEngine,
     BranchHiddenCapture,
 )
-from .profiling.behavioral_rank import choose_behavioral_rank
+from .profiling.behavioral_rank import Search, choose_behavioral_rank
 from .profiling.token_weighting import Method as WeightMethod
 from .profiling.token_weighting import compute_weights
 from .util.batches import logits_of, run, to_device
 from .util.device import eval_mode, resolve_device
+from .util.validation import check_choice
+
+PCABackend = Literal["auto", "exact", "randomized", "oja"]
 
 # -- BranchProfile / TeacherProfile ------------------------------------
 
@@ -92,7 +95,7 @@ class TeacherProfile:
             payload = torch.load(path, map_location="cpu", weights_only=True)
         except pickle.UnpicklingError as e:
             raise ValueError(
-                f"{path} is not a substill profile file. Profiles saved before substill 0.6 "
+                f"{path} is not a substill profile file. Profiles saved before substill 0.5 "
                 f"were pickles, which can run code when loaded, so they are no longer read; "
                 f"re-run substill.profile() and save the result again."
             ) from e
@@ -155,17 +158,17 @@ def _variance_rank(eigvals: Tensor, threshold: float = 0.95) -> int:
 
 def profile(
     model: nn.Module,
-    dataloader,
+    dataloader: Iterable,
     *,
     branches: Sequence[BranchSpec] | None = None,
-    mode: Literal["branch", "residual"] = "branch",
+    mode: Mode = "branch",
     rank_tol: float = 0.02,
     token_weighting: WeightMethod = "entropy",
     variance_threshold: float = 0.95,
     max_rank: int | None = None,
     min_rank: int = 1,
-    search: Literal["bisect", "linear"] = "bisect",
-    pca_backend: Literal["auto", "exact", "randomized", "oja"] = "auto",
+    search: Search = "bisect",
+    pca_backend: PCABackend = "auto",
     n_calib_batches: int | None = None,
     behavioral_calib_batches: int | None = None,
     device: str | torch.device | None = None,
@@ -191,7 +194,8 @@ def profile(
     token_weighting
         One of ``"uniform"``, ``"entropy"``, ``"disagreement"``,
         ``"completion"``. Applied only to the behavioral-rank scoring
-        step; PCA accumulation is always uniform across tokens.
+        step; PCA accumulation is always uniform across tokens. The last two need
+        inputs ``profile`` doesn't have, so they warn and weight tokens uniformly.
     pca_backend
         Kept for compatibility. The profile always computes the exact covariance from the
         streamed sums (``"auto"`` and ``"exact"`` are silent; other values warn). For a
@@ -203,6 +207,18 @@ def profile(
         Max batches used for the rank-picking forward passes. Smaller
         than ``n_calib_batches`` is fine; default takes up to 8.
     """
+    check_choice("mode", mode, Mode)
+    check_choice("search", search, Search)
+    check_choice("pca_backend", pca_backend, PCABackend)
+    if token_weighting is not None:
+        check_choice("token_weighting", token_weighting, WeightMethod)
+    if token_weighting in ("disagreement", "completion"):
+        warnings.warn(
+            f"profile() can't compute {token_weighting!r} weights (they need student logits or "
+            f"prompt lengths); tokens are weighted uniformly.",
+            UserWarning,
+            stacklevel=2,
+        )
     device = resolve_device(model, device)
     with eval_mode(model):  # measuring only: the caller's model keeps its mode
         if pca_backend not in ("auto", "exact"):

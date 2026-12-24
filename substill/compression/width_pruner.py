@@ -23,7 +23,14 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+from ..util.validation import check_choice
+
+if TYPE_CHECKING:  # needed only for annotations
+    from transformers import PretrainedConfig
+
+    from ..api import TeacherProfile
 
 DepthPolicy = Literal["keep", "contiguous_tail", "contiguous_middle"]
 
@@ -97,9 +104,9 @@ def _branch_rank_by_kind(
 
 
 def profile_to_student_config(
-    profile,
+    profile: TeacherProfile,
     *,
-    teacher_config,
+    teacher_config: PretrainedConfig,
     arch_multiplier: float = 1.0,
     head_multiple: int | None = None,
     preserve_head_dim: bool = True,
@@ -150,7 +157,7 @@ def profile_to_student_config(
         ``"keep"`` preserves the teacher's layer count. Otherwise
         ``depth_keep`` is the target layer count; ``"contiguous_tail"``
         drops from the end, ``"contiguous_middle"`` drops from the
-        middle.
+        middle (:func:`substill.build_student` can't absorb weights for that one).
     depth_keep
         Target ``num_hidden_layers`` when ``depth_policy != "keep"``.
     rank_map
@@ -161,6 +168,7 @@ def profile_to_student_config(
         and ``arch_multiplier`` is set to 1.0 (the rank-map already encodes
         the budget; further scaling would corrupt it).
     """
+    check_choice("depth_policy", depth_policy, DepthPolicy)
     branches = list(profile.branches if hasattr(profile, "branches") else profile)
     if arch_multiplier <= 0:
         raise ValueError(f"arch_multiplier must be > 0, got {arch_multiplier}")
@@ -251,9 +259,10 @@ def profile_to_student_config(
             kv_heads -= 1
 
     # Depth.
-    if depth_policy == "keep" or depth_keep is None:
-        num_layers = t_layers
-    else:
+    num_layers = t_layers
+    if depth_policy != "keep":
+        if depth_keep is None:
+            raise ValueError(f"depth_policy={depth_policy!r} needs depth_keep, the layer count")
         num_layers = int(max(1, min(depth_keep, t_layers)))
 
     return StudentConfig(
@@ -266,7 +275,7 @@ def profile_to_student_config(
 
 
 def plan_progressive_stages(
-    teacher_config,
+    teacher_config: PretrainedConfig,
     target: StudentConfig,
     *,
     max_single_step: float = 3.0,

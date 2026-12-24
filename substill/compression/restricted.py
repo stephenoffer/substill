@@ -632,6 +632,7 @@ class RestrictedLlama(nn.Module):
         h = functional_call(
             self.skeleton.model,
             self.restricted_params(),
+            args=(),  # required before torch 2.6
             kwargs={"inputs_embeds": emb, "attention_mask": attention_mask},
         ).last_hidden_state
         logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
@@ -684,6 +685,7 @@ class RestrictedLlama(nn.Module):
             out = functional_call(
                 self.skeleton.model,
                 params,
+                args=(),
                 kwargs={"inputs_embeds": emb, "attention_mask": attention_mask},
             )
         finally:
@@ -798,7 +800,7 @@ class RestrictedLlama(nn.Module):
     def fold(self):
         """Return a plain model of the teacher's class with weights ``V^T W_T V (+ D)``.
 
-        Function-identical to this module (pinned by `tests/test_restricted.py`), with a
+        Function-identical to this module (pinned by `tests/compression/test_restricted.py`), with a
         normal parameter set that inference serves with zero overhead.
         """
         t = self.teacher[0]

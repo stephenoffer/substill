@@ -1,6 +1,6 @@
 # Testing capacity after distillation
 
-These experimental PyTorch functions are opt-in. They change the student computation. A learned initialization alone cannot enlarge the set of functions a fixed student can represent. Neither experiment changes the default compression pipeline.
+These experimental PyTorch functions live in `substill.experimental` and are opt-in; they may change in any release. They change the student computation. A learned initialization alone cannot enlarge the set of functions a fixed student can represent. Neither experiment changes the default compression pipeline.
 
 ## Causal language models
 
@@ -8,7 +8,7 @@ For an unpadded batch of independent documents, pair the final student state at 
 
 ```python
 import torch
-from substill.compression.prefix import prefix_design, fit_prefix, prefix_step
+from substill.experimental import fit_prefix, prefix_design, prefix_step
 
 # ids [B,T], hidden [B,T,D], student_logits and teacher_logits [B,T,V].
 # Both models must be causal and must use the same vocabulary and prefix.
@@ -51,7 +51,7 @@ The reference batch implementation allocates O(B T² F) auxiliary memory for F f
 Keep the teacher's GQA groups, head dimension, attention mask, positional encoding and output shape. Fund more query routes by replacing Q with two linear maps before rotary embedding. For a linear layer with a bias-free query and no output bias, collect X at the input to Q on calibration trajectories.
 
 ```python
-from substill.compression.capacity import route_budget, synthesize_routes
+from substill.experimental import route_budget, synthesize_routes
 
 plan = route_budget(720, 64, 10, 15, key_length=177)
 X = hidden_before_q.flatten(0, -2).float()

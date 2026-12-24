@@ -1,12 +1,15 @@
 """One way to handle the batches and outputs a training or calibration loop meets.
 
-Loaders hand over a dict (``{"input_ids": ..., "attention_mask": ..., "labels": ...}``), a
-bare tensor of token ids, or a tuple such as a ``TensorDataset`` row ``(input_ids,
-attention_mask)``. Models return an HF output with ``.logits``, a tensor, or a tuple. These
-helpers give every caller the same answer for each shape.
+Loaders hand over a mapping (``{"input_ids": ..., "attention_mask": ..., "labels": ...}``: a
+dict or a Hugging Face ``BatchEncoding``), a bare tensor of token ids, or a tuple such as a
+``TensorDataset`` row ``(input_ids, attention_mask)``. Models return an HF output with
+``.logits``, a tensor, or a tuple. These helpers give every caller the same answer for each
+shape.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 import torch.nn.functional as F
 from torch import Tensor
@@ -15,8 +18,8 @@ IGNORE_INDEX = -100
 
 
 def to_device(batch, device):
-    """Move every tensor in a dict, tuple/list or bare-tensor batch to ``device``."""
-    if isinstance(batch, dict):
+    """Move a batch's tensors to ``device``. Any mapping comes back as a plain dict."""
+    if isinstance(batch, Mapping):
         return {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
     if isinstance(batch, (tuple, list)):
         return tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
@@ -40,7 +43,7 @@ def run(model, batch):
     models disagree on positional order (GPT-2's second argument is ``past_key_values``).
     Later items, and a second item that isn't a mask (``(images, labels)``), are not passed.
     """
-    if isinstance(batch, dict):
+    if isinstance(batch, Mapping):
         return model(**batch)
     if isinstance(batch, (tuple, list)):
         mask = _tuple_mask(batch)
@@ -66,7 +69,7 @@ def labels_of(batch) -> Tensor | None:
     positions the ``attention_mask`` marks as padding are ignored. A tuple's first item and a
     bare tensor are token ids. Returns ``None`` when the batch holds no token ids.
     """
-    if isinstance(batch, dict):
+    if isinstance(batch, Mapping):
         if "labels" in batch:
             return batch["labels"]
         ids = batch.get("input_ids")

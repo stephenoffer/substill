@@ -28,7 +28,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 import torch.nn as nn
@@ -38,6 +38,10 @@ from torch.nn import functional as F
 from ..losses.generative_kd import skew_kl
 from ..util.batches import logits_of, run, to_device
 from ..util.device import resolve_device
+from ..util.validation import check_choice
+
+if TYPE_CHECKING:  # needed only for annotations
+    from ..api import TeacherProfile
 
 Scheme = Literal["awq", "minmax"]
 
@@ -62,6 +66,12 @@ def _per_channel_magnitude(branch_profile) -> Tensor | None:
     return (V_k.pow(2) * eig_k.unsqueeze(0)).sum(dim=1).sqrt()
 
 
+def check_bits(bits: int) -> None:
+    """Raise unless ``bits`` is a supported weight precision."""
+    if not 2 <= bits <= 8:
+        raise ValueError(f"bits must be in [2, 8], got {bits}")
+
+
 def _group_fake_quant(W: Tensor, bits: int, group_size: int) -> Tensor:
     """Per-group symmetric fake-quantize with straight-through estimator.
 
@@ -73,8 +83,7 @@ def _group_fake_quant(W: Tensor, bits: int, group_size: int) -> Tensor:
     and ``qad_finetune`` would only update bias / protected / LN, leaving the
     99% quantized bulk inert.
     """
-    if bits < 2 or bits > 8:
-        raise ValueError(f"bits must be in [2, 8], got {bits}")
+    check_bits(bits)
     if group_size < 1:
         raise ValueError(f"group_size must be >= 1, got {group_size}")
     qmax = (1 << (bits - 1)) - 1
@@ -204,7 +213,7 @@ def _find_matching_branch(profile, module_path: str):
 
 def quantize_student(
     student: nn.Module,
-    profile=None,
+    profile: TeacherProfile | None = None,
     *,
     scheme: Scheme = "awq",
     bits: int = 4,
@@ -216,6 +225,12 @@ def quantize_student(
 
     Returns a :class:`QuantizationReport` summarizing what was done.
     """
+    check_choice("scheme", scheme, Scheme)
+    check_bits(bits)
+    if group_size < 1:
+        raise ValueError(f"group_size must be >= 1, got {group_size}")
+    if not 0.0 <= protect_fraction <= 1.0:
+        raise ValueError(f"protect_fraction must be in [0, 1], got {protect_fraction}")
     skip_set = set(skip_names)
     report = QuantizationReport()
 
@@ -320,7 +335,7 @@ def _set_submodule(root: nn.Module, path: str, new_module: nn.Module) -> None:
 def qad_finetune(
     student: nn.Module,
     teacher: nn.Module,
-    loader,
+    loader: Iterable,
     *,
     steps: int = 500,
     lr: float = 5e-6,

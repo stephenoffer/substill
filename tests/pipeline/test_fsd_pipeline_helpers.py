@@ -1,4 +1,4 @@
-"""Tests for the FSD trainer helpers (`scripts/distill_llama32_fsd.py`).
+"""Tests for the FSD trainer helpers (`scripts/archive/fsd/distill_llama32_fsd.py`).
 
 These cover the integration layer — the helpers that compose the per-pillar
 modules into a working pipeline. We test them against tiny synthetic models

@@ -90,8 +90,8 @@ def compute_weights(
     student_logits: Tensor | None = None,
     prompt_lens: Tensor | None = None,
     shape: tuple[int, ...] | None = None,
-    device=None,
-    dtype=torch.float32,
+    device: str | torch.device | None = None,
+    dtype: torch.dtype = torch.float32,
     normalize: bool = True,
 ) -> Tensor:
     """Dispatcher. Returns a ``(B, T)`` weight grid.

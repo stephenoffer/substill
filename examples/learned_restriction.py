@@ -17,6 +17,8 @@ Run:
 
 from __future__ import annotations
 
+import logging
+
 import torch
 from transformers import LlamaConfig, LlamaForCausalLM
 from transformers import logging as hf_logging
@@ -51,6 +53,8 @@ def count_params(model: torch.nn.Module) -> int:
 
 
 def main() -> None:
+    logging.basicConfig()
+    logging.getLogger("substill").setLevel(logging.INFO)  # show training progress
     teacher = toy_teacher()
     train = random_batches(8)
 

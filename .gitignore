@@ -16,6 +16,9 @@ venv/
 *.log
 .DS_Store
 
+# Local Claude Code settings and worktrees
+.claude/
+
 # Experiment outputs (regenerable; not committed).
 /runs/
 

@@ -16,9 +16,9 @@ One call trains a student against its teacher for ``total_steps`` steps:
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Iterable, Iterator
-from typing import Literal
 
 import torch
 import torch.nn as nn
@@ -28,17 +28,19 @@ from torch.nn import functional as F
 from ..api import DistillResult, TeacherProfile, capture
 from ..api import profile as profile_fn
 from ..autodetect import BranchSpec
-from ..compression.quantization import qad_finetune, quantize_student
-from ..losses.generative_kd import kd_loss
+from ..compression.diff_rank import RankBudgetController
+from ..compression.quantization import check_bits, qad_finetune, quantize_student
+from ..losses.generative_kd import KDLoss, kd_loss
 from ..losses.subspace import F_ASDLoss, Objective, Schedule, default_schedule
 from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
 from ..util.device import resolve_device
+from ..util.validation import check_choice
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
 from .reabsorb import reabsorb_gpt2
 from .teacher_correction import correct_teacher
 
-KD = Literal["forward_kl", "reverse_kl", "skew_kl"]
+logger = logging.getLogger(__name__)
 
 
 def distill(
@@ -50,7 +52,7 @@ def distill(
     val_loader: Iterable | None = None,
     schedule: Schedule | None = None,
     loss_objective: Objective | None = None,
-    generative_kd: KD = "skew_kl",
+    generative_kd: KDLoss = "skew_kl",
     alpha: float = 1.0,
     beta: float = 0.5,
     delta: float = 1.0,
@@ -64,8 +66,8 @@ def distill(
     qad_steps: int = 500,
     total_steps: int = 200,
     lr: float = 5e-5,
-    optimizer=None,
-    rank_controller=None,
+    optimizer: torch.optim.Optimizer | None = None,
+    rank_controller: RankBudgetController | None = None,
     rank_anneal: float = 0.97,
     grad_clip: float | None = 1.0,
     log_every: int = 50,
@@ -117,7 +119,8 @@ def distill(
         A differentiable rank controller whose budget penalty joins the loss; its gate
         temperature is annealed by ``rank_anneal`` every evaluation interval.
     log_every
-        Print a progress line every ``log_every`` steps (0 is silent).
+        Log progress every ``log_every`` steps (0 never does) at ``INFO`` level on the
+        ``substill`` logger, which Python hides until you configure :mod:`logging`.
     device
         Where to train; ``None`` keeps the teacher where it is and moves the student there.
     fold_after_frac
@@ -136,6 +139,16 @@ def distill(
             f"reabsorb_every_steps re-absorbs GPT-2 students only; {type(student).__name__} "
             f"is not one."
         )
+    # Check options before any slow work: teacher correction and profiling come first.
+    kd_loss(generative_kd)
+    if loss_objective is not None:
+        check_choice("loss_objective", loss_objective, Objective)
+    if total_steps < 0:
+        raise ValueError(f"total_steps must be >= 0, got {total_steps}")
+    if not temperature > 0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    if quantize:
+        check_bits(quantize_bits)
     device = resolve_device(teacher, device)  # None: where the teacher already is
     resolve_device(student, device)
     teacher.eval()
@@ -221,10 +234,7 @@ def distill(
                 history.append(
                     {**record, "stage": "nan_abort", "consecutive_trips": nonfinite_in_a_row}
                 )
-                print(
-                    f"[substill.distill] nan_abort step={step} after 2 nonfinite losses",
-                    flush=True,
-                )
+                logger.warning("stopped at step %d: two non-finite losses in a row", step)
                 break
             _halve_lr(optimizer, scheduler)
             history.append(
@@ -256,13 +266,16 @@ def distill(
         history.append(
             {"step": step, "frac": frac, "source": source, **losses, "total_loss": total_loss}
         )
-        # Flushed, so progress shows up in streamed job logs (e.g. Anyscale).
         if log_every > 0 and (step % log_every == 0 or step == total_steps - 1):
-            print(
-                f"[substill.distill] step={step}/{total_steps} frac={frac:.2f} "
-                f"src={source} task={losses['task_loss']:.3f} sub={losses['sub_loss']:.3f} "
-                f"kd={losses['kd_loss']:.3f} total={total_loss:.3f}",
-                flush=True,
+            logger.info(
+                "step %d/%d source=%s task=%.3f sub=%.3f kd=%.3f total=%.3f",
+                step,
+                total_steps,
+                source,
+                losses["task_loss"],
+                losses["sub_loss"],
+                losses["kd_loss"],
+                total_loss,
             )
 
         # Fold once Procrustes, which is rotation-invariant inside the subspace, leads.
@@ -285,6 +298,7 @@ def distill(
                     history.append({"stage": "profile_refresh", "step": step})
                 except Exception as e:
                     history.append({"stage": "profile_refresh_failed", "error": str(e)})
+                    logger.warning("profile refresh failed at step %d: %s", step, e)
             refreshed = True
 
         if on_policy and step % max(1, on_policy_batch_size * 2) == 0:
@@ -303,15 +317,11 @@ def distill(
                 )
                 loss_fn.refresh_from_profile(new_profile)
                 profile = new_profile
-                print(
-                    f"[substill.distill] reabsorb step={step} frac={frac:.2f} "
-                    f"calib_batches={len(calib)}",
-                    flush=True,
-                )
+                logger.info("re-absorbed the student at step %d", step)
                 history.append({"stage": "reabsorb", "step": step, "frac": frac})
             except Exception as e:
                 history.append({"stage": "reabsorb_failed", "step": step, "error": str(e)})
-                print(f"[substill.distill] reabsorb failed at step {step}: {e}", flush=True)
+                logger.warning("re-absorption failed at step %d: %s", step, e)
 
         if step > 0 and step % eval_every == 0:
             if rank_controller is not None:  # DDR: sharpen the soft gates toward {0, 1}

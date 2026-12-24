@@ -26,15 +26,19 @@ the student's config.
 from __future__ import annotations
 
 import warnings
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 import torch.nn as nn
 from torch import Tensor
 
 from .compression.absorbed_init import absorbed_linear_init
-from .compression.width_pruner import StudentConfig, profile_to_student_config
+from .compression.width_pruner import DepthPolicy, StudentConfig, profile_to_student_config
 from .util.hf import student_like
+from .util.validation import check_choice
+
+if TYPE_CHECKING:  # needed only for annotations
+    from .api import TeacherProfile
 
 Template = Literal["gpt2", "llama", "auto"]
 
@@ -498,21 +502,21 @@ def llama_absorb_targets(teacher, student, profile):
 
 def build_student(
     teacher: nn.Module,
-    profile,
+    profile: TeacherProfile,
     *,
     arch_multiplier: float = 1.0,
     absorbed_init: bool = True,
     template: Template = "auto",
-    depth_policy: str = "keep",
+    depth_policy: DepthPolicy = "keep",
     depth_keep: int | None = None,
     rank_map: dict[str, int] | None = None,
     preserve_head_dim: bool = True,
-):
+) -> nn.Module:
     """Construct a compressed student from a teacher profile.
 
     ``rank_map`` (optional): per-branch rank dict produced by
-    :func:`substill.compression.rank_allocator.allocate_ranks` (not the top-level
-    ``substill.allocate_ranks``, which allocates attention-route ranks). When provided,
+    :func:`substill.compression.rank_allocator.allocate_ranks` (not
+    ``substill.experimental.allocate_ranks``, which allocates attention-route ranks). When provided,
     overrides each branch's stored ``behavioral_rank`` and disables
     ``arch_multiplier`` scaling — the rank-map already encodes the budget (and its
     head geometry, so ``preserve_head_dim`` is ignored).
@@ -525,6 +529,14 @@ def build_student(
     ~7% final PPL at matched parameters; see
     :func:`substill.compression.width_pruner.profile_to_student_config`.
     """
+    check_choice("template", template, Template)
+    check_choice("depth_policy", depth_policy, DepthPolicy)
+    if depth_policy == "contiguous_middle" and absorbed_init:
+        raise NotImplementedError(
+            "depth_policy='contiguous_middle' can't absorb teacher weights: build_student "
+            "always takes the teacher's first layers. Use 'contiguous_tail', or pass "
+            "absorbed_init=False."
+        )
     if template == "auto":
         cls_name = type(teacher).__name__
         if "GPT2" in cls_name:
@@ -547,9 +559,7 @@ def build_student(
     )
     if template == "gpt2":
         return _build_gpt2(teacher, profile, cfg, absorbed_init)
-    if template == "llama":
-        return _build_llama(teacher, profile, cfg, absorbed_init)
-    raise ValueError(f"unknown template: {template!r}")
+    return _build_llama(teacher, profile, cfg, absorbed_init)
 
 
 __all__ = [

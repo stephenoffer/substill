@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.metadata as _md
+import re
+from pathlib import Path
 
 project = "substill"
 author = "substill contributors"
@@ -10,7 +12,8 @@ copyright = "substill contributors"  # noqa: A001 (Sphinx expects this name)
 try:
     release = _md.version("substill")
 except _md.PackageNotFoundError:  # building from a source checkout without install
-    release = "0.5.0"
+    _init = Path(__file__).parents[1] / "substill" / "__init__.py"
+    release = re.search(r'__version__ = "(.+?)"', _init.read_text()).group(1)
 version = release
 
 # -- General -----------------------------------------------------------------

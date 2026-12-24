@@ -30,6 +30,14 @@ class GramRecorder:
     Use as a context manager around calibration forward passes. ``select`` maps a recorded
     input of shape ``(..., n)`` to the rows that count, e.g. dropping padded positions;
     by default every position counts.
+
+    Args:
+        writers: The down-projections to record, one per MLP.
+        select: Optional ``select(module, activation)`` returning the rows to count.
+
+    Attributes:
+        gram: One ``(n, n)`` float64 matrix per writer, or ``None`` before it has run.
+        count: Rows summed per writer.
     """
 
     def __init__(
@@ -69,7 +77,19 @@ class GramRecorder:
 
 @torch.no_grad()
 def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
-    """Indices, ascending, of the ``keep`` units writing the most output energy."""
+    """Indices, ascending, of the ``keep`` units writing the most output energy.
+
+    Args:
+        gram: The ``(n, n)`` Gram matrix of the writer's input, from :class:`GramRecorder`.
+        writer: The down-projection weight, ``(out, n)``.
+        keep: How many units to keep.
+
+    Returns:
+        A ``(keep,)`` tensor of unit indices.
+
+    Raises:
+        ValueError: If ``keep`` is out of range or ``gram`` doesn't match ``writer``.
+    """
     if not 0 < keep <= writer.shape[1] or gram.shape != (writer.shape[1],) * 2:
         raise ValueError("keep must be in [1, width] and gram must be width x width")
     score = gram.diagonal() * writer.to(gram.device, torch.float64).square().sum(0)
@@ -80,8 +100,18 @@ def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
 def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.01) -> Tensor:
     """Down-projection for the kept ``units``: least squares to the full output, ridge to W[:, S].
 
-    ``ridge`` is relative to the mean diagonal of the kept units' Gram block. Returns a
-    ``(out, len(units))`` matrix in the writer's dtype and device.
+    Args:
+        gram: The ``(n, n)`` Gram matrix of the writer's input, from :class:`GramRecorder`.
+        writer: The original down-projection weight, ``(out, n)``.
+        units: Indices of the kept units, from :func:`energy_units`.
+        ridge: Pull toward the kept columns, relative to the mean diagonal of the kept
+            units' Gram block.
+
+    Returns:
+        An ``(out, len(units))`` weight in the writer's dtype and device.
+
+    Raises:
+        ValueError: If ``ridge`` is negative.
     """
     if ridge < 0:
         raise ValueError("ridge must be non-negative")
@@ -99,13 +129,25 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
 def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = None) -> nn.Module:
     """Keep ``units`` of an MLP in place, for gated (gate/up/down) or plain (fc1/fc2) layouts.
 
-    ``writer_weight`` replaces the down-projection (e.g. from `refit_writer`); by default the
-    kept columns are used. Biases on the input side are sliced; the output bias is kept.
+    Biases on the input side are sliced; the output bias is kept.
 
     A Hugging Face model also stores the MLP width in ``model.config.intermediate_size``. Set
     it to the new width after narrowing every layer, or ``from_pretrained`` will reject the
     saved weights. HF configs hold one width for all layers, so narrow them uniformly when the
     model is to be saved that way.
+
+    Args:
+        mlp: The module to narrow. It is modified in place.
+        units: Indices of the units to keep, from :func:`energy_units`.
+        writer_weight: New ``(out, len(units))`` down-projection weight, usually from
+            :func:`refit_writer`. By default the kept columns are used as they are.
+
+    Returns:
+        The same ``mlp``.
+
+    Raises:
+        ValueError: If the layout isn't recognized or ``writer_weight`` has the wrong shape.
+            The module is left unchanged.
     """
     if all(hasattr(mlp, n) for n in ("gate_proj", "up_proj", "down_proj")):
         inputs, out_name = ("gate_proj", "up_proj"), "down_proj"
@@ -115,6 +157,10 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
         raise ValueError("expected gate_proj/up_proj/down_proj or fc1/fc2")
     old = getattr(mlp, out_name)
     ix = units.to(old.weight.device)
+    if writer_weight is not None and writer_weight.shape != (old.out_features, len(ix)):
+        raise ValueError(
+            f"writer_weight must be {(old.out_features, len(ix))}, got {tuple(writer_weight.shape)}"
+        )
     for name in inputs:
         lin = getattr(mlp, name)
         new = nn.Linear(

@@ -13,7 +13,7 @@ basis the builder feeds to :func:`absorbed_linear_init`, plus diagnostics.
 
 Distinction from KQ-SVD (2512.05916): we do NOT compute the best rank-r SVD of the
 operator ``W_Q^T W_K``; we preserve the circuit by *sharing the activation subspace*
-(see papers/novel_mechanism.md §1.2). KQ-SVD owns the operator-SVD-with-bound claim
+(see papers/archive/novel_mechanism.md §1.2). KQ-SVD owns the operator-SVD-with-bound claim
 and is QK-only / KV-cache-only; the OV circuit + weight-side construction here is the
 unclaimed delta.
 

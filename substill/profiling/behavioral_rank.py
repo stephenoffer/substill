@@ -41,6 +41,7 @@ from torch.nn import functional as F
 from ..autodetect import BranchSpec
 from ..util.batches import logits_of, run, to_device
 from ..util.device import eval_mode, resolve_device
+from ..util.validation import check_choice
 
 Search = Literal["bisect", "linear"]
 
@@ -203,6 +204,7 @@ def choose_behavioral_rank(
         ``(rank_tested, kl)`` pairs, in the order they were evaluated,
         for diagnostics.
     """
+    check_choice("search", search, Search)
     if min_rank < 1:
         raise ValueError(f"min_rank must be >= 1, got {min_rank}")
     if basis.dim() != 2:

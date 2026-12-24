@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import warnings
 
-from torch import Tensor
+from torch import Tensor, nn
 from torch.utils.hooks import RemovableHandle
 
 
@@ -29,7 +29,7 @@ def freeze_rows(param: Tensor, rows: Tensor) -> RemovableHandle:
     return param.register_hook(lambda g: g.index_fill(0, rows, 0.0))
 
 
-def freeze_zero_embedding_rows(model) -> RemovableHandle | None:
+def freeze_zero_embedding_rows(model: nn.Module) -> RemovableHandle | None:
     """Apply `freeze_rows` to the input embedding's all-zero rows, warning when there are any.
 
     Returns the hook handle, or ``None`` when the model has no trainable 2-D input embedding

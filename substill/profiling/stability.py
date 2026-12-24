@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 import torch
 from torch import Tensor
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Dataset, Subset
 
 from .activation_capture import ActivationCaptureEngine
 from .svd_analysis import SVDAnalyzer
@@ -46,7 +46,7 @@ class StabilityStats:
 
 def bootstrap_principal_angles(
     teacher: torch.nn.Module,
-    calib_dataset,
+    calib_dataset: Dataset,
     layer_names: Sequence[str],
     *,
     n_boot: int = 5,

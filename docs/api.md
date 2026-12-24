@@ -1,10 +1,15 @@
 # API reference
 
-Everything below is available directly on the top-level `substill` namespace
-(`import substill`).
+Everything below except the last section is available directly on the top-level `substill`
+namespace (`import substill`).
 
 Most users need only the first section. The rest is there for building a custom pipeline,
 where every stage below is public and usable on its own.
+
+**What is stable.** Only names in `substill.__all__` and `substill.vision.__all__` are
+stable. `substill.experimental` may change in any release, and any other submodule can change
+without notice. A renamed or removed stable name keeps working for at least
+one minor release with a `DeprecationWarning`.
 
 ## Learned Restriction Distillation (recommended)
 
@@ -17,6 +22,7 @@ where every stage below is public and usable on its own.
    substill.LearnedRestriction
    substill.LRDConfig
    substill.LRDResult
+   substill.RestrictedGeometry
    substill.plan_restricted_geometry
 ```
 
@@ -31,36 +37,6 @@ where every stage below is public and usable on its own.
    substill.energy_units
    substill.refit_writer
    substill.narrow_mlp
-```
-
-## Attention routes (experimental)
-
-```{eval-rst}
-.. autosummary::
-   :toctree: _autosummary
-   :nosignatures:
-
-   substill.SharedQuery
-   substill.route_budget
-   substill.route_spectrum
-   substill.synthesize_routes
-   substill.allocate_ranks
-   substill.euler_adjoint_metric
-```
-
-## Prefix copy route (experimental)
-
-```{eval-rst}
-.. autosummary::
-   :toctree: _autosummary
-   :nosignatures:
-
-   substill.prefix_design
-   substill.fit_prefix
-   substill.prefix_step
-   substill.preserve_prefix_mass
-   substill.set_prefix_mass
-   substill.sparse_gain
 ```
 
 ## Training guards
@@ -93,6 +69,7 @@ where every stage below is public and usable on its own.
 
    substill.profile
    substill.capture
+   substill.BranchHiddenCapture
    substill.TeacherProfile
    substill.BranchProfile
    substill.BranchSpec
@@ -120,6 +97,7 @@ where every stage below is public and usable on its own.
    substill.plan_progressive_stages
    substill.absorbed_linear_init
    substill.quantize_student
+   substill.QuantizationReport
    substill.qad_finetune
 ```
 
@@ -168,4 +146,43 @@ where every stage below is public and usable on its own.
 
    substill.convert_gpt2_to_factored
    substill.convert_llama_to_factored
+```
+
+## Experimental
+
+These live in `substill.experimental`, which you import explicitly
+(`from substill import experimental`), and may change or disappear in any release. See
+[capacity](capacity.md) for what they do.
+
+### Attention routes
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.experimental.SharedQuery
+   substill.experimental.RouteBudget
+   substill.experimental.RouteSpectrum
+   substill.experimental.route_budget
+   substill.experimental.route_spectrum
+   substill.experimental.synthesize_routes
+   substill.experimental.allocate_ranks
+   substill.experimental.euler_adjoint_metric
+```
+
+### Prefix copy route
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.experimental.PrefixDesign
+   substill.experimental.prefix_design
+   substill.experimental.fit_prefix
+   substill.experimental.prefix_step
+   substill.experimental.preserve_prefix_mass
+   substill.experimental.set_prefix_mass
+   substill.experimental.sparse_gain
 ```

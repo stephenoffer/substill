@@ -1,47 +1,55 @@
 [build-system]
-requires = ["setuptools>=68.0", "wheel"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "substill"
-version = "0.5.0"
-description = "Learned Restriction Distillation (LRD) and activation-subspace compression for LLMs"
+dynamic = ["version"]
+description = "Make LLMs and robot policies smaller and faster: build the small model from the big one's own weights, then distill"
 readme = "README.md"
 requires-python = ">=3.10"
-authors = [{ name = "neural_distill contributors" }]
-license = { text = "MIT" }
-keywords = ["pytorch", "distillation", "compression", "subspace", "stiefel", "llm"]
+authors = [{ name = "substill contributors" }]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["pytorch", "distillation", "compression", "subspace", "stiefel", "llm", "robotics", "vla"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
+# These floors are tested in CI (the "oldest" job); raise both places together.
 dependencies = [
-    "torch>=2.0",
+    "torch>=2.2",
 ]
 
 [project.optional-dependencies]
-llm = ["transformers>=4.30", "datasets>=2.0"]
+llm = ["transformers>=4.46", "datasets>=2.0"]
 vision = ["torchvision"]
-viz = ["matplotlib>=3.7", "tensorboard"]
+viz = ["matplotlib>=3.7"]
 docs = ["sphinx>=7.0", "furo>=2024.1", "myst-parser>=2.0"]
 # The test suite exercises the LLM and vision paths, so dev pulls both in.
 # ruff is pinned so local runs and CI format and lint identically (newer releases also
 # reformat Python code blocks inside Markdown).
-dev = ["pytest>=7.0", "pytest-timeout", "ruff==0.15.4", "transformers>=4.30", "torchvision"]
+dev = ["pytest>=7.0", "pytest-timeout", "ruff==0.15.4", "transformers>=4.46", "torchvision"]
 all = ["substill[llm,vision,viz,docs,dev]"]
 
 [project.urls]
 Homepage = "https://github.com/stephenoffer/substill"
 Documentation = "https://stephenoffer.github.io/substill/"
+Changelog = "https://github.com/stephenoffer/substill/blob/main/CHANGELOG.md"
+Issues = "https://github.com/stephenoffer/substill/issues"
 
 [tool.setuptools.packages.find]
 include = ["substill*", "fasd"]
+
+[tool.setuptools.dynamic]
+version = { attr = "substill.__version__" }
 
 [tool.setuptools.package-data]
 substill = ["py.typed"]

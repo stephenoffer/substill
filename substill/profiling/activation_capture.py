@@ -14,7 +14,7 @@ its output is split into Q/K/V slices for three separate accumulators.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, ItemsView, Iterable, KeysView
 
 import torch
 import torch.nn as nn
@@ -214,6 +214,7 @@ class ActivationCaptureEngine:
         source = self.source
 
         def hook_fn(module, input, output):
+            output = _as_output_tensor(output)
             if source == "delta":
                 x_in = input[0] if isinstance(input, tuple) else input
                 shortcut = self._shortcuts.get(name)
@@ -338,8 +339,6 @@ class BranchCaptureEngine:
                     x = inputs[0]
                     if not isinstance(x, Tensor):
                         continue
-                elif spec.kind == "block.residual":
-                    x = _as_output_tensor(output)
                 else:
                     x = _as_output_tensor(output)
                 sliced = _slice_last(x, spec.slice)
@@ -444,13 +443,13 @@ class BranchHiddenCapture:
     def __contains__(self, name: str) -> bool:
         return name in self._state
 
-    def keys(self):
+    def keys(self) -> KeysView[str]:
         return self._state.keys()
 
-    def values(self):
+    def values(self) -> list[Tensor]:
         return [self._state[b.name] for b in self.branches if b.name in self._state]
 
-    def items(self):
+    def items(self) -> ItemsView[str, Tensor]:
         return self._state.items()
 
 

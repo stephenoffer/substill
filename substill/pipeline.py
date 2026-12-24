@@ -20,17 +20,22 @@ CPSD post-build conversions (all optional, off by default):
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 import torch.nn as nn
 
+from .api import DistillResult, TeacherProfile
 from .api import profile as _profile
-from .builders import build_student, gpt2_absorb_targets, llama_absorb_targets
+from .builders import Template, build_student, gpt2_absorb_targets, llama_absorb_targets
 from .compression.diff_rank import RankBudgetController
 from .compression.factored_linear import (
     GatedFactoredLinear,
     TeacherFactoredLinear,
 )
+from .compression.width_pruner import DepthPolicy
+from .losses.generative_kd import KDLoss
 from .training.distill import distill
 from .util.rr_norm import replace_layernorm_with_rrnorm
 
@@ -53,7 +58,7 @@ def _set_module(root: nn.Module, dotted: str, new: nn.Module) -> None:
 def convert_gpt2_to_factored(
     student: nn.Module,
     teacher: nn.Module,
-    profile,
+    profile: TeacherProfile,
     *,
     edges: tuple[str, ...] = ("attn.c_proj", "mlp.c_proj", "mlp.c_fc", "attn.c_attn"),
     free_core: bool = True,
@@ -98,7 +103,7 @@ def convert_gpt2_to_factored(
 def convert_llama_to_factored(
     student: nn.Module,
     teacher: nn.Module,
-    profile,
+    profile: TeacherProfile,
     *,
     edges: tuple[str, ...] = (
         "self_attn.q_proj",
@@ -184,8 +189,8 @@ class FSDConfig:
     # architecture / compression
     arch_multiplier: float = 1.0
     rank_map: dict | None = None
-    template: str = "auto"
-    depth_policy: str = "keep"
+    template: Template = "auto"
+    depth_policy: DepthPolicy = "keep"
     depth_keep: int | None = None
     absorbed_init: bool = True
     # CPSD post-build options
@@ -211,7 +216,7 @@ class FSDConfig:
     # profiling
     profile_kwargs: dict = field(default_factory=dict)
     # distillation
-    generative_kd: str = "skew_kl"
+    generative_kd: KDLoss = "skew_kl"
     total_steps: int = 200
     lr: float = 5e-5
     distill_kwargs: dict = field(default_factory=dict)
@@ -228,13 +233,14 @@ class FSDPipeline:
         self._calib = None
         self.rank_controller = None  # set by build() when use_diff_rank
 
-    def run_profile(self, calib_loader):
+    def run_profile(self, calib_loader: Iterable) -> TeacherProfile:
+        """Profile the teacher on ``calib_loader``, whose batches are kept in memory."""
         # Materialize so we can reuse the calib batches for CPI covariance capture.
         self._calib = list(calib_loader)
         self.profile = _profile(self.teacher, self._calib, **self.config.profile_kwargs)
         return self.profile
 
-    def build(self):
+    def build(self) -> nn.Module:
         if self.profile is None:
             raise RuntimeError("call run_profile() before build()")
         c = self.config
@@ -292,7 +298,8 @@ class FSDPipeline:
             )
         return self.student
 
-    def train(self, train_loader, **overrides):
+    def train(self, train_loader: Iterable, **overrides: Any) -> DistillResult:
+        """Distill the built student; ``overrides`` are passed to :func:`substill.distill`."""
         if self.student is None:
             raise RuntimeError("call build() before train()")
         c = self.config
@@ -322,7 +329,7 @@ class FSDPipeline:
         kwargs.update(overrides)
         return distill(self.teacher, self.student, train_loader, **kwargs)
 
-    def fold_for_inference(self, *, harden: bool = True):
+    def fold_for_inference(self, *, harden: bool = True) -> dict[str, int]:
         """Collapse all factored/gated edges back to plain ``nn.Linear`` for inference.
 
         Returns the hardened DDR rank-map (edge name -> integer rank) when DDR was
@@ -362,7 +369,10 @@ class FSDPipeline:
             _set_module(self.student, name, mod.fold())
         return rank_map
 
-    def run(self, calib_loader, train_loader, **train_overrides):
+    def run(
+        self, calib_loader: Iterable, train_loader: Iterable, **train_overrides: Any
+    ) -> DistillResult:
+        """Profile, build and train in one call."""
         self.run_profile(calib_loader)
         self.build()
         return self.train(train_loader, **train_overrides)

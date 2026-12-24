@@ -35,8 +35,9 @@ this module:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import torch
 import torch.nn as nn
@@ -44,13 +45,18 @@ from torch import Tensor
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import orthogonal
 
+from ..util.validation import check_choice
 from .procrustes import (
     covariance_calibration,
     norm_calibration,
     procrustes_distance,
 )
 
+if TYPE_CHECKING:  # needed only for annotations
+    from ..api import BranchProfile, TeacherProfile
+
 Objective = Literal["gram", "cka", "procrustes"]
+Projector = Literal["semiortho", "linear"]
 
 
 @dataclass
@@ -60,6 +66,10 @@ class ScheduleStage:
     start_frac: float
     end_frac: float
     weights: dict[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for name in self.weights:
+            check_choice("ScheduleStage weights key", name, Objective)
 
     def contains(self, frac: float) -> bool:
         return self.start_frac <= frac < self.end_frac
@@ -240,17 +250,19 @@ class F_ASDLoss(nn.Module):
 
     def __init__(
         self,
-        profile,
+        profile: TeacherProfile | Sequence[BranchProfile],
         *,
         student_widths: dict[str, int] | None = None,
         objective: Objective = "procrustes",
         schedule: Schedule | None = None,
         normalize_features: bool = True,
-        projector: Literal["semiortho", "linear"] = "semiortho",
+        projector: Projector = "semiortho",
         calibration_lambdas: tuple[float, float] = (0.01, 0.001),
         instability_weights: dict[str, float] | None = None,
     ) -> None:
         super().__init__()
+        check_choice("objective", objective, Objective)
+        check_choice("projector", projector, Projector)
         # Accept TeacherProfile or a raw list of BranchProfile.
         branches = list(profile.branches) if hasattr(profile, "branches") else list(profile)
         if not branches:
@@ -391,7 +403,7 @@ class F_ASDLoss(nn.Module):
 
     # -- runtime mutation: profile refresh ----------------------------
 
-    def refresh_from_profile(self, profile) -> None:
+    def refresh_from_profile(self, profile: TeacherProfile | Sequence[BranchProfile]) -> None:
         """Hot-swap per-branch bases (and ranks, where safe) from a refresh.
 
         For folded branches the student's hidden dim is locked to the old

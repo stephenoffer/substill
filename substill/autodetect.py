@@ -23,6 +23,8 @@ from typing import Literal
 
 import torch.nn as nn
 
+from .util.validation import check_choice
+
 BranchKind = Literal[
     "attn.q",
     "attn.k",
@@ -218,6 +220,7 @@ def autodetect_branches(model: nn.Module, *, mode: Mode = "branch") -> list[Bran
     to :func:`substill.profile(model, loader, branches=[...])` if the model
     is unrecognized.
     """
+    check_choice("mode", mode, Mode)
     errors: list[str] = []
     for family, detector in _DETECTORS:
         try:

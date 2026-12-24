@@ -23,8 +23,8 @@ method to train circuit-preserving low-rank compression factors end-to-end again
 distillation objective, with the per-edge rank learned jointly with that objective.**
 
 Novelty position, formal mechanism, de-risk evidence, and preprint-rewrite guidance live
-in `papers/`: `gap_analysis.md`, `novel_mechanism.md`, `derisk_results.md`,
-`positioning_for_rewrite.md`.
+in `papers/gap_analysis.md` and, under `papers/archive/`, `novel_mechanism.md`,
+`derisk_results.md` and `positioning_for_rewrite.md`.
 
 ## The three coupled components
 

@@ -387,7 +387,7 @@ class GatedFactoredLinear(nn.Module):
     ``stiefel_parameters()``); the gate ``alpha`` trains in the Euclidean group.
 
     This promotes the proven ``GatedCPSDLinear`` pattern from
-    ``tests/test_fsd_cpsd_integration.py`` to a reusable, pipeline-wired module.
+    ``tests/pipeline/test_fsd_cpsd_integration.py`` to a reusable, pipeline-wired module.
 
     Parameters
     ----------

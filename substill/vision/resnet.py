@@ -23,6 +23,7 @@ the FFN intermediate dim. At full width the student reproduces the teacher bit-f
 from __future__ import annotations
 
 import copy
+import logging
 from collections.abc import Iterable
 
 import torch
@@ -31,8 +32,10 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..compression.absorbed_init import absorbed_linear_init
-from ..losses.generative_kd import kd_loss
-from ..util.device import resolve_device
+from ..losses.generative_kd import KDLoss, kd_loss
+from ..util.device import eval_mode, resolve_device
+
+logger = logging.getLogger(__name__)
 
 
 def _is_bottleneck(m: nn.Module) -> bool:
@@ -60,7 +63,7 @@ def channel_variance_scores(
     loader: Iterable,
     *,
     n_batches: int = 8,
-    device=None,
+    device: str | torch.device | None = None,
 ) -> dict[str, dict[str, Tensor]]:
     """Per-channel activation energy for each Bottleneck's ``conv1``/``conv2`` outputs.
 
@@ -69,7 +72,6 @@ def channel_variance_scores(
     the builder selects on). Cheap: a single forward over ``n_batches`` calibration batches.
     """
     device = resolve_device(model, device)
-    model.eval()
     blocks = list(_bottlenecks(model))
     acc: dict[str, dict[str, list]] = {
         name: {"conv1": [0.0, 0], "conv2": [0.0, 0]} for name, _ in blocks
@@ -88,20 +90,21 @@ def channel_variance_scores(
             )
         )
     try:
-        for bi, batch in enumerate(loader):
-            if bi >= n_batches:
-                break
-            x = batch[0] if isinstance(batch, (tuple, list)) else batch
-            model(x.to(device))
-            for name, _ in blocks:
-                for key in ("conv1", "conv2"):
-                    a = caps[name].get(key)
-                    if a is None:
-                        continue
-                    # sum of squares per channel over (B, H, W)
-                    s = (a.float() ** 2).sum(dim=(0, 2, 3))
-                    acc[name][key][0] = acc[name][key][0] + s
-                    acc[name][key][1] += a.shape[0] * a.shape[2] * a.shape[3]
+        with eval_mode(model):  # measuring only: the caller's model keeps its mode
+            for bi, batch in enumerate(loader):
+                if bi >= n_batches:
+                    break
+                x = batch[0] if isinstance(batch, (tuple, list)) else batch
+                model(x.to(device))
+                for name, _ in blocks:
+                    for key in ("conv1", "conv2"):
+                        a = caps[name].get(key)
+                        if a is None:
+                            continue
+                        # sum of squares per channel over (B, H, W)
+                        s = (a.float() ** 2).sum(dim=(0, 2, 3))
+                        acc[name][key][0] = acc[name][key][0] + s
+                        acc[name][key][1] += a.shape[0] * a.shape[2] * a.shape[3]
     finally:
         for h in hooks:
             h.remove()
@@ -222,19 +225,23 @@ def _classifier_logits(out) -> Tensor:
 
 @torch.no_grad()
 def top1_accuracy(
-    model: nn.Module, loader: Iterable, *, device=None, max_batches: int | None = None
+    model: nn.Module,
+    loader: Iterable,
+    *,
+    device: str | torch.device | None = None,
+    max_batches: int | None = None,
 ) -> float:
     """Compute top-1 classification accuracy of ``model`` over ``loader``."""
     device = resolve_device(model, device)
-    model.eval()
     correct = total = 0
-    for bi, batch in enumerate(loader):
-        if max_batches is not None and bi >= max_batches:
-            break
-        x, y = batch[0].to(device), batch[1].to(device)
-        pred = _classifier_logits(model(x)).argmax(dim=-1)
-        correct += int((pred == y).sum().item())
-        total += y.numel()
+    with eval_mode(model):
+        for bi, batch in enumerate(loader):
+            if max_batches is not None and bi >= max_batches:
+                break
+            x, y = batch[0].to(device), batch[1].to(device)
+            pred = _classifier_logits(model(x)).argmax(dim=-1)
+            correct += int((pred == y).sum().item())
+            total += y.numel()
     return correct / max(1, total)
 
 
@@ -246,10 +253,10 @@ def distill_classifier(
     total_steps: int = 200,
     lr: float = 1e-3,
     temperature: float = 4.0,
-    generative_kd: str = "forward_kl",
+    generative_kd: KDLoss = "forward_kl",
     ce_weight: float = 0.1,
     val_loader: Iterable | None = None,
-    device=None,
+    device: str | torch.device | None = None,
     log_every: int = 50,
 ) -> dict:
     """Distil a classifier student from a (frozen) teacher on class logits.
@@ -290,10 +297,7 @@ def distill_classifier(
             opt.step()
             history.append({"step": step, "kd": float(kd.item()), "ce": float(ce.item())})
             if log_every and step % log_every == 0:
-                print(
-                    f"[substill.vision] step={step}/{total_steps} kd={float(kd.item()):.4f}",
-                    flush=True,
-                )
+                logger.info("step %d/%d kd=%.4f", step, total_steps, float(kd.item()))
             step += 1
         if step == start:
             raise ValueError("train_loader yielded no batches")

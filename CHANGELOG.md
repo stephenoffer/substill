@@ -1,0 +1,73 @@
+# Changelog
+
+## 0.5.0 (unreleased)
+
+### Added
+
+- A comparison page, [docs/comparison.md](docs/comparison.md).
+- MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
+  `refit_writer`, `narrow_mlp`.
+- `substill.experimental`, for tools that may change in any release: shared-query attention routes
+  and a prefix copy route
+  ([docs/capacity.md](docs/capacity.md)).
+- `freeze_zero_embedding_rows`, applied automatically in training. Llama-160M's BOS row is all
+  zero, and training on it could send a 1e34 gradient through RMSNorm.
+- The result types `RestrictedGeometry`, `BranchHiddenCapture` and `QuantizationReport` can be imported from `substill`.
+- A `vision` extra for torchvision, and a `py.typed` marker.
+- Learned Restriction Distillation (LRD) honours `attention_mask` in calibration and training.
+
+### Changed
+
+- LRD's default learning rate is 3e-4 (was 1e-3), for about 10% lower perplexity.
+- A student has its teacher's class and keeps every setting that isn't a size. A Mistral teacher
+  gives a `MistralForCausalLM`; it used to give a `LlamaForCausalLM`.
+- `device=None` is the default everywhere and means "where the model already is". A model
+  dispatched with `device_map` is never moved.
+- LRD needs less GPU memory with a bf16 teacher, so students above 1B parameters fit on one GPU.
+- LRD raises `NotImplementedError` for teachers it can't restrict correctly: Gemma, Qwen3-style
+  q/k norms, and a `head_dim` that doesn't tile `hidden_size`.
+- Progress goes to the `substill` logger at `INFO` level instead of being printed, so it is hidden
+  until you configure `logging`. The README quickstart shows how.
+- Unknown option names and out-of-range values raise `ValueError` up front. Several used to be
+  ignored: `basis_pool`, `loss_objective`, `mode`, `search`, `token_weighting`, `depth_policy`,
+  `scheme`, `bits` and a zero `temperature`.
+- `build_student(depth_policy="contiguous_middle")` raises `NotImplementedError` unless
+  `absorbed_init=False`. It used to keep the teacher's first layers, as `"contiguous_tail"` does.
+- Requires PyTorch 2.2+ and, for LLMs, transformers 4.46+. The lower versions declared before
+  did not work.
+
+### Removed
+
+- `distill()` options that never affected training as intended: `cache_teacher_features`,
+  `progressive_stages`, `instability_downweight`, `contrastive_weight`, `contrastive_margin`,
+  `reabsorb_template`. Delete them from your calls.
+- `substill.arch`. To profile an architecture that isn't detected, pass
+  `profile(branches=[...])` or call `register_detector`.
+- The `omegaconf` and `tqdm` dependencies. A plain install needs only PyTorch.
+
+### Fixed
+
+- LRD students of Llama-3.x teachers lost the teacher's RoPE scaling.
+- LRD failed on PyTorch older than 2.6 (`functional_call() missing 1 required positional
+  argument`).
+- LRD, `profile()` and `distill()` crashed on the `BatchEncoding` batches that Hugging Face
+  tokenizers and collators return.
+- LRD given a generator skipped its calibration batches in training, and failed if it held no more
+  than that.
+- `narrow_mlp` checks `writer_weight` first, so a wrong shape no longer leaves the MLP half
+  narrowed.
+- The `substill.vision` scoring helpers left the model in eval mode.
+- Padding was counted in labels and perplexity, and tuple batches trained with no task loss.
+- `distill()` never put the student in train mode.
+- `quantize_student` failed on bf16 and fp16 models with biased linear layers.
+
+### Security
+
+- `TeacherProfile` files no longer use pickle, so loading one can't run code. Files saved by
+  older versions raise a `ValueError`; run `profile()` again to replace them.
+
+## 0.4.0
+
+- Renamed the package from `fasd` to `substill`. `import fasd` still works, with a
+  `DeprecationWarning`.
+- Added Learned Restriction Distillation and the documentation site.

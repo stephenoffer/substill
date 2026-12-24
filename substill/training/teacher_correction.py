@@ -11,6 +11,8 @@ Not called by default. The driver enables it when
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import torch
 import torch.nn as nn
 
@@ -20,7 +22,7 @@ from ..util.device import resolve_device
 
 def correct_teacher(
     teacher: nn.Module,
-    loader,
+    loader: Iterable,
     *,
     steps: int = 500,
     lr: float = 5e-6,

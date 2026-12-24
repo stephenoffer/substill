@@ -76,7 +76,7 @@ Four findings worth keeping, all counter to the intuition that motivated this:
    applied ``ln_f`` to it again, so every graft target was a distribution the teacher never
    produces. With correct targets the two are **tied**. Graft is not harmful, just
    3x slower for nothing.
-   Pinned by ``tests/test_seq_absorb.py::test_graft_targets_are_not_double_normalized``.
+   Pinned by ``tests/compression/test_seq_absorb.py::test_graft_targets_are_not_double_normalized``.
 
 4. **What absorbed init carries is weight *alignment*, not spectrum**
    (``scripts/analysis/why_absorbed.py``, n=3). Permuting each block matrix's rows and columns
@@ -682,7 +682,7 @@ def sequential_absorb_gpt2(
         H = [torch.cat([hb[li] for hb in H], 0) for li in range(len(H[0]))]
         ids_all = torch.cat([b["input_ids"] for b in calib], 0).to(device)
         # `hidden_states[-1]` is ln_f(block_{L-1}(...)), NOT the last block's raw output
-        # -- see tests/test_seq_absorb.py::test_hidden_states_last_is_post_final_norm.
+        # -- see tests/compression/test_seq_absorb.py::test_hidden_states_last_is_post_final_norm.
         # H[0..L-1] are genuine pre-block states; H[L] is already normalized. Passing it
         # through ln_f again (as `_teacher_logprobs` and `_fit_ln_f` used to) applies the
         # norm twice and corrupts every target derived from it.

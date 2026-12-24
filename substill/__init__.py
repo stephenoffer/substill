@@ -37,6 +37,9 @@ optionally trains circuit-preserving factors on the Stiefel manifold::
 The lower-level stages — :func:`profile`, :func:`build_student`, :func:`distill`, and
 the basis-invariant :class:`F_ASDLoss` — remain public for custom pipelines.
 
+Unstable tools live in :mod:`substill.experimental`, and ResNet support in
+:mod:`substill.vision`; import either explicitly.
+
 Name disambiguation: this F-ASD is unrelated to Adversarial Score Distillation or
 Adversarial Self-Distillation, which share the "ASD" acronym in recent literature.
 """
@@ -60,24 +63,8 @@ from .autodetect import (
 )
 from .builders import build_student
 from .compression.absorbed_init import absorbed_linear_init
-from .compression.capacity import (
-    SharedQuery,
-    allocate_ranks,
-    euler_adjoint_metric,
-    route_budget,
-    route_spectrum,
-    synthesize_routes,
-)
 from .compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
-from .compression.prefix import (
-    fit_prefix,
-    prefix_design,
-    prefix_step,
-    preserve_prefix_mass,
-    set_prefix_mass,
-    sparse_gain,
-)
-from .compression.quantization import qad_finetune, quantize_student
+from .compression.quantization import QuantizationReport, qad_finetune, quantize_student
 from .compression.width_pruner import (
     StudentConfig,
     plan_progressive_stages,
@@ -102,6 +89,7 @@ from .lrd import (
     LearnedRestriction,
     LRDConfig,
     LRDResult,
+    RestrictedGeometry,
     learned_restriction_distill,
     plan_restricted_geometry,
 )
@@ -111,6 +99,7 @@ from .pipeline import (
     convert_gpt2_to_factored,
     convert_llama_to_factored,
 )
+from .profiling.activation_capture import BranchHiddenCapture
 from .profiling.behavioral_rank import choose_behavioral_rank
 from .profiling.stability import (
     StabilityStats,
@@ -135,26 +124,13 @@ __all__ = [
     "LearnedRestriction",
     "LRDConfig",
     "LRDResult",
+    "RestrictedGeometry",
     "plan_restricted_geometry",
     # --- MLP width: energy-ranked narrowing with a refitted down-projection (LLMs, VLAs) ---
     "GramRecorder",
     "energy_units",
     "refit_writer",
     "narrow_mlp",
-    # --- Attention routes at a fixed budget, fitted to a final-output metric (VLA experts) ---
-    "SharedQuery",
-    "route_budget",
-    "route_spectrum",
-    "synthesize_routes",
-    "allocate_ranks",
-    "euler_adjoint_metric",
-    # --- Prefix copy route: an opt-in output correction for undertrained students ---
-    "prefix_design",
-    "fit_prefix",
-    "prefix_step",
-    "preserve_prefix_mass",
-    "set_prefix_mass",
-    "sparse_gain",
     # --- Training guards ---
     "freeze_zero_embedding_rows",
     # --- FSD/CPSD pipeline (earlier method; numbers superseded, see docs/init_findings.md) ---
@@ -163,6 +139,7 @@ __all__ = [
     # --- Profiling: measure the teacher's branch subspaces ---
     "profile",
     "capture",
+    "BranchHiddenCapture",
     "BranchProfile",
     "TeacherProfile",
     "BranchSpec",
@@ -182,6 +159,7 @@ __all__ = [
     "plan_progressive_stages",
     "absorbed_linear_init",
     "quantize_student",
+    "QuantizationReport",
     "qad_finetune",
     # --- Losses & schedules ---
     "F_ASDLoss",

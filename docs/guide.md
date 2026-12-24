@@ -26,6 +26,19 @@ student = result.student            # folded, plain model of the teacher's class
 per-step `history`, the `final_kd` loss, and `max_principal_angle`, which tells you how
 far `V` rotated away from its PCA initialization.
 
+Batches can be dicts or the `BatchEncoding` a Hugging Face tokenizer returns, `(input_ids,
+attention_mask)` tuples, or plain tensors of token ids.
+
+To watch training, set `log_every` in the config and turn on the `substill` logger, which is
+quiet by default:
+
+```python
+import logging
+
+logging.basicConfig()
+logging.getLogger("substill").setLevel(logging.INFO)
+```
+
 ### Phase by phase
 
 Drive the phases yourself when you want to inspect or checkpoint between them:

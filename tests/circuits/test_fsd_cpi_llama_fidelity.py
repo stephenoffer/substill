@@ -114,7 +114,7 @@ def test_qk_ropeaware_basis_commutes_disjoint_does_not_on_real_llama():
     NOT (RoPE inflates its score error). NB this does NOT claim the plane-aligned basis
     has lower absolute error than disjoint — under RoPE it often does not, because
     plane-aligned truncation sacrifices energy (an honest limitation; see
-    papers/cpsd_results_v1.md)."""
+    papers/archive/cpsd_results_v1.md)."""
     torch.manual_seed(0)
     model = _tiny_llama()
     if model is None:

@@ -1,6 +1,6 @@
-"""Correctness of the KD divergences (scripts/objectives.py).
+"""Correctness of the KD divergences (scripts/analysis/objectives.py).
 
-`scripts/bench.py` shipped a `skew_kl` whose mixture weights were reversed, bounding the
+`scripts/analysis/bench.py` shipped a `skew_kl` whose mixture weights were reversed, bounding the
 loss by log(1/0.9) and leaving it with ~1.6% of forward-KL's gradient signal. These tests
 pin each divergence to its definition so that cannot recur silently.
 """

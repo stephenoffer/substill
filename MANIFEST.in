@@ -1,0 +1,2 @@
+# The sdist is the library; tests, docs and research scripts live in the repository.
+prune tests

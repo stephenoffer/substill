@@ -17,9 +17,23 @@ Use ``temperature`` to soften distributions like classic KD.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Literal
+
 import torch
 from torch import Tensor
 from torch.nn import functional as F
+
+from ..util.validation import check_choice
+
+KDLoss = Literal["forward_kl", "reverse_kl", "skew_kl"]
+SkewDirection = Literal["student_to_mix", "teacher_to_mix"]
+
+
+def _log_probs(logits: Tensor, temperature: float) -> Tensor:
+    if not temperature > 0:
+        raise ValueError(f"temperature must be > 0, got {temperature}")
+    return F.log_softmax(logits / temperature, dim=-1)
 
 
 def _masked_mean(per_tok: Tensor, mask: Tensor | None) -> Tensor:
@@ -45,8 +59,8 @@ def forward_kl(
     softmax; the result is scaled by ``T^2`` (standard distillation
     compensation).
     """
-    t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    s_logp = F.log_softmax(student_logits / temperature, dim=-1)
+    t_logp = _log_probs(teacher_logits, temperature)
+    s_logp = _log_probs(student_logits, temperature)
     t_p = t_logp.exp()
     per_tok = (t_p * (t_logp - s_logp)).sum(dim=-1)
     return _masked_mean(per_tok, mask) * (temperature**2)
@@ -60,8 +74,8 @@ def reverse_kl(
     temperature: float = 1.0,
 ) -> Tensor:
     """KL(student || teacher) averaged over tokens, in nats."""
-    t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    s_logp = F.log_softmax(student_logits / temperature, dim=-1)
+    t_logp = _log_probs(teacher_logits, temperature)
+    s_logp = _log_probs(student_logits, temperature)
     s_p = s_logp.exp()
     per_tok = (s_p * (s_logp - t_logp)).sum(dim=-1)
     return _masked_mean(per_tok, mask) * (temperature**2)
@@ -72,7 +86,7 @@ def skew_kl(
     teacher_logits: Tensor,
     *,
     alpha: float = 0.1,
-    direction: str = "student_to_mix",
+    direction: SkewDirection = "student_to_mix",
     mask: Tensor | None = None,
     temperature: float = 1.0,
 ) -> Tensor:
@@ -94,8 +108,8 @@ def skew_kl(
     """
     if not 0.0 < alpha < 1.0:
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
-    t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    s_logp = F.log_softmax(student_logits / temperature, dim=-1)
+    t_logp = _log_probs(teacher_logits, temperature)
+    s_logp = _log_probs(student_logits, temperature)
     t_p = t_logp.exp()
     s_p = s_logp.exp()
     mix = alpha * t_p + (1.0 - alpha) * s_p
@@ -167,7 +181,7 @@ def adaptive_skew_kl(
     tau: float = 1.0,
     alpha_min: float = 0.1,
     alpha_max: float = 0.9,
-    direction: str = "student_to_mix",
+    direction: SkewDirection = "student_to_mix",
     mask: Tensor | None = None,
     temperature: float = 1.0,
     return_alpha: bool = False,
@@ -195,8 +209,8 @@ def adaptive_skew_kl(
     """
     if not 0.0 < alpha_min < alpha_max < 1.0:
         raise ValueError(f"need 0 < alpha_min < alpha_max < 1, got {alpha_min}, {alpha_max}")
-    t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    s_logp = F.log_softmax(student_logits / temperature, dim=-1)
+    t_logp = _log_probs(teacher_logits, temperature)
+    s_logp = _log_probs(student_logits, temperature)
     t_p = t_logp.exp()
     s_p = s_logp.exp()
 
@@ -316,15 +330,14 @@ class PlateauDetector:
 KD_LOSSES = {"forward_kl": forward_kl, "reverse_kl": reverse_kl, "skew_kl": skew_kl}
 
 
-def kd_loss(name: str):
+def kd_loss(name: KDLoss) -> Callable[..., Tensor]:
     """The KD loss called ``name``: ``"forward_kl"``, ``"reverse_kl"`` or ``"skew_kl"``."""
-    try:
-        return KD_LOSSES[name]
-    except KeyError:
-        raise ValueError(f"unknown KD loss {name!r}; choose from {sorted(KD_LOSSES)}") from None
+    check_choice("KD loss", name, KDLoss)
+    return KD_LOSSES[name]
 
 
 __all__ = [
+    "KDLoss",
     "KD_LOSSES",
     "kd_loss",
     "forward_kl",

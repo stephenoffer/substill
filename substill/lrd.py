@@ -37,11 +37,10 @@ point the same way at every layer, handing ``V`` dense per-layer gradient early 
 handing off to pure KD. Combined with a small ``V``-LR floor (``v_floor``), it both lowers
 PPL and sharply stabilizes the run.
 
-Measured on ``JackFram/llama-160m`` (WikiText-2, 3.07x, n=3): LRD reaches
-**74.36 +/- 0.06** PPL against the strongest frozen-basis baseline's 80.94 +/- 0.90 -- an
-**8.1% win** with every seed beating every baseline seed (the plain-KD ``V``-training arm
-sits at 75.45 +/- 0.79; the aux term adds -1.1 PPL and cuts seed variance ~13x). See
-``docs/learned_restriction.md`` for the full study, scaling, and honest caveats.
+Measured on ``JackFram/llama-160m`` (WikiText-2, 3.07x), LRD beats the same student with a
+frozen basis by 5.0% PPL (71.25 against 75.00, n=6) at the earlier default learning rate, and
+by 2.7% with both learning rates tuned. See ``docs/learned_restriction.md`` for the full study
+and ``docs/capacity_audit.md`` for the current numbers.
 
 Recommended one-call entry point::
 
@@ -68,9 +67,13 @@ the teacher and raises a clear error on an unsupported family.
 
 from __future__ import annotations
 
+import itertools
+import logging
 import math
 import warnings
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import Any, Literal
 
 import torch
 import torch.nn as nn
@@ -86,17 +89,25 @@ from .compression.llama_absorb import (
 )
 from .compression.restricted import RestrictedLlama, StiefelAdamV, ffn_energy_indices
 from .compression.seq_absorb import residual_basis
-from .losses.generative_kd import kd_loss
+from .losses.generative_kd import KDLoss, kd_loss
 from .util.hf import head_dim_of
+from .util.validation import check_choice
 from .util.zero_rows import freeze_rows, zero_rows
 
 __all__ = [
     "LRDConfig",
     "LRDResult",
     "LearnedRestriction",
+    "RestrictedGeometry",
     "learned_restriction_distill",
     "plan_restricted_geometry",
 ]
+
+logger = logging.getLogger(__name__)
+
+AuxStream = Literal["residual", "prelogit"]
+Basis = Literal["pca", "identity", "gn"]
+BasisPool = Literal["balanced", "pooled"]
 
 
 # ---------------------------------------------------------------------------
@@ -244,7 +255,8 @@ class LRDConfig:
     """Configuration for :class:`LearnedRestriction` / :func:`learned_restriction_distill`.
 
     The student geometry (``hidden``/``intermediate``/``n_head``/``n_kv``) is required;
-    build it from a compression ratio with :meth:`for_ratio`.
+    build it from a compression ratio with :meth:`for_ratio`. Out-of-range values and
+    unknown option names raise ``ValueError`` when the config is created.
     """
 
     # --- student geometry (required) ---
@@ -285,14 +297,14 @@ class LRDConfig:
 
     See :class:`~substill.compression.restricted.StiefelAdamV`.
     """
-    kd: str = "forward_kl"  # forward_kl | reverse_kl | skew_kl
+    kd: KDLoss = "forward_kl"
     warmup_frac: float = 0.1
     grad_clip: float = 1.0
     v_floor: float = 0.1  # cosine floor for V's LR: keep V travelling to the end
     # --- restriction-consistency auxiliary loss (the 2026-07-11 improvement) ---
     aux_w: float = 1.0  # weight of the annealed cosine consistency term (0 disables)
     aux_until_frac: float = 1.0  # stop paying the aux forward past this fraction of training
-    aux_stream: str = "residual"
+    aux_stream: AuxStream = "residual"
     """Which student state the aux term matches at the **final** layer.
 
     ``"residual"`` -- the raw post-layer residual, uniform with every other layer, and what the
@@ -312,8 +324,8 @@ class LRDConfig:
     audit nearly shipped a default chosen from one run. See §9f.)
     """
     # --- restriction ---
-    basis: str = "pca"  # V0 initializer: pca | identity | gn (logit-metric)
-    basis_pool: str = "balanced"
+    basis: Basis = "pca"  # V0 initializer; "gn" uses the logit metric
+    basis_pool: BasisPool = "balanced"
     """How the per-layer residual second moments are pooled *before* the basis is taken from them.
 
     ``"pooled"`` -- the historical behaviour: sum the raw second moment of every residual state.
@@ -344,14 +356,38 @@ class LRDConfig:
     calib_batches: int = 16
     shuffle: bool = True  # draw training batches in seeded random order (see _cycle_batches)
     seed: int = 0
-    device: str | None = None  # None -> teacher's device, else "cuda"/"cpu"
-    log_every: int = 0  # >0 prints running KD loss every N steps
+    device: str | torch.device | None = None  # None: where the teacher is
+    log_every: int = 0  # >0 logs the KD loss every N steps (INFO, "substill" logger)
+
+    def __post_init__(self) -> None:
+        check_choice("kd", self.kd, KDLoss)
+        check_choice("aux_stream", self.aux_stream, AuxStream)
+        check_choice("basis", self.basis, Basis)
+        check_choice("basis_pool", self.basis_pool, BasisPool)
+        for name in ("hidden", "intermediate", "n_head", "n_kv", "calib_batches"):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
+        for name in ("steps", "lr", "v_lr", "grad_clip", "aux_w", "log_every"):
+            if not getattr(self, name) >= 0:
+                raise ValueError(f"{name} must be >= 0, got {getattr(self, name)}")
+        for name in ("warmup_frac", "v_floor", "aux_until_frac"):
+            if not 0.0 <= getattr(self, name) <= 1.0:
+                raise ValueError(f"{name} must be in [0, 1], got {getattr(self, name)}")
 
     @classmethod
-    def for_ratio(cls, teacher: nn.Module, width_ratio: float, **kwargs) -> LRDConfig:
+    def for_ratio(cls, teacher: nn.Module, width_ratio: float, **kwargs: Any) -> LRDConfig:
         """Build a config sized at ``width_ratio`` of ``teacher``.
 
         See :func:`plan_restricted_geometry` for how the student geometry is chosen.
+
+        Args:
+            teacher: The Llama-family model to compress.
+            width_ratio: Student width over teacher width, in ``(0, 1]``.
+            **kwargs: Any other :class:`LRDConfig` field, such as ``steps``.
+
+        Raises:
+            NotImplementedError: If the teacher's architecture isn't supported.
+            ValueError: If ``width_ratio`` or another field is out of range.
         """
         return cls(**plan_restricted_geometry(teacher, width_ratio).as_dict(), **kwargs)
 
@@ -398,7 +434,7 @@ def _as_batch(batch) -> tuple[Tensor, Tensor | None]:
     """``(input_ids, attention_mask or None)`` from a tensor, dict or tuple batch."""
     if isinstance(batch, Tensor):
         return batch, None
-    if isinstance(batch, dict):
+    if isinstance(batch, Mapping):  # a dict or a Hugging Face BatchEncoding
         return batch["input_ids"], batch.get("attention_mask")
     return batch[0], (batch[1] if len(batch) > 1 else None)
 
@@ -482,10 +518,10 @@ class LearnedRestriction:
         self.folded: nn.Module | None = None  # gamma-folded, frozen teacher
         self.restricted: RestrictedLlama | None = None
         self._V0: Tensor | None = None
-        self.teacher_ppl: float | None = None
+        self.history: list[dict] = []  # one record per training step, filled by fit()
 
     # -- phase 1 ------------------------------------------------------------
-    def prepare(self, calib_loader) -> LearnedRestriction:
+    def prepare(self, calib_loader: Iterable) -> LearnedRestriction:
         """Fold the teacher, profile its residual stream, and build the restricted student."""
         c = self.config
         torch.manual_seed(c.seed)
@@ -549,7 +585,7 @@ class LearnedRestriction:
         return self
 
     # -- phase 2 ------------------------------------------------------------
-    def fit(self, train_loader) -> LearnedRestriction:
+    def fit(self, train_loader: Iterable) -> LearnedRestriction:
         """Train the restriction against the KD loss. Returns ``self``."""
         if self.restricted is None:
             raise RuntimeError("call prepare() before fit()")
@@ -619,7 +655,7 @@ class LearnedRestriction:
                 rec["aux"] = float(aux.detach())
             history.append(rec)
             if c.log_every and (step % c.log_every == 0 or step == c.steps - 1):
-                print(f"[lrd] step {step:>5}/{c.steps}  kd={rec['kd']:.4f}", flush=True)
+                logger.info("step %d/%d kd=%.4f", step, c.steps, rec["kd"])
 
         self.history = history
         return self
@@ -645,28 +681,45 @@ class LearnedRestriction:
 # ---------------------------------------------------------------------------
 def learned_restriction_distill(
     teacher: nn.Module,
-    train_loader,
+    train_loader: Iterable,
     *,
     config: LRDConfig,
-    calib_loader=None,
+    calib_loader: Iterable | None = None,
 ) -> LRDResult:
     """Distil ``teacher`` into a restricted student and fold it for inference.
 
     Runs :meth:`LearnedRestriction.prepare` -> :meth:`~LearnedRestriction.fit` ->
-    :meth:`~LearnedRestriction.fold`. When ``calib_loader`` is ``None``, the first
-    ``config.calib_batches`` batches of ``train_loader`` are reused to profile the
-    teacher's residual stream.
+    :meth:`~LearnedRestriction.fold`. The teacher is not modified.
 
-    Returns an :class:`LRDResult` whose ``student`` is a plain model of the teacher's class with
-    zero inference overhead.
+    Args:
+        teacher: A Llama-family causal LM (Llama, Mistral).
+        train_loader: Batches of token ids: mappings with ``input_ids`` and optionally
+            ``attention_mask`` (a dict or a tokenizer's ``BatchEncoding``), ``(input_ids,
+            attention_mask)`` tuples, or bare tensors. It is read once, up to 16,384
+            batches, and reshuffled in memory, so a generator works too.
+        config: Student size and training options; see :meth:`LRDConfig.for_ratio`.
+        calib_loader: Batches for measuring the teacher's residual stream. By default the
+            first ``config.calib_batches`` batches of ``train_loader`` are used, and they are
+            also trained on.
+
+    Returns:
+        An :class:`LRDResult` whose ``student`` is a plain model of the teacher's class with
+        zero inference overhead.
+
+    Raises:
+        NotImplementedError: If the teacher's architecture isn't supported.
+        ValueError: If a loader yields no batches.
     """
     _require_llama_family(teacher)
     lrd = LearnedRestriction(teacher, config)
-    calib = calib_loader if calib_loader is not None else _take(train_loader, config.calib_batches)
-    lrd.prepare(calib)
+    if calib_loader is None:
+        calib_loader = _take(train_loader, config.calib_batches)
+        if isinstance(train_loader, Iterator):  # reading it used these batches up: put them back
+            train_loader = itertools.chain(calib_loader, train_loader)
+    lrd.prepare(calib_loader)
     lrd.fit(train_loader)
     student = lrd.fold()
-    hist = getattr(lrd, "history", [])
+    hist = lrd.history
     return LRDResult(
         student=student,
         history=hist,
@@ -681,12 +734,7 @@ def learned_restriction_distill(
 # Small dataloader helpers
 # ---------------------------------------------------------------------------
 def _take(loader, n: int) -> list:
-    out = []
-    for i, b in enumerate(loader):
-        if i >= n:
-            break
-        out.append(b)
-    return out
+    return list(itertools.islice(loader, n))  # reads no further than it returns
 
 
 def _cycle_batches(

@@ -1,4 +1,4 @@
-"""Tests for substill.compression.factored_linear.FactoredLinear (TODO #4).
+"""Tests for substill.compression.factored_linear.FactoredLinear.
 
 Headline invariants:
   - U_in and U_out are orthonormal at init (Stiefel).

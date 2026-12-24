@@ -35,7 +35,7 @@ class RolloutBatch:
     prompt_lens: Tensor  # (B,) int64
     attention_mask: Tensor  # (B, T_full) int64
 
-    def to(self, device):
+    def to(self, device: str | torch.device) -> RolloutBatch:
         return RolloutBatch(
             sequences=self.sequences.to(device),
             prompt_lens=self.prompt_lens.to(device),

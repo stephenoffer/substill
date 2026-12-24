@@ -1,4 +1,4 @@
-"""FASD vision arm: activation-subspace compression + distillation for CNNs (ResNet)."""
+"""Vision: activation-subspace compression + distillation for CNNs (ResNet)."""
 
 from .resnet import (
     build_resnet_student,
