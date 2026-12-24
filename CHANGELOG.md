@@ -4,6 +4,8 @@
 
 ### Added
 
+- `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
+  most steps skip rebuilding them. `V` still gets every step's exact gradient.
 - A comparison page, [docs/comparison.md](docs/comparison.md).
 - MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
   `refit_writer`, `narrow_mlp`.
@@ -18,6 +20,13 @@
 
 ### Changed
 
+- LRD updates `V` every 4 steps by default (`v_every=4`), and the default `V` step is
+  `0.002 * sqrt(v_every)` (0.004). Runs take 14–23% less time. At equal GPU time perplexity is
+  better on all four teachers measured (160M to 1.3B, by up to 7%), and LRD now beats
+  prune-then-distill at equal GPU time. At equal steps it is within 1% either way. Set
+  `v_every=1` to reproduce earlier results. See [docs/benchmarks.md](docs/benchmarks.md).
+- LRD's optimizer for the free residual `D` is fused AdamW on CUDA: the same update, about
+  14 ms less GPU time per step at Llama-160M on an L4.
 - LRD's default learning rate is 3e-4 (was 1e-3), for about 10% lower perplexity.
 - A student has its teacher's class and keeps every setting that isn't a size. A Mistral teacher
   gives a `MistralForCausalLM`; it used to give a `LlamaForCausalLM`.

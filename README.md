@@ -24,7 +24,7 @@
   <tr>
     <td align="center"><h3>39% smaller</h3>SmolVLA robot policy,<br>450M → 276M parameters</td>
     <td align="center"><h3>25% faster</h3>the same policy<br>on a CPU</td>
-    <td align="center"><h3>6 wins in 6 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps</td>
+    <td align="center"><h3>15 wins in 15 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps or equal GPU time</td>
   </tr>
 </table>
 
@@ -114,7 +114,7 @@ SVD-based compressors decide what to keep with a fixed rule. We rebuilt three of
 
 | Method | How it works | Substill |
 |---|---|---|
-| Minitron | Prune, then distill | **Lower perplexity in 6 of 6 runs** at equal training steps |
+| Minitron | Prune, then distill | **Lower perplexity in every run**: 6 of 6 at equal training steps, 9 of 9 at equal GPU time |
 | SliceGPT, ASVD, SVD-LLM, AIR | Keep directions chosen by a fixed formula | **5% lower perplexity** than every formula, all six runs better |
 | Sheared LLaMA, LLM-Pruner | Prune whole structures (heads, neurons, layers), then retrain | Keeps a *learned blend* of directions, learned while it trains |
 | MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model for you from the big one's weights, and trains with reverse KL (MiniLLM's divergence) or skew KL (DistiLLM's) |

@@ -69,6 +69,38 @@ seed:
 
 That comparison is at matched updates and tokens ([capacity audit, section 5](capacity_audit.md)).
 
+**At matched GPU time** (December 2026), on one NVIDIA L4 at 4 × 128 tokens per step, each
+recipe ran as many updates as fit a budget of seconds. Each recipe's setup and per-step cost was
+measured first on the same node from two pilot runs. LRD used `v_every=4, v_lr=0.004`, now the
+default (and the fused AdamW now in `fit`). Prune-then-distill used the zero-row guard and started from the lab's
+precomputed pruned student, so its selection time is not counted. Test perplexity, three seeds,
+held-out rows 2304–2559:
+
+| budget | prune-then-distill | LRD (`v_every=4`) | per-row paired gain, 95% bootstrap CI |
+|---:|---:|---:|---:|
+| 126 s | 75.23 (≈2,060 updates) | **74.13** (≈1,620) | 1.5% [0.8, 2.1] |
+| 252 s | 64.42 (≈4,120) | **62.82** (≈3,270) | 2.5% [1.9, 3.1] |
+| 504 s | 57.76 (≈8,250) | **56.16** (≈6,590) | 2.8% [2.2, 3.3] |
+
+LRD won all nine seed × budget pairs, also on the validation rows (2048–2303). Reproduce with
+`permanence.py` part `f` (`lab.sh ... permanence:<seed>:f`).
+
+**The `v_every=4` default on other teachers.** Against `v_every=1` (the default before 0.5.0) at
+width ratio 0.5 on WikiText-2, 4 × 128 tokens per step, 2,000 steps, three seeds. The equal-time
+run gives `v_every=4` the seconds `v_every=1` took. Test perplexity, per-row paired gain with
+95% bootstrap CI:
+
+| teacher | `v_every=1` | `v_every=4`, equal steps | `v_every=4`, equal time | time per run |
+|---|---:|---:|---:|---:|
+| SmolLM2-360M | 90.47 | 90.67 (−0.2% [−0.7, 0.2]) | **87.39** (+3.4% [2.9, 3.9]) | 0.85× |
+| TinyLlama-1.1B | 72.28 | 72.93 (−0.9% [−1.3, −0.5]) | **67.37** (+6.8% [6.3, 7.2]) | 0.77× |
+| Sheared-LLaMA-1.3B | 69.92 | **69.27** (+0.9% [0.5, 1.4]) | **65.06** (+7.0% [6.5, 7.4]) | 0.77× |
+
+`v_every=4` won all nine equal-time runs. At llama-160m (part `e`) the equal-steps difference
+was −0.5% and each run took 0.86× the time. Reproduce with part `h`
+(`permanence:<seed>:h:--model,<smollm2-360m|tinyllama-1.1b|sheared-1.3b>`). Results published
+before 0.5.0 used `v_every=1`; set it to reproduce them.
+
 **Pre-audit numbers, for the record** (pooled covariance, before the initialization fixes;
 superseded by the corrected n=6 result above):
 
@@ -162,6 +194,12 @@ That is the whole argument for training the basis instead of choosing it.
 
 Rank-allocation methods (UniRank, ARA, LLRC) sit on an orthogonal axis that `substill`'s
 differentiable-rank option composes with rather than competes against.
+
+## How much of a popular model is junk?
+
+A separate survey deletes MLP units from popular open LLMs, image classifiers and robot policies,
+with no training and after a short distillation, and checks every deletion against random-unit
+controls. It is on its own page: [How much of a popular model is junk?](junk.md)
 
 ## Vision: the principle transfers, and it locates the win
 

@@ -247,6 +247,11 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
 #: §11f). An earlier default of ``0.005`` was picked from a 160M sweep where 0.002 and 0.005 tied;
 #: the tie broke badly at 1.3B, where 0.005 rotates ``V`` 1.55 rad -- almost orthogonal to its
 #: init -- and costs ~40 PPL. Sweeping two scales, not one, is what caught it.
+#:
+#: That value is per update of ``V`` at ``v_every=1``. With ``v_every`` steps per update the
+#: default scales by ``sqrt(v_every)`` (0.004 at the default ``v_every=4``), so ``V`` turns half
+#: as far in total. The scaled default was measured at 160M, 360M, 1.1B and 1.3B (see
+#: `LRDConfig.v_every`).
 _V_TRUST_DEFAULT = 0.002
 
 
@@ -289,13 +294,30 @@ class LRDConfig:
     every scale (0.005 is fine at 160M and over-rotates badly at 1.3B). What it buys is that
 
     * the knob is a **physical quantity** -- radians -- so a value transfers between teachers
-      instead of needing a fitted ``1/d`` rule, and a single default (0.002) works at both
+      instead of needing a fitted ``1/d`` rule, and a single default (0.002 per step at
+      ``v_every=1``) works at both
       scales measured;
     * its failure mode is **diagnosable**: over-rotation drives
       :attr:`LRDResult.max_principal_angle` toward ``pi/2``, where ``V`` is nearly orthogonal to
       its own initialization. That is a number you can look at. An ambient step size is not.
 
     See :class:`~substill.compression.restricted.StiefelAdamV`.
+    """
+    v_every: int = 4
+    """Update ``V`` once every this many steps instead of on every step.
+
+    In between, the student weights ``V^T W_T V`` are cached, so most steps skip rebuilding
+    them. No batch is wasted: every step's gradient reaches ``V`` exactly,
+    summed over the interval (see `RestrictedLlama.cache_restriction`). ``V`` takes
+    ``steps / v_every`` steps of ``v_lr`` each.
+
+    The default is 4, with the default ``v_lr`` scaled to ``0.002 * sqrt(v_every)`` (0.004).
+    Against ``v_every=1`` on four teachers at width ratio 0.5 (llama-160m, SmolLM2-360M,
+    TinyLlama-1.1B, Sheared-LLaMA-1.3B; 4 x 128 tokens, 2,000 steps, three seeds each), each run
+    takes 14-23% less time; at equal steps perplexity is within 1% either way (-0.5%, -0.2%,
+    -0.9%, +0.9%); at equal GPU time it is better on every teacher, by 3.4-7.0% on the three
+    larger ones, and only ``v_every=4`` beats prune-then-distill at equal time on llama-160m.
+    Set ``v_every=1`` to reproduce results published before 0.5.0. See ``docs/benchmarks.md``.
     """
     kd: KDLoss = "forward_kl"
     warmup_frac: float = 0.1
@@ -364,7 +386,7 @@ class LRDConfig:
         check_choice("aux_stream", self.aux_stream, AuxStream)
         check_choice("basis", self.basis, Basis)
         check_choice("basis_pool", self.basis_pool, BasisPool)
-        for name in ("hidden", "intermediate", "n_head", "n_kv", "calib_batches"):
+        for name in ("hidden", "intermediate", "n_head", "n_kv", "calib_batches", "v_every"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
         for name in ("steps", "lr", "v_lr", "grad_clip", "aux_w", "log_every"):
@@ -394,9 +416,10 @@ class LRDConfig:
     def resolved_v_lr(self, teacher: nn.Module) -> float:
         """The Stiefel step, applying the default when ``v_lr <= 0``.
 
-        Under the trust region (the default) this is an angle in radians per step and does
-        **not** depend on the teacher: the quantity it controls -- how far ``V`` rotates --
-        is already scale-free, so there is nothing left for a ``1/d`` rule to correct.
+        Under the trust region (the default) this is an angle in radians per update of ``V``,
+        ``0.002 * sqrt(v_every)``, and does **not** depend on the teacher: the quantity it
+        controls -- how far ``V`` rotates -- is already scale-free, so there is nothing left
+        for a ``1/d`` rule to correct.
 
         Without the trust region we fall back to the historical ambient rule
         ``min(1e-3, 0.77 / d)``. That constant was fitted to three teachers (160M, 1.3B,
@@ -407,7 +430,7 @@ class LRDConfig:
         if self.v_lr > 0:
             return self.v_lr
         if self.v_trust_region:
-            return _V_TRUST_DEFAULT
+            return _V_TRUST_DEFAULT * math.sqrt(self.v_every)
         return min(1e-3, 0.77 / int(teacher.config.hidden_size))
 
 
@@ -598,14 +621,22 @@ class LearnedRestriction:
         rm.train()
         stiefel, euclid = rm.param_groups()
         opt_v = StiefelAdamV(stiefel, lr=v_lr, trust_region=c.v_trust_region)
-        sch_v = _cosine_warmup(opt_v, c.steps, c.warmup_frac, floor=c.v_floor)
+        v_steps = math.ceil(c.steps / c.v_every)
+        sch_v = _cosine_warmup(opt_v, v_steps, c.warmup_frac, floor=c.v_floor)
         opt_d = sch_d = None
         if euclid:
-            opt_d = torch.optim.AdamW(euclid, lr=c.lr, weight_decay=0.01)
+            # One fused kernel instead of a dozen foreach passes: on an L4 this was ~14 ms of
+            # LRD's ~90 ms of GPU time per step at llama-160m. Same update rule.
+            fused = True if dev.type == "cuda" else None
+            opt_d = torch.optim.AdamW(euclid, lr=c.lr, weight_decay=0.01, fused=fused)
             sch_d = _cosine_warmup(opt_d, c.steps, c.warmup_frac)
         aux_until = int(c.aux_until_frac * c.steps)
 
         history: list[dict] = []
+        cached = c.v_every > 1
+        if cached:
+            rm.cache_restriction()
+        pending = 0  # steps whose gradient V has collected but not yet stepped on
         for step, (ids, mask) in enumerate(
             _cycle_batches(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)
         ):
@@ -631,20 +662,27 @@ class LearnedRestriction:
                 s_logits = rm(ids, attention_mask=mask).logits[:, :-1]
                 kd = loss = kd_fn(s_logits, t_logits, mask=kd_mask)
 
-            opt_v.zero_grad(set_to_none=True)
             if opt_d is not None:
                 opt_d.zero_grad(set_to_none=True)
             loss.backward()
-            if c.grad_clip:
+            pending += 1
+            if c.grad_clip and euclid:
+                torch.nn.utils.clip_grad_norm_(euclid, c.grad_clip)
+            if pending == c.v_every or step == c.steps - 1:
+                if cached:
+                    rm.flush_cached_grad()
+                    rm.V.grad.div_(pending)
                 # V's step length is already bounded by the trust region (which renormalizes
                 # the update anyway), so clipping its gradient there would change nothing
                 # except the direction's conditioning.
-                if not c.v_trust_region:
+                if c.grad_clip and not c.v_trust_region:
                     torch.nn.utils.clip_grad_norm_(stiefel, c.grad_clip)
-                if euclid:
-                    torch.nn.utils.clip_grad_norm_(euclid, c.grad_clip)
-            opt_v.step()
-            sch_v.step()
+                opt_v.step()
+                sch_v.step()
+                opt_v.zero_grad(set_to_none=True)
+                pending = 0
+                if cached:
+                    rm.cache_restriction()
             if opt_d is not None:
                 opt_d.step()
                 sch_d.step()
@@ -657,6 +695,8 @@ class LearnedRestriction:
             if c.log_every and (step % c.log_every == 0 or step == c.steps - 1):
                 logger.info("step %d/%d kd=%.4f", step, c.steps, rec["kd"])
 
+        if cached:
+            rm.uncache()
         self.history = history
         return self
 

@@ -73,6 +73,13 @@ def test_config_for_ratio_and_auto_v_lr():
     # Trust region (default): the same angle whatever the teacher's width.
     assert cfg.resolved_v_lr(t64) == cfg.resolved_v_lr(t32)
 
+    # The default angle is per update of V: 0.002 at v_every=1 (the published runs), scaled by
+    # sqrt(v_every) when V updates less often (0.004 at the default of 4).
+    assert cfg.v_every == 4
+    assert cfg.resolved_v_lr(t64) == pytest.approx(0.004)
+    one = LRDConfig.for_ratio(t64, width_ratio=0.5, steps=3, v_every=1)
+    assert one.resolved_v_lr(t64) == pytest.approx(0.002)
+
     # Ambient fallback: the historical width-dependent constant, kept only for reproducing
     # the published ambient numbers.
     amb = LRDConfig.for_ratio(t64, width_ratio=0.5, steps=3, v_trust_region=False)
