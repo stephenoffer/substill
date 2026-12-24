@@ -475,6 +475,9 @@ class RestrictedLlama(nn.Module):
         self.idx = idx
         self.n_head, self.n_kv = n_head, n_kv
         self.free = free
+        # Set by `cache_restriction`: the restriction frozen at the current V (see there).
+        self._cache: dict[str, Tensor] | None = None
+        self._head: Tensor | None = None
 
         tc = folded.config
         self.head_dim = head_dim_of(tc)
@@ -606,7 +609,7 @@ class RestrictedLlama(nn.Module):
 
     def restricted_params(self) -> dict[str, Tensor]:
         """The student's block weights: the restriction, plus the free residual if any."""
-        p = self._restriction()
+        p = self._restriction() if self._cache is None else self._cache
         if self.free:
             p = {n: w + self.D[self._key(n)] for n, w in p.items()}
         return p
@@ -635,9 +638,7 @@ class RestrictedLlama(nn.Module):
             args=(),  # required before torch 2.6
             kwargs={"inputs_embeds": emb, "attention_mask": attention_mask},
         ).last_hidden_state
-        logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
-        if self.free:
-            logits = logits + h @ self.D_lm.T
+        logits = self._logits(h)
         return _Out(logits)
 
     def hidden_and_logits(
@@ -693,14 +694,54 @@ class RestrictedLlama(nn.Module):
                 h_.remove()
 
         h = out.last_hidden_state  # already post-`model.norm`
-        logits = (h @ self.V.T) @ t.lm_head.weight.T.float()
-        if self.free:
-            logits = logits + h @ self.D_lm.T
+        logits = self._logits(h)
 
         hs = list(raw)
         if stream == "prelogit":
             hs[-1] = h
         return _Out(logits), torch.stack(hs, dim=0)
+
+    def _logits(self, h: Tensor) -> Tensor:
+        if self._head is not None:  # cached: a plain (vocab, k) head, no lift through d
+            return h @ (self._head + self.D_lm if self.free else self._head).T
+        logits = (h @ self.V.T) @ self.teacher[0].lm_head.weight.T.float()
+        if self.free:
+            logits = logits + h @ self.D_lm.T
+        return logits
+
+    # -- cached restriction: V updated every few steps ------------------------
+    @torch.no_grad()
+    def cache_restriction(self) -> None:
+        """Freeze ``V^T W_T V`` and the head ``W_lm V`` at the current ``V`` until the next call.
+
+        Rebuilding every student weight from the teacher costs about as much as a training step
+        of the student itself, and it does not shrink with the batch. While cached, the forward
+        and backward are a plain student's. Each cached weight is a leaf that collects the
+        gradient ``G`` it receives, and because a restricted weight is linear in ``V``, ``V``'s
+        gradient is ``W_T^T G``, summed over every step since the cache was built:
+        `flush_cached_grad` adds it to ``V.grad``. The embedding, and the teacher side of the
+        consistency term, still reach ``V`` directly on every step.
+        """
+        self._cache = {n: w.requires_grad_() for n, w in self._restriction(detach=True).items()}
+        self._head = self._lm_restriction().requires_grad_()
+
+    def flush_cached_grad(self) -> None:
+        """Add the gradient the cached weights collected into ``V.grad``, then clear it."""
+        if self._cache is None:
+            raise RuntimeError("call cache_restriction() first")
+        live = self._restriction()
+        terms = [(live[n] * c.grad).sum() for n, c in self._cache.items() if c.grad is not None]
+        if self._head.grad is not None:
+            head = self.teacher[0].lm_head.weight.float() @ self.V
+            terms.append((head * self._head.grad).sum())
+        if terms:
+            torch.stack(terms).sum().backward()
+        for c in (*self._cache.values(), self._head):
+            c.grad = None
+
+    def uncache(self) -> None:
+        """Go back to rebuilding the restriction from ``V`` on every forward."""
+        self._cache = self._head = None
 
     # -- optimization -------------------------------------------------------
     def param_groups(self):

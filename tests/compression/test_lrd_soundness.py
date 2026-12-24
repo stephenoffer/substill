@@ -43,7 +43,7 @@ from substill.compression.restricted import (  # noqa: E402
     _tangent,
     ffn_energy_indices,
 )
-from substill.lrd import plan_restricted_geometry  # noqa: E402
+from substill.lrd import _restriction_consistency, plan_restricted_geometry  # noqa: E402
 
 
 def _llama(*, hidden=32, interm=64, layers=2, heads=4, kv_heads=4, vocab=61, tied=False):
@@ -705,3 +705,74 @@ def test_pure_restriction_is_a_grassmann_function():
         f"subspace, which a subspace-only loss cannot do. Either the model is not gauge "
         f"invariant, or the tangent decomposition is wrong."
     )
+
+
+# ---------------------------------------------------------------------------
+# 7. The cached restriction (`v_every > 1`) must give V the same gradient.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("free", [False, True])
+def test_cached_restriction_gives_v_the_same_gradient(free):
+    """Summed over steps, the cached path's gradient for ``V`` and ``D`` is the per-step path's.
+
+    With the restriction cached, ``V`` hears about the block weights and the head only through
+    `flush_cached_grad`. If that misses a weight, a norm gain or the head, ``V`` silently trains
+    on part of its gradient, which is the failure an earlier amortized arm had.
+    """
+    teacher = gamma_fold_llama(
+        _llama(hidden=32, interm=64, layers=2, heads=4, kv_heads=2, tied=True)
+    ).eval()
+    calib = [{"input_ids": _ids()}]
+    S = llama_residual_second_moment(teacher, calib, device="cpu")
+    V = torch.linalg.eigh(S.double())[1][:, -16:].flip(-1).float()
+    idx = ffn_energy_indices(teacher, calib, 32, device="cpu", V=V)
+    norm_S = llama_norm_input_second_moments(teacher, calib, device="cpu")
+    rm = RestrictedLlama(teacher, S, V, idx, 2, 1, free=free, norm_S=norm_S)
+    if free:
+        with torch.no_grad():
+            for p in [*rm.D.values(), rm.D_emb, rm.D_lm]:
+                p.normal_(0, 0.02)
+    batches = [_ids(seed=s) for s in (3, 4)]
+
+    def grads(cached):
+        rm.zero_grad(set_to_none=True)
+        if cached:
+            rm.cache_restriction()
+        for ids in batches:
+            with torch.no_grad():
+                t_out = teacher(input_ids=ids, output_hidden_states=True)
+            logits, hs = rm.hidden_and_logits(ids)
+            kd = torch.nn.functional.kl_div(
+                logits.logits.log_softmax(-1),
+                t_out.logits.log_softmax(-1),
+                log_target=True,
+                reduction="batchmean",
+            )
+            (kd + _restriction_consistency(rm.V, hs, t_out.hidden_states)).backward()
+        if cached:
+            rm.flush_cached_grad()
+            rm.uncache()
+        return {n: p.grad.clone() for n, p in rm.named_parameters() if p.grad is not None}
+
+    every_step, cached = grads(False), grads(True)
+    assert every_step.keys() == cached.keys() and "V" in cached
+    for n, g in every_step.items():
+        torch.testing.assert_close(cached[n], g, rtol=1e-4, atol=1e-6, msg=n)
+
+
+def test_v_every_trains_and_folds():
+    """An interval that does not divide ``steps`` still steps ``V`` and returns a student."""
+    import substill
+
+    teacher = _llama(hidden=64, interm=128, layers=2, heads=8, kv_heads=2, vocab=128)
+    data = [{"input_ids": _ids(vocab=128, b=2, seq=16, seed=s)} for s in range(6)]
+    cfg = substill.LRDConfig.for_ratio(
+        teacher, width_ratio=0.5, steps=7, calib_batches=2, v_every=3, device="cpu"
+    )
+    lrd = substill.LearnedRestriction(teacher, cfg)
+    lrd.prepare(data[:2]).fit(data)
+    assert lrd.restricted._cache is None, "fit() left the restriction cached"
+    assert lrd.principal_angle() > 0, "V never moved"
+    with torch.no_grad():
+        trained = lrd.restricted(data[0]["input_ids"]).logits
+        folded = lrd.fold()(input_ids=data[0]["input_ids"]).logits
+    torch.testing.assert_close(folded, trained, rtol=1e-4, atol=1e-4)

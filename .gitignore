@@ -33,3 +33,6 @@ papers/*.synctex.gz
 # Sphinx build output
 docs/_build/
 docs/_autosummary/
+
+# Internal notes: competitive gaps and the experiment log (not published).
+/internal/

@@ -46,13 +46,15 @@ from substill.losses.generative_kd import forward_kl
 from substill.util.zero_rows import freeze_zero_embedding_rows
 
 NEXT = Path("next")
+# The trust-region V step these experiments scale: the pre-0.5.0 default, 0.002 rad per update.
+V_LR_STEP = 0.002
 OUT = NEXT / "permanence.json"
 SEEDS = [0, 1, 2]
 BUDGETS = [256, 2048, 8192]
 DEV = torch.device("cuda")
 
 
-def training_rows(seed, count, drop_bos=False):
+def training_rows(seed, count, drop_bos=False, repeat=False):
     """Pack rows outside the lab's stream, in a seeded order shared by both recipes.
 
     llama-160m's BOS embedding row is exactly zero, and so is every restricted student's.
@@ -67,6 +69,8 @@ def training_rows(seed, count, drop_bos=False):
     order = free[torch.randperm(len(free), generator=torch.Generator().manual_seed(1000 + seed))]
     if drop_bos:
         order = order[~(train[order] == 1).any(1)]
+    if repeat:  # later epochs replay the same order
+        order = order.repeat(-(-count // len(order)))
     assert len(order) >= count
     return train[order[:count]].clone()
 
@@ -143,7 +147,7 @@ def diagnose(m, x, t):
     return out
 
 
-def recover_energy(rows, steps, teacher, head, attention=None, guard=False):
+def recover_energy(rows, steps, teacher, head, attention=None, guard=False, batch=2):
     m = read(CACHE / "inherit").to(DEV).train().requires_grad_(True)
     if guard:
         freeze_zero_embedding_rows(m)
@@ -153,7 +157,7 @@ def recover_energy(rows, steps, teacher, head, attention=None, guard=False):
     loss = None
     trace, recent = [], []
     for i in range(steps):
-        x = rows[2 * i : 2 * i + 2].to(DEV)
+        x = rows[batch * i : batch * (i + 1)].to(DEV)
         with torch.no_grad():
             t = F.linear(teacher.model(x, use_cache=False).last_hidden_state, head)
         opt.param_groups[0]["lr"] = rate(i, steps)
@@ -194,6 +198,7 @@ def recover_lrd(rows, steps, seed, hf_teacher, lr=None):
         seed=seed,
         device=DEV.type,
         shuffle=False,
+        v_every=1,  # the published runs predate the v_every=4 default
         **extra,
     )
     loader = [{"input_ids": rows[2 * i : 2 * i + 2]} for i in range(steps)]
@@ -448,6 +453,7 @@ def part_d(record, seeds, lrs, steps=2000, batch=4):
                     device=DEV.type,
                     shuffle=False,
                     lr=lr,
+                    v_every=1,  # the published runs predate the v_every=4 default
                     **extra,
                 )
                 tic = time.monotonic()
@@ -464,6 +470,361 @@ def part_d(record, seeds, lrs, steps=2000, batch=4):
                 save(OUT, record)
                 del result
                 torch.cuda.empty_cache()
+
+
+def part_e(record, seeds, steps=2000, batch=4):
+    """LRD's cached restriction (``v_every``): does updating V less often keep its quality?
+
+    The part-d protocol (batch 4 x 128 tokens, 2,000 updates, lr 3e-4). Each arm sets
+    ``v_every`` and scales ``v_lr`` by a multiplier, so V turns about as far in total when the
+    multiplier equals ``v_every``. Arms are picked on a validation slice (held-out rows
+    2048-2303) and reported on the test slice (2304-2559). The energy arm is the lab's
+    prune-then-distill recipe at the same batch, for step time and quality. Seconds are
+    wall time on an otherwise idle GPU, including LRD's setup.
+    """
+    hf_teacher = read(Path("data/llama")).to(DEV)
+    x_val, _ = reserved(CACHE, Path("data"), 2048, 256)
+    x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
+    _, _, W = inputs()
+    W = W.to(DEV)
+    folded = gamma_fold_llama(read(Path("data/llama"))).to(DEV)
+    runs = record.setdefault("v_every", {})
+    arms = [(1, 1), (2, 1), (2, 2), (4, 1), (4, 2), (4, 4), ("energy", None)]
+    for seed in seeds:
+        rows = training_rows(seed, batch * steps)
+        loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+        for every, mult in arms:
+            key = f"energy/seed{seed}" if every == "energy" else f"v{every}x{mult}/seed{seed}"
+            if key in runs:
+                continue
+            torch.manual_seed(seed)
+            torch.cuda.synchronize()
+            tic = time.monotonic()
+            if every == "energy":
+                try:
+                    m, last, _ = recover_energy(rows, steps, folded, W, batch=batch)
+                except Diverged as err:
+                    runs[key] = {"diverged": err.info}
+                    print("v_every", key, "diverged", flush=True)
+                    save(OUT, record)
+                    continue
+                extra = {}
+            else:
+                cfg = substill.LRDConfig.for_ratio(
+                    hf_teacher,
+                    width_ratio=0.5,
+                    steps=steps,
+                    seed=seed,
+                    device=DEV.type,
+                    shuffle=False,
+                    v_every=every,
+                )
+                cfg.v_lr = mult * V_LR_STEP
+                result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
+                m, last = result.student.to(DEV).eval(), result.final_kd
+                extra = {"v_lr": cfg.v_lr, "max_principal_angle": result.max_principal_angle}
+                del result
+            torch.cuda.synchronize()
+            seconds = time.monotonic() - tic
+            val, val_rows = test_ppl(m, x_val)
+            ppl, per_row = test_ppl(m, x_test)
+            runs[key] = {
+                "val_ppl": val,
+                "val_rows": val_rows,
+                "ppl": ppl,
+                "rows": per_row,
+                "final_kd": last,
+                "seconds": seconds,
+                "seconds_per_step": seconds / steps,
+                "parameters": sum(p.numel() for p in m.parameters()),
+                **extra,
+            }
+            print("v_every", key, round(val, 3), round(ppl, 3), round(seconds), flush=True)
+            save(OUT, record)
+            del m
+            torch.cuda.empty_cache()
+
+
+def _equal_time_run(arm, steps, seed, rows, batch, ctx):
+    """One complete run of `arm` with `steps` updates; returns (model, final loss)."""
+    if arm == "energy":
+        m, last, _ = recover_energy(rows, steps, ctx["folded"], ctx["W"], guard=True, batch=batch)
+        return m, last
+    every, mult = (int(v) for v in arm[1:].split("x"))
+    loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+    cfg = substill.LRDConfig.for_ratio(
+        ctx["teacher"],
+        width_ratio=0.5,
+        steps=steps,
+        seed=seed,
+        device=DEV.type,
+        shuffle=False,
+        v_every=every,
+    )
+    cfg.v_lr = mult * V_LR_STEP
+    result = substill.learned_restriction_distill(ctx["teacher"], loader, config=cfg)
+    return result.student.to(DEV).eval(), result.final_kd
+
+
+def part_f(record, seeds, budgets=(126, 252, 504), batch=4, arms=("energy", "v1x1", "v4x2")):
+    """Equal wall time: each recipe gets the updates that fit a budget of seconds on one L4.
+
+    Each recipe's cost is measured first, on this node, as setup + per-step seconds from two
+    pilot runs (100 and 300 updates), so each budgeted run is one complete schedule of its own
+    length; the measured seconds are recorded so the match can be checked. The energy recipe
+    uses the audit's zero-row guard (without it, it diverged at 4,000 updates on 2 of 3 seeds)
+    and starts from the lab's precomputed pruned student, so its selection time is not counted.
+    Rows repeat in the same order once the free pool runs out, identically for every recipe.
+    """
+    ctx = {"teacher": read(Path("data/llama")).to(DEV)}
+    x_val, _ = reserved(CACHE, Path("data"), 2048, 256)
+    x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
+    ctx["W"] = inputs()[2].to(DEV)
+    ctx["folded"] = gamma_fold_llama(read(Path("data/llama"))).to(DEV)
+    out = record.setdefault("equal_time_v2", {"rates": {}, "runs": {}})
+    runs = out["runs"]
+    for seed in seeds:
+        pilot = training_rows(seed, batch * 300)
+        for arm in arms:
+            key = f"{arm}/seed{seed}"
+            if key in out["rates"]:
+                continue
+            seconds = []
+            for n in (100, 300):
+                torch.cuda.synchronize()
+                tic = time.monotonic()
+                m, _ = _equal_time_run(arm, n, seed, pilot, batch, ctx)
+                torch.cuda.synchronize()
+                seconds.append(time.monotonic() - tic)
+                del m
+            per_step = (seconds[1] - seconds[0]) / 200
+            out["rates"][key] = {"setup": seconds[0] - 100 * per_step, "per_step": per_step}
+            print("equal_time_rate", key, out["rates"][key], flush=True)
+            save(OUT, record)
+        need = max(
+            round(
+                (b - out["rates"][f"{a}/seed{seed}"]["setup"])
+                / out["rates"][f"{a}/seed{seed}"]["per_step"]
+            )
+            for b in budgets
+            for a in arms
+        )
+        rows = training_rows(seed, batch * need, repeat=True)
+        for budget in budgets:
+            for arm in arms:
+                rate_ = out["rates"][f"{arm}/seed{seed}"]
+                steps = round((budget - rate_["setup"]) / rate_["per_step"])
+                key = f"{arm}/seed{seed}/budget{budget}"
+                if key in runs:
+                    continue
+                torch.manual_seed(seed)
+                torch.cuda.synchronize()
+                tic = time.monotonic()
+                try:
+                    m, last = _equal_time_run(arm, steps, seed, rows, batch, ctx)
+                except Diverged as err:
+                    runs[key] = {"diverged": err.info, "steps": steps}
+                    print("equal_time", key, steps, "diverged", flush=True)
+                    save(OUT, record)
+                    continue
+                torch.cuda.synchronize()
+                seconds = time.monotonic() - tic
+                val, val_rows = test_ppl(m, x_val)
+                ppl, per_row = test_ppl(m, x_test)
+                runs[key] = {
+                    "steps": steps,
+                    "seconds": seconds,
+                    "val_ppl": val,
+                    "val_rows": val_rows,
+                    "ppl": ppl,
+                    "rows": per_row,
+                    "final_kd": last,
+                }
+                print(
+                    "equal_time",
+                    key,
+                    steps,
+                    round(seconds),
+                    round(val, 3),
+                    round(ppl, 3),
+                    flush=True,
+                )
+                save(OUT, record)
+                del m
+                torch.cuda.empty_cache()
+
+
+def part_g(record, steps=60, batch=4):
+    """Where LRD's GPU time goes: torch.profiler over a short run of each recipe.
+
+    Records wall seconds per step, GPU kernel seconds per step (if the GPU is busy most of the
+    wall time the recipe is compute-bound, otherwise launch- or sync-bound) and the top ops.
+    The first third of the steps is warm-up and is not profiled.
+    """
+    from torch.optim.optimizer import register_optimizer_step_post_hook
+    from torch.profiler import ProfilerActivity, profile, schedule
+
+    hf_teacher = read(Path("data/llama")).to(DEV)
+    _, _, W = inputs()
+    W = W.to(DEV)
+    folded = gamma_fold_llama(read(Path("data/llama"))).to(DEV)
+    rows = training_rows(0, batch * steps)
+    warm = steps // 3
+    out = record.setdefault("profile", {})
+    for arm in ("energy", "v1x1", "v4x2"):
+        prof = profile(
+            activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+            schedule=schedule(wait=0, warmup=warm, active=steps - warm, repeat=1),
+        )
+        tick = {"t": []}
+
+        def stepper(opt, _args, _kwargs, prof=prof, tick=tick):
+            if type(opt) is torch.optim.AdamW:  # one per training step in both recipes
+                torch.cuda.synchronize()
+                tick["t"].append(time.monotonic())
+                prof.step()
+
+        torch.manual_seed(0)
+        with prof:
+            if arm == "energy":
+                handle = register_optimizer_step_post_hook(stepper)
+                recover_energy(rows, steps, folded, W, batch=batch)
+            else:
+                every, mult = (int(v) for v in arm[1:].split("x"))
+                cfg = substill.LRDConfig.for_ratio(
+                    hf_teacher,
+                    width_ratio=0.5,
+                    steps=steps,
+                    seed=0,
+                    device=DEV.type,
+                    shuffle=False,
+                    v_every=every,
+                )
+                cfg.v_lr = mult * V_LR_STEP
+                loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+                handle = register_optimizer_step_post_hook(stepper)
+                substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
+            handle.remove()
+        t = tick["t"][warm:]
+        wall = (t[-1] - t[0]) / max(1, len(t) - 1)
+        events = prof.key_averages()
+        kernel = sum(e.self_device_time_total for e in events) / 1e6 / max(1, steps - warm)
+        top = sorted(events, key=lambda e: -e.self_device_time_total)[:25]
+        top_cpu = sorted(events, key=lambda e: -e.self_cpu_time_total)[:25]
+        per = max(1, steps - warm)
+        out[arm] = {
+            "wall_s_per_step": wall,
+            "gpu_kernel_s_per_step": kernel,
+            "top_gpu": [[e.key, e.count // per, e.self_device_time_total / 1e3 / per] for e in top],
+            "top_cpu": [
+                [e.key, e.count // per, e.self_cpu_time_total / 1e3 / per] for e in top_cpu
+            ],
+        }
+        print(
+            "profile",
+            arm,
+            round(wall * 1e3, 1),
+            "ms/step wall,",
+            round(kernel * 1e3, 1),
+            "ms/step on GPU",
+            flush=True,
+        )
+        print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=30), flush=True)
+        save(OUT, record)
+
+
+MODELS = {
+    "smollm2-360m": "HuggingFaceTB/SmolLM2-360M",
+    "tinyllama-1.1b": "TinyLlama/TinyLlama_v1.1",
+    "sheared-1.3b": "princeton-nlp/Sheared-LLaMA-1.3B",
+}
+
+
+def part_h(record, seeds, model, steps=2000, batch=4):
+    """Should ``v_every=4, v_lr=0.004`` be LRD's default? The same test on other teachers.
+
+    For one teacher at width ratio 0.5 on WikiText-2 (4 x 128 tokens per step): the current
+    default (v1x1) and the candidate (v4x2) at equal updates, then the candidate at the wall
+    time the current default took (its setup and per-step cost measured on this node from two
+    pilot runs). Validation is test rows 0-255, the reported test slice rows 256-511.
+    """
+    name = MODELS[model]
+    tok = AutoTokenizer.from_pretrained(name)
+    teacher = AutoModelForCausalLM.from_pretrained(name, dtype=torch.float32).to(DEV).eval()
+    train = wiki_rows(tok, "train", 128)
+    test = wiki_rows(tok, "test", 128)
+    x_val, x_test = test[:256], test[256:512]
+    out = record.setdefault("defaults", {}).setdefault(model, {"teacher": name, "runs": {}})
+    out["revision"] = getattr(teacher.config, "_commit_hash", None)
+    runs = out["runs"]
+
+    def run(arm, n, seed, rows):
+        every, mult = {"v1x1": (1, 1), "v4x2": (4, 2)}[arm]
+        cfg = substill.LRDConfig.for_ratio(
+            teacher,
+            width_ratio=0.5,
+            steps=n,
+            seed=seed,
+            device=DEV.type,
+            shuffle=False,
+            v_every=every,
+        )
+        cfg.v_lr = mult * V_LR_STEP
+        loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(n)]
+        torch.cuda.synchronize()
+        tic = time.monotonic()
+        result = substill.learned_restriction_distill(teacher, loader, config=cfg)
+        torch.cuda.synchronize()
+        return result, time.monotonic() - tic
+
+    def record_run(key, result, seconds, n):
+        m = result.student.to(DEV).eval()
+        val, val_rows = test_ppl(m, x_val)
+        ppl, rows_ = test_ppl(m, x_test)
+        runs[key] = {
+            "steps": n,
+            "seconds": seconds,
+            "val_ppl": val,
+            "val_rows": val_rows,
+            "ppl": ppl,
+            "rows": rows_,
+            "final_kd": result.final_kd,
+            "max_principal_angle": result.max_principal_angle,
+            "parameters": sum(q.numel() for q in m.parameters()),
+        }
+        print("defaults", model, key, n, round(seconds), round(val, 3), round(ppl, 3), flush=True)
+        save(OUT, record)
+        del m
+        torch.cuda.empty_cache()
+
+    for seed in seeds:
+        order = torch.randperm(len(train), generator=torch.Generator().manual_seed(1000 + seed))
+        need = 2 * batch * steps  # room for the candidate's extra equal-time updates
+        rows = train[order.repeat(-(-need // len(order)))[:need]].clone()
+        for arm in ("v1x1", "v4x2"):
+            key = f"{arm}/seed{seed}/steps{steps}"
+            if key not in runs:
+                result, seconds = run(arm, steps, seed, rows)
+                record_run(key, result, seconds, steps)
+                del result
+        rates = out.setdefault("rates", {})
+        if f"seed{seed}" not in rates:
+            t = {}
+            for arm in ("v1x1", "v4x2"):
+                secs = [run(arm, n, seed, rows)[1] for n in (100, 300)]
+                per = (secs[1] - secs[0]) / 200
+                t[arm] = {"setup": secs[0] - 100 * per, "per_step": per}
+            rates[f"seed{seed}"] = t
+            print("defaults", model, "rates", t, flush=True)
+            save(OUT, record)
+        budget = runs[f"v1x1/seed{seed}/steps{steps}"]["seconds"]
+        r = rates[f"seed{seed}"]["v4x2"]
+        n = min(2 * steps, round((budget - r["setup"]) / r["per_step"]))
+        key = f"v4x2/seed{seed}/equal_time"
+        if key not in runs:
+            result, seconds = run("v4x2", n, seed, rows)
+            record_run(key, result, seconds, n)
+            del result
 
 
 DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
@@ -524,7 +885,7 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=["a", "b", "c", "d"], default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=list("abcdefgh"), default=["a", "b"])
     parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
@@ -534,6 +895,7 @@ def main():
     parser.add_argument("--drop-bos-row", action="store_true")
     parser.add_argument("--guard-zero-rows", action="store_true")
     parser.add_argument("--lrd-lr", type=float)
+    parser.add_argument("--model", choices=list(MODELS), default="smollm2-360m")
     args = parser.parse_args()
     NEXT.mkdir(exist_ok=True)
     record = json.loads(OUT.read_text()) if OUT.exists() else {"runs": {}}
@@ -555,6 +917,14 @@ def main():
         part_c(record, args.budgets, args.seeds[0])
     if "d" in args.parts:
         part_d(record, args.seeds, args.sweep_lrs)
+    if "e" in args.parts:
+        part_e(record, args.seeds)
+    if "f" in args.parts:
+        part_f(record, args.seeds)
+    if "g" in args.parts:
+        part_g(record)
+    if "h" in args.parts:
+        part_h(record, args.seeds, args.model)
 
 
 if __name__ == "__main__":

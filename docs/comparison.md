@@ -3,8 +3,9 @@
 **The short version.** Most ways of shrinking a model either cut pieces out of it and retrain,
 or pick a smaller set of directions with a fixed formula and stop there. Substill builds the
 small model from the directions the big one uses, then *learns* which directions to keep while
-it trains the small model to copy the big one. On the same data and the same number of
-training steps, that gives a better small model than the approaches below. And you get back
+it trains the small model to copy the big one. On the same data, with the same number of
+training steps or the same time on the same GPU, that gives a better small model than the
+approaches below. And you get back
 an ordinary model of the class you started with.
 
 ## At a glance
@@ -15,7 +16,7 @@ code.
 
 | Method | How it shrinks a model | What substill adds |
 |---|---|---|
-| **Minitron** (NVIDIA) | Prune by importance, then distill | Learns what to keep *while* it distills, in one stage. **Measured:** lower perplexity in 6 of 6 runs |
+| **Minitron** (NVIDIA) | Prune by importance, then distill | Learns what to keep *while* it distills, in one stage. **Measured:** lower perplexity in 6 of 6 runs at equal steps and 9 of 9 at equal GPU time |
 | **Sheared LLaMA** | Learn a pruning mask, then continue pretraining | Keeps a learned blend of directions, not just a subset of neurons, and learns it in the same stage that trains the model. Learns from the original model's full predictions, not from raw text alone |
 | **LLM-Pruner** | Prune coupled structures, then LoRA recovery | Uniform layer widths, so the result saves and loads with `save_pretrained` / `from_pretrained`. LLM-Pruner's own README says its pruned models need `torch.load` |
 | **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace beats the PCA rule by 5% |
@@ -62,6 +63,22 @@ both training lengths.
 :alt: Llama-160M shrunk to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three runs each
 ```
 
+### Against prune-then-distill at equal GPU time: better on every run
+
+Learning what to keep costs extra work per step, so we also gave both methods the same
+wall-clock time on the same GPU (one NVIDIA L4) and let each run as many steps as fit. By
+default substill updates its kept directions every fourth step, which makes each step cheaper
+while every batch still counts. It won all nine runs, and its lead grows with the budget.
+
+| GPU time | Prune + distill | **Substill** | Improvement |
+|---:|---:|---:|---:|
+| 2 minutes | 75.2 | **74.1** | 1.5% |
+| 4 minutes | 64.4 | **62.8** | 2.5% |
+| 8 minutes | 57.8 | **56.2** | 2.8% |
+
+*Budgets of 126, 252 and 504 seconds. Llama-160M shrunk 3× to 53M, 4 × 128 tokens per step, three runs each. The 95% intervals on
+the improvement are 0.8–2.1%, 1.9–3.1% and 2.2–3.3%.*
+
 ### Against the SVD family: learning beats every fixed rule
 
 SliceGPT, ASVD, SVD-LLM and AIR each choose the directions to keep with a fixed formula. We
@@ -107,7 +124,8 @@ further from the original's.
 ## Which should I use?
 
 - **You want a smaller version of a Llama or Mistral model.** Use substill's
-  `learned_restriction_distill`. It sizes, builds, trains and returns the student.
+  `learned_restriction_distill`. It sizes, builds, trains and returns the student. Its defaults
+  are the settings that won at equal GPU time.
 - **You want a smaller robot policy or another transformer.** Use substill's MLP narrowing.
 - **You already have a small model and only want a better training loss.** MiniLLM, GKD and
   DistiLLM are losses, and substill's `kd` option lets you train with forward, reverse or
@@ -116,7 +134,9 @@ further from the original's.
 ## How these comparisons were run
 
 Llama-160M shrunk 3.07× and measured on WikiText-2. Within each comparison, every arm used the
-same student size, data and number of training steps. The SVD-family rows use each method's rule for choosing the
+same student size and data, and either the same number of training steps or, in the equal-time
+table, the same seconds on one L4 (each method's own speed was measured first on the same
+machine, and prune-then-distill's pruning step was not counted against its time). The SVD-family rows use each method's rule for choosing the
 subspace, rebuilt inside substill's pipeline and distilled identically; they are not the
 authors' full released systems. The prune-then-distill rows rebuild the recipe Minitron uses,
 not NVIDIA's released models. The descriptions of the other methods come from their papers
