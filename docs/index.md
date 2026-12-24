@@ -72,7 +72,24 @@ of SVD-based compression methods, each rebuilt in the same pipeline. See
 :alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
 ```
 
-These results are offline for the robot policy and at 160M parameters for LLMs. The
+**How much of a popular model is junk?** We deleted MLP units from 15 popular
+open models and measured what was left. Delete a third of ViT-L/16 and distill for 29 minutes,
+and it keeps 98% of its ImageNetV2 accuracy. Over a fifth of SmolVLA goes with no training at
+all. Modern LLMs are the exception: they use their MLPs, and shrinking them far takes real
+training.
+The [junk survey](junk.md) has every run and control.
+
+```{image} assets/junk_oneshot.png
+:class: only-light
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+```
+
+```{image} assets/junk_oneshot-dark.png
+:class: only-dark
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+```
+
+These results are offline for the robot policies and at 160M parameters for LLM distillation. The
 [capacity audit](capacity_audit.md) has every run behind them and what they do not show yet.
 
 ## Install
@@ -137,6 +154,7 @@ comparison
 :hidden:
 
 benchmarks
+junk
 api
 ```
 

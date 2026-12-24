@@ -577,7 +577,41 @@ def diagnose():
         torch.cuda.empty_cache()
 
 
+SWEEP_KEEP = (0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3)
+
+
+def sweep():
+    """No training: narrow every MLP at each keep fraction, with and without the refit, and
+    score against the full policy on the test and later frames. Writes next/vla_sweep.json."""
+    NEXT.mkdir(exist_ok=True)
+    frames = frame_sets(Observations())
+    teacher = load_policy()
+    sets = {"test": OFFSETS["test"], "late": OFFSETS["late"]}
+    ref = {s: actions(teacher, frames[s], off) for s, off in sets.items()}
+    demo = {s: torch.stack([o["demo"] for o in frames[s]]) for s in sets}
+    record = {
+        "teacher_parameters": count(teacher),
+        "teacher_vs_demo": {s: mean(errors(ref[s], demo[s])["mse"]) for s in sets},
+        "runs": [],
+    }
+    for keep in SWEEP_KEEP:
+        units, fits = calibrate(remove_dead(load_policy()), frames["train"][::2], keep)
+        for refit in (True, False):
+            m = narrow(remove_dead(load_policy()), units, fits if refit else None)
+            run = {"keep": keep, "refit": refit, "parameters": count(m)}
+            for s, off in sets.items():
+                run[s] = mean(errors(actions(m, frames[s], off), ref[s])["mse"])
+            record["runs"].append(run)
+            print(run, flush=True)
+            save(NEXT / "vla_sweep.json", record)
+            del m
+            torch.cuda.empty_cache()
+
+
 if __name__ == "__main__":
     import sys
 
-    diagnose() if sys.argv[1:] == ["diagnose"] else main(sys.argv[1:] or ["base", "multi"])
+    if sys.argv[1:] in (["diagnose"], ["sweep"]):
+        {"diagnose": diagnose, "sweep": sweep}[sys.argv[1]]()
+    else:
+        main(sys.argv[1:] or ["base", "multi"])

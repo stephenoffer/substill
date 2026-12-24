@@ -25,6 +25,7 @@
     <td align="center"><h3>39% smaller</h3>SmolVLA robot policy,<br>450M → 276M parameters</td>
     <td align="center"><h3>25% faster</h3>the same policy<br>on a CPU</td>
     <td align="center"><h3>15 wins in 15 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps or equal GPU time</td>
+    <td align="center"><h3>98% at ⅔ the size</h3>ViT-L/16 on ImageNetV2,<br>29 minutes of distillation</td>
   </tr>
 </table>
 
@@ -81,6 +82,23 @@ No GPU or download handy? Clone the repository and run `python examples/learned_
 | A ResNet classifier | [`substill.vision`](https://stephenoffer.github.io/substill/guide.html) | ResNet-50 on CIFAR-10, about 8 points better than random init |
 
 ## Results
+
+### How much of a popular model is junk?
+
+We measured it on 15 popular open models, LLMs, image classifiers and robot policies, as Anyscale jobs. For each MLP, substill ranks the hidden units by the output energy they write, deletes the weakest and refits the output weights. Then we score the model on held-out data, with no training at all, and again after a short distillation.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_oneshot-dark.png">
+  <img src="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_oneshot.png" width="900"
+       alt="Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%">
+</picture>
+
+- **A third of ViT-L/16 is junk.** Delete 33% of its parameters, distill for 29 minutes on one GPU, and it keeps 98% of its ImageNetV2 accuracy. ConvNeXt-B at 47% deleted keeps 95% after 18 minutes.
+- **Over a fifth of SmolVLA goes with no training at all.** Delete 23% of the robot policy and its actions move by less than 1% of its own error against the human demonstrations. Delete half and they move by 3.6%.
+- **The junk is specific weights.** Delete random units instead, without the refit, and the same models collapse: ViT-B keeps 9% of its accuracy instead of 89%, and Llama-3.1-8B's perplexity goes to 17,214 instead of 21.
+- **LLMs are the exception.** Trained on trillions of tokens, they use their MLPs. Deleting a tenth of Llama-3.1-8B's MLP units costs 4 points of ARC-Easy with no retraining. A 35-minute distillation brings Llama-3.2-1B with 13% deleted back to 92%, but with a third deleted the same budget reaches 69%. Shrinking an LLM far takes real training, which is what LRD is for. OpenVLA, a robot policy built on Llama-2-7B, behaves the same way.
+
+Every run, control and caveat: [How much of a popular model is junk?](https://stephenoffer.github.io/substill/junk.html)
 
 ### Robot policies: SmolVLA, 39% smaller
 

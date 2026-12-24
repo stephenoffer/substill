@@ -1,6 +1,7 @@
 """Draw the README and docs figures into docs/assets/, each in a light and a -dark variant.
 
-Charts read docs/results/capacity_2026-12-22.json, so they show the measured numbers.
+Charts read docs/results/capacity_2026-12-22.json and docs/results/junk/, so they show the
+measured numbers.
 
 pip install matplotlib pillow && python scripts/make_figures.py
 """
@@ -551,6 +552,178 @@ def svd_chart(path):
     plt.close(fig)
 
 
+# --- junk: how much of a popular model can be deleted ------------------------------------
+
+
+def junk_data():
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    from scripts.junk import summarize
+
+    return summarize
+
+
+def junk_chart(path):
+    """Quality kept when half of every MLP's units are deleted, no training, one bar a model."""
+    sm = junk_data()
+    rows = []
+    for tag, d in sm.load().items():
+        if tag in ("smolvla", "openvla"):
+            continue
+        r = next(
+            r
+            for r in d["runs"]
+            if r["keep"] == 0.5
+            and r["refit"]
+            and r["allocation"] == "uniform"
+            and r["selection"] == "energy"
+        )
+        rows.append((sm.NAMES[tag], d["family"], sm.quality(d, r), r["removed_fraction"]))
+    rows.sort(key=lambda r: r[2])
+    fig, ax = plt.subplots(figsize=(10, 4.6), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.17, right=0.97, top=0.8, bottom=0.12)
+    style(ax)
+    y = np.arange(len(rows))
+    color = {"vision": C["blue"], "llm": C["orange"]}
+    ax.barh(y, [r[2] * 100 for r in rows], height=0.62, color=[color[r[1]] for r in rows])
+    for yi, (_, _, q, removed) in zip(y, rows, strict=True):
+        ax.text(
+            q * 100 + 1,
+            yi,
+            f"{q:.0%} kept  ·  {removed:.0%} of parameters gone",
+            va="center",
+            fontsize=9.5,
+            color=C["ink"],
+        )
+    ax.set(yticks=y, xlim=(0, 140), xticks=[0, 25, 50, 75, 100])
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10.5, color=C["ink"])
+    ax.set_xticklabels(["0%", "25%", "50%", "75%", "100% = original"])
+    ax.set_xlabel(
+        "quality kept: ImageNetV2 top-1 (vision) or ARC-Easy and HellaSwag accuracy above chance "
+        "(LLMs)",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    handles = [plt.Rectangle((0, 0), 1, 1, color=color[k]) for k in ("vision", "llm")]
+    ax.legend(
+        handles,
+        ["Vision models", "Language models"],
+        loc="lower right",
+        frameon=False,
+        fontsize=9.5,
+        labelcolor=C["ink"],
+    )
+    fig.suptitle(
+        "Delete half of every MLP, no retraining: ViTs keep 89–95%, LLMs about half",
+        x=0.02,
+        ha="left",
+        fontsize=13,
+        weight="bold",
+        color=C["ink"],
+    )
+    fig.text(
+        0.02,
+        0.86,
+        "Units ranked by the output energy they write, output weights refitted by least squares. "
+        "Held-out data; nothing trained.",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    fig.savefig(path, facecolor=C["surface"])
+    plt.close(fig)
+
+
+def recovery_chart(path):
+    """Original, deleted (no training) and recovered quality, one row a model and deletion."""
+    sm = junk_data()
+    rows = []
+    order = ("vitl", "convnext-b", "vitb", "rn50", "llama32-1b")
+    files = sorted(
+        sm.RESULTS.glob("*-rec*.json"), key=lambda f: (order.index(f.stem.split("-rec")[0]), f.stem)
+    )
+    for f in files:
+        tag = f.stem.split("-rec")[0]
+        d = json.loads(f.read_text())
+        fam = "llm" if "wikitext2_ppl" in d["base"] else "vision"
+        meta = {"family": fam, "base": d["base"]}
+        for r in d["runs"]:
+            if r["selection"] != "energy":
+                continue
+            rows.append(
+                (
+                    f"{sm.NAMES[tag]}, {r['removed_fraction']:.0%} deleted"
+                    + (f", lr {sm.rate(d['args']['lr'])}" if fam == "llm" else ""),
+                    sm.quality(meta, r["one_shot"]),
+                    sm.quality(meta, r["recovered"]),
+                )
+            )
+    height = 0.45 * len(rows) + 1.5
+    fig, ax = plt.subplots(figsize=(10, height), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.31, right=0.97, top=1 - 0.75 / height, bottom=0.55 / height)
+    style(ax)
+    y = np.arange(len(rows))[::-1]
+    for yi, (_, before, after) in zip(y, rows, strict=True):
+        ax.plot([before * 100, after * 100], [yi, yi], color=C["muted"], lw=2, zorder=1)
+        ax.scatter(
+            [before * 100],
+            [yi],
+            s=70,
+            color=C["ink2"],
+            edgecolors=C["surface"],
+            linewidths=2,
+            zorder=3,
+        )
+        ax.scatter(
+            [after * 100],
+            [yi],
+            s=90,
+            color=C["blue"],
+            edgecolors=C["surface"],
+            linewidths=2,
+            zorder=3,
+        )
+        ax.text(
+            max(before, after) * 100 + 1.5,
+            yi,
+            f"{after:.0%}",
+            va="center",
+            fontsize=10,
+            weight="bold",
+            color=C["ink"],
+        )
+    ax.axvline(100, color=C["ink2"], lw=1.2, ls="--")
+    ax.set(yticks=y, xlim=(0, 108), ylim=(-0.6, len(rows) - 0.4), xticks=[0, 25, 50, 75, 100])
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10, color=C["ink"])
+    ax.set_xticklabels(["0%", "25%", "50%", "75%", "100% = original"])
+    ax.scatter([], [], s=70, color=C["ink2"], label="deleted, no training")
+    ax.scatter([], [], s=90, color=C["blue"], label="after a short distillation")
+    fig.legend(
+        loc="upper left",
+        bbox_to_anchor=(0.01, 1 - 0.38 / height),
+        ncol=2,
+        frameon=False,
+        fontsize=9.5,
+        labelcolor=C["ink"],
+    )
+    ax.set_xlabel(
+        "quality kept: ImageNetV2 top-1, or ARC-Easy and HellaSwag accuracy above chance",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    fig.suptitle(
+        "After a short distillation, vision models are back near the original;"
+        " the LLM only at small cuts",
+        x=0.02,
+        ha="left",
+        fontsize=13,
+        weight="bold",
+        color=C["ink"],
+    )
+    fig.savefig(path, facecolor=C["surface"])
+    plt.close(fig)
+
+
 def draw_all():
     global C
     for theme, colors in THEMES.items():
@@ -562,6 +735,8 @@ def draw_all():
         llm_chart(ASSETS / f"results_llm{suffix}.png")
         size_chart(ASSETS / f"vla_sizes{suffix}.png")
         svd_chart(ASSETS / f"results_svd{suffix}.png")
+        junk_chart(ASSETS / f"junk_oneshot{suffix}.png")
+        recovery_chart(ASSETS / f"junk_recovery{suffix}.png")
     for p in sorted(ASSETS.iterdir()):
         print(f"{p.relative_to(ROOT)}  {p.stat().st_size / 1e3:.0f} kB")
 

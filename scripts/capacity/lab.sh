@@ -16,6 +16,7 @@
 #   latency     batch-one CPU timing of the action-expert variants (plan item 5)
 #   vlaenv      CUDA venv with the VLA dependency set
 #   vla         SmolVLA width compression and recovery, validated offline (plan item 5, GPU)
+#   vla-sweep   SmolVLA MLP narrowing at several widths, no training (GPU)
 #   gpuenv      CUDA venv for permanence
 #   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU);
 #               permanence:<seeds>:<parts> runs a subset, e.g. permanence:1:a or permanence:0:a,b
@@ -187,6 +188,7 @@ for stage in "$@"; do
         vla) need_ffmpeg && vla_run "$HERE/vla_compress.py" ;;
         vla:*) need_ffmpeg && vla_run "$HERE/vla_compress.py" ${stage#vla:} ;;  # e.g. vla:single
         vla-diagnose) need_ffmpeg && vla_run "$HERE/vla_compress.py" diagnose ;;
+        vla-sweep) need_ffmpeg && vla_run "$HERE/vla_compress.py" sweep ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
             # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager

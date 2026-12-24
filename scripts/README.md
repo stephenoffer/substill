@@ -21,6 +21,7 @@ needed for any number the README or the live docs publish.
 | [`archive/fsd/`](archive/fsd) | Archived. The FSD/F-ASD era: the Llama-3.2 trainer (`distill_llama32_fsd.py`), the GPT-2 headline experiment, the F-ASD ablation ladder and its aggregator, the pillar ablation grid, and an lm-evaluation-harness wrapper. | FSD/CPSD era. Cited only by the archived and legacy docs (`docs/archive/`, `docs/legacy/`) and `papers/archive/`; `docs/init_findings.md` did not reproduce those numbers under compute matching. |
 | [`archive/cpsd/`](archive/cpsd) | Archived. The CPSD era: the matched-compression head-to-head (`cpsd_compare.py`), result aggregation, and the GQA-Llama CPI init probe. | Same as `archive/fsd/`. |
 | [`archive/repro_baselines/`](archive/repro_baselines) | Archived. Matched-architecture vanilla KD, DistiLLM, MiniLLM and GKD baselines for the FSD Llama-3.2 student. They read the `student_arch.json` that `archive/fsd/distill_llama32_fsd.py` writes. | None. These were never run. |
+| [`junk/`](junk) | The junk survey: one-shot MLP deletion sweeps for LLMs and vision models (`sweep.py`), OpenVLA (`openvla.py`), distillation after deletion (`recover.py`), the Anyscale launcher (`submit.sh`, `job.sh`, `fetch.py`) and the tables (`summarize.py`). SmolVLA's sweep is `capacity/vla_compress.py sweep`. | [`docs/junk.md`](../docs/junk.md) and the junk section of the top-level README, from [`docs/results/junk/`](../docs/results/junk). |
 | [`make_figures.py`](make_figures.py) | Draws the README and docs figures into `docs/assets/`, light and dark. | The charts read [`docs/results/capacity_2026-12-22.json`](../docs/results/capacity_2026-12-22.json); the SVD-comparison values and the published model sizes are written in the script. |
 
 ## Launchers
@@ -30,6 +31,7 @@ Each `*submit.sh` file submits Anyscale jobs. Not every one launches the script 
 | launcher | runs |
 |---|---|
 | `capacity/submit.sh` | one job that runs the given `capacity/lab.sh` stages; `lab.sh` runs the capacity scripts |
+| `junk/submit.sh` | one job that runs `junk/job.sh`, which runs `sweep.py`, `recover.py` or `openvla.py` on one model |
 | `archive/cpsd/cpsd_compare_submit.sh` | `archive/cpsd/cpsd_compare.py` |
 | `archive/cpsd/cpsd_experiment_submit.sh` | `archive/fsd/fsd_headline_experiment.py` |
 | `archive/fsd/fasd_ablation_submit.sh` | `archive/fsd/fasd_ablation.py` |

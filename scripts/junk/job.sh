@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Anyscale entrypoint for submit.sh: install, run the sweep, print the result to the log.
+set -euo pipefail
+TAG="$1"
+shift
+if [[ -d /mnt/local_storage ]]; then export HF_HOME=/mnt/local_storage/hf; fi
+python -m pip install --quiet torch torchvision --index-url https://download.pytorch.org/whl/cu128
+if [[ $1 == openvla ]]; then  # OpenVLA's remote code needs its pinned stack
+    python -m pip install --quiet transformers==4.40.1 tokenizers==0.19.1 timm==0.9.10 av pyarrow pillow
+    MODULE=scripts.junk.openvla
+    shift
+else
+    python -m pip install --quiet "transformers>=4.57" datasets timm accelerate safetensors pillow
+    MODULE=scripts.junk.sweep
+    if [[ $1 == recover ]]; then MODULE=scripts.junk.recover; shift; fi
+fi
+python -c "import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name())"
+OUT="${HF_HOME:-$HOME}/junk-$TAG.json"
+PYTHONPATH=. python -m "$MODULE" "$OUT" "$@" 2>&1 | grep --line-buffered -v -E "Warning|warn\(" || true
+test -s "$OUT"
+echo "=====BEGIN-JUNK-$TAG====="
+gzip -c "$OUT" | base64 -w 76
+echo "=====END-JUNK-$TAG====="
