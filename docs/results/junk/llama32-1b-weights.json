@@ -1,0 +1,181 @@
+{
+ "model": "unsloth/Llama-3.2-1B",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-llama32-1b-w.json",
+  "model": "unsloth/Llama-3.2-1B",
+  "seq": 2048,
+  "calib": 128,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "sparsity": [
+   0.1,
+   0.2,
+   0.3,
+   0.4,
+   0.5,
+   0.6,
+   0.7
+  ]
+ },
+ "parameters": 1235814400,
+ "base": {
+  "wikitext2_ppl": 9.5067654713315,
+  "arc_easy": 0.636,
+  "hellaswag": 0.566
+ },
+ "prunable": 973078528,
+ "runs": [
+  {
+   "how": "refit",
+   "sparsity": 0.1,
+   "pattern": "unstructured",
+   "zeroed": 91226112,
+   "removed_fraction": 0.07381861871815056,
+   "quality": 1.0085470085470085,
+   "wikitext2_ppl": 9.562683602200282,
+   "arc_easy": 0.637,
+   "hellaswag": 0.571,
+   "seconds": 178.62735969500002
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.2,
+   "pattern": "unstructured",
+   "zeroed": 190054400,
+   "removed_fraction": 0.153788788996147,
+   "quality": 0.992877492877493,
+   "wikitext2_ppl": 9.822060770883928,
+   "arc_easy": 0.626,
+   "hellaswag": 0.571,
+   "seconds": 178.74441198100004
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.3,
+   "pattern": "unstructured",
+   "zeroed": 288882688,
+   "removed_fraction": 0.23375895927414342,
+   "quality": 0.9715099715099715,
+   "wikitext2_ppl": 10.516603373552174,
+   "arc_easy": 0.614,
+   "hellaswag": 0.568,
+   "seconds": 179.99401892899994
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.4,
+   "pattern": "unstructured",
+   "zeroed": 387710976,
+   "removed_fraction": 0.3137291295521399,
+   "quality": 0.9230769230769234,
+   "wikitext2_ppl": 12.391827692968269,
+   "arc_easy": 0.609,
+   "hellaswag": 0.539,
+   "seconds": 179.66688159699993
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.7706552706552706,
+   "wikitext2_ppl": 17.1951762443846,
+   "arc_easy": 0.531,
+   "hellaswag": 0.51,
+   "seconds": 180.77535511399992
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.6,
+   "pattern": "unstructured",
+   "zeroed": 577765376,
+   "removed_fraction": 0.46751791854828684,
+   "quality": 0.5940170940170941,
+   "wikitext2_ppl": 32.298364052687724,
+   "arc_easy": 0.453,
+   "hellaswag": 0.464,
+   "seconds": 178.42396440499988
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.7,
+   "pattern": "unstructured",
+   "zeroed": 676593664,
+   "removed_fraction": 0.5474880888262833,
+   "quality": 0.33760683760683763,
+   "wikitext2_ppl": 115.25076582474503,
+   "arc_easy": 0.358,
+   "hellaswag": 0.379,
+   "seconds": 179.02088460000004
+  },
+  {
+   "how": "energy",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.6752136752136753,
+   "wikitext2_ppl": 22.386010202394587,
+   "arc_easy": 0.495,
+   "hellaswag": 0.479,
+   "seconds": 144.79831019699986
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.32336182336182334,
+   "wikitext2_ppl": 166.33070963931877,
+   "arc_easy": 0.345,
+   "hellaswag": 0.382,
+   "seconds": 63.83599918999994
+  },
+  {
+   "how": "random",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.009971509971509982,
+   "wikitext2_ppl": 761815.5156123295,
+   "arc_easy": 0.231,
+   "hellaswag": 0.276,
+   "seconds": 68.15478065899993
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.5370370370370371,
+   "wikitext2_ppl": 32.08237054790206,
+   "arc_easy": 0.426,
+   "hellaswag": 0.451,
+   "seconds": 190.60261066399994
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 486539264,
+   "removed_fraction": 0.3936992998301363,
+   "quality": 0.18091168091168092,
+   "wikitext2_ppl": 3310.510267132631,
+   "arc_easy": 0.304,
+   "hellaswag": 0.323,
+   "seconds": 65.66499709599998
+  }
+ ],
+ "after_restore": {
+  "wikitext2_ppl": 9.5067654713315,
+  "arc_easy": 0.636,
+  "hellaswag": 0.566
+ },
+ "seconds": 1919.576822704,
+ "device": "NVIDIA L4"
+}

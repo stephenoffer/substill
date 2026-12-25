@@ -96,7 +96,7 @@ We measured it on 15 popular open models, LLMs, image classifiers and robot poli
 - **A third of ViT-L/16 is junk.** Delete 33% of its parameters, distill for 29 minutes on one GPU, and it keeps 98% of its ImageNetV2 accuracy. ConvNeXt-B at 47% deleted keeps 95% after 18 minutes.
 - **Over a fifth of SmolVLA goes with no training at all.** Delete 23% of the robot policy and its actions move by less than 1% of its own error against the human demonstrations. Delete half and they move by 3.6%.
 - **The junk is specific weights.** Delete random units instead, without the refit, and the same models collapse: ViT-B keeps 9% of its accuracy instead of 89%, and Llama-3.1-8B's perplexity goes to 17,214 instead of 21.
-- **LLMs are the exception.** Trained on trillions of tokens, they use their MLPs. Deleting a tenth of Llama-3.1-8B's MLP units costs 4 points of ARC-Easy with no retraining. A 35-minute distillation brings Llama-3.2-1B with 13% deleted back to 92%, but with a third deleted the same budget reaches 69%. Shrinking an LLM far takes real training, which is what LRD is for. OpenVLA, a robot policy built on Llama-2-7B, behaves the same way.
+- **In LLMs the junk is in single weights.** LLMs use their MLP units, heads and layers, but scored weight by weight, 8–34% of every one we tested can go with no training and quality within 1% (34% of Qwen3-8B, 29% of Mistral-7B). Zero a third of Llama-3.2-1B this way and distill for 6,000 steps, and it keeps 96% of its quality; the usual width cut with the same training keeps 67%. Up to 13% of an LLM is vocabulary that English text never uses.
 
 Every run, control and caveat: [How much of a popular model is junk?](https://stephenoffer.github.io/substill/junk.html)
 

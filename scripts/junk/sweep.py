@@ -329,6 +329,7 @@ def llm_setup(name, args):
             out[t] = choice_accuracy(model, tok, items)
         return out
 
+    evaluate.data = {"tok": tok, "calib": calib, "windows": windows, "tasks": tasks}  # llm_dead
     return model, transformer_sites(model), run_calibration, evaluate
 
 

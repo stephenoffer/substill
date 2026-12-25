@@ -1,0 +1,181 @@
+{
+ "model": "mistralai/Mistral-7B-v0.1",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-mistral-7b-w.json",
+  "model": "mistralai/Mistral-7B-v0.1",
+  "seq": 2048,
+  "calib": 128,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "sparsity": [
+   0.1,
+   0.2,
+   0.3,
+   0.4,
+   0.5,
+   0.6,
+   0.7
+  ]
+ },
+ "parameters": 7241732096,
+ "base": {
+  "wikitext2_ppl": 5.2196902437920825,
+  "arc_easy": 0.788,
+  "hellaswag": 0.706
+ },
+ "prunable": 6979321856,
+ "runs": [
+  {
+   "how": "refit",
+   "sparsity": 0.1,
+   "pattern": "unstructured",
+   "zeroed": 654311424,
+   "removed_fraction": 0.09035289007189476,
+   "quality": 1.0020120724346075,
+   "wikitext2_ppl": 5.225207393903857,
+   "arc_easy": 0.789,
+   "hellaswag": 0.707,
+   "seconds": 379.81834838900005
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.2,
+   "pattern": "unstructured",
+   "zeroed": 1363148800,
+   "removed_fraction": 0.18823518764978073,
+   "quality": 1.0080482897384306,
+   "wikitext2_ppl": 5.255906785817888,
+   "arc_easy": 0.798,
+   "hellaswag": 0.704,
+   "seconds": 383.47075999900017
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.3,
+   "pattern": "unstructured",
+   "zeroed": 2071986176,
+   "removed_fraction": 0.2861174852276667,
+   "quality": 1.0040241448692153,
+   "wikitext2_ppl": 5.353991905527119,
+   "arc_easy": 0.792,
+   "hellaswag": 0.706,
+   "seconds": 383.345425538
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.4,
+   "pattern": "unstructured",
+   "zeroed": 2780823552,
+   "removed_fraction": 0.3839997828055527,
+   "quality": 0.9617706237424547,
+   "wikitext2_ppl": 5.666610494328151,
+   "arc_easy": 0.776,
+   "hellaswag": 0.68,
+   "seconds": 387.2401199189999
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.9255533199195171,
+   "wikitext2_ppl": 6.599973045811868,
+   "arc_easy": 0.761,
+   "hellaswag": 0.659,
+   "seconds": 387.3686302440001
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.6,
+   "pattern": "unstructured",
+   "zeroed": 4143972352,
+   "removed_fraction": 0.5722349704553334,
+   "quality": 0.8048289738430582,
+   "wikitext2_ppl": 9.72561685146743,
+   "arc_easy": 0.689,
+   "hellaswag": 0.611,
+   "seconds": 386.2066781819999
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.7,
+   "pattern": "unstructured",
+   "zeroed": 4852809728,
+   "removed_fraction": 0.6701172680332195,
+   "quality": 0.4969818913480885,
+   "wikitext2_ppl": 22.617393753636524,
+   "arc_easy": 0.5,
+   "hellaswag": 0.494,
+   "seconds": 383.0209314110002
+  },
+  {
+   "how": "energy",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.892354124748491,
+   "wikitext2_ppl": 6.498833599192672,
+   "arc_easy": 0.756,
+   "hellaswag": 0.631,
+   "seconds": 254.14114585299967
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.8832997987927567,
+   "wikitext2_ppl": 6.905847822398081,
+   "arc_easy": 0.725,
+   "hellaswag": 0.653,
+   "seconds": 101.37922461000016
+  },
+  {
+   "how": "random",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.014084507042253534,
+   "wikitext2_ppl": 41526.255282236445,
+   "arc_easy": 0.246,
+   "hellaswag": 0.268,
+   "seconds": 135.784868319
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.7756539235412474,
+   "wikitext2_ppl": 10.137891984309709,
+   "arc_easy": 0.674,
+   "hellaswag": 0.597,
+   "seconds": 424.8101527230001
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 3489660928,
+   "removed_fraction": 0.4818820803834387,
+   "quality": 0.7464788732394366,
+   "wikitext2_ppl": 13.460994155601199,
+   "arc_easy": 0.646,
+   "hellaswag": 0.596,
+   "seconds": 105.51094300600016
+  }
+ ],
+ "after_restore": {
+  "wikitext2_ppl": 5.2196902437920825,
+  "arc_easy": 0.788,
+  "hellaswag": 0.706
+ },
+ "seconds": 3953.2895578390003,
+ "device": "NVIDIA L40S"
+}

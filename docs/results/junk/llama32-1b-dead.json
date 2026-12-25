@@ -1,0 +1,337 @@
+{
+ "model": "unsloth/Llama-3.2-1B",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-llama32-1b-dead.json",
+  "model": "unsloth/Llama-3.2-1B",
+  "seq": 2048,
+  "calib": 128,
+  "layer_calib": 32,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "vocab_docs": 100000
+ },
+ "parameters": 1235814400,
+ "base": {
+  "wikitext2_ppl": 9.5067654713315,
+  "arc_easy": 0.636,
+  "hellaswag": 0.566
+ },
+ "vocab": {
+  "count_documents": 100000,
+  "count_tokens": 46018224,
+  "vocab_rows": 128256,
+  "tied": true,
+  "kept_tokens": 83707,
+  "seen_at_least_10": 59117,
+  "dropped_tokens": 44549,
+  "removed_parameters": 91236352,
+  "removed_fraction": 0.07382690475204044,
+  "held_out_tokens": 263742,
+  "held_out_outside_kept": 1519,
+  "quality": 0.9985754985754988,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.635,
+  "hellaswag": 0.566,
+  "ppl_kept_targets": {
+   "trimmed": 9.379830029578713,
+   "original": 9.443059569925575
+  }
+ },
+ "heads": {
+  "weakest_half_energy": [
+   0.17414338055099385,
+   0.2578477717560836,
+   0.3109797339644229,
+   0.3403035714408192,
+   0.27938100622262096,
+   0.33073861722625164,
+   0.3345604390215715,
+   0.31335922023816115,
+   0.3543605888143597,
+   0.26519310309159155,
+   0.24717345474202024,
+   0.24494064228210322,
+   0.23346517407489895,
+   0.24601514349382303,
+   0.27367724653636866,
+   0.1056722143785525
+  ],
+  "runs": [
+   {
+    "keep": 0.75,
+    "refit": true,
+    "selection": "energy",
+    "heads_kept": [
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24,
+     24
+    ],
+    "removed_fraction": 0.027151675850354273,
+    "quality": 0.9501424501424502,
+    "wikitext2_ppl": 37.448580768426915,
+    "arc_easy": 0.62,
+    "hellaswag": 0.547
+   },
+   {
+    "keep": 0.5,
+    "refit": true,
+    "selection": "energy",
+    "heads_kept": [
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16
+    ],
+    "removed_fraction": 0.054303351700708435,
+    "quality": 0.7962962962962966,
+    "wikitext2_ppl": 392.2118321892045,
+    "arc_easy": 0.538,
+    "hellaswag": 0.521
+   },
+   {
+    "keep": 0.25,
+    "refit": true,
+    "selection": "energy",
+    "heads_kept": [
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8,
+     8
+    ],
+    "removed_fraction": 0.08145502755106271,
+    "quality": 0.47435897435897434,
+    "wikitext2_ppl": 1459.9225862099688,
+    "arc_easy": 0.405,
+    "hellaswag": 0.428
+   },
+   {
+    "keep": 0.5,
+    "refit": false,
+    "selection": "energy",
+    "heads_kept": [
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16
+    ],
+    "removed_fraction": 0.054303351700708435,
+    "quality": 0.31481481481481477,
+    "wikitext2_ppl": 6897.185906750019,
+    "arc_easy": 0.362,
+    "hellaswag": 0.359
+   },
+   {
+    "keep": 0.5,
+    "refit": false,
+    "selection": "random",
+    "heads_kept": [
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16,
+     16
+    ],
+    "removed_fraction": 0.054303351700708435,
+    "quality": 0.14814814814814814,
+    "wikitext2_ppl": 11045.971441237069,
+    "arc_easy": 0.296,
+    "hellaswag": 0.308
+   }
+  ]
+ },
+ "layers": {
+  "block_influence": [
+   0.6373695731163025,
+   0.3169689178466797,
+   0.28663331270217896,
+   0.2910451889038086,
+   0.287222683429718,
+   0.2805275321006775,
+   0.2459108829498291,
+   0.23514807224273682,
+   0.26062262058258057,
+   0.22985559701919556,
+   0.18097186088562012,
+   0.14373457431793213,
+   0.10558313131332397,
+   0.10932445526123047,
+   0.1235036849975586,
+   0.45898038148880005
+  ],
+  "runs": [
+   {
+    "dropped": [
+     12
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.0625,
+    "removed_fraction": 0.04921572689232301,
+    "quality": 0.9045584045584046,
+    "wikitext2_ppl": 13.85942449335353,
+    "arc_easy": 0.585,
+    "hellaswag": 0.55
+   },
+   {
+    "dropped": [
+     12,
+     13
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.09843145378464602,
+    "quality": 0.7065527065527066,
+    "wikitext2_ppl": 35.61583115562033,
+    "arc_easy": 0.5,
+    "hellaswag": 0.496
+   },
+   {
+    "dropped": [
+     10,
+     12
+    ],
+    "selection": "random",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.09843145378464602,
+    "quality": 0.6894586894586895,
+    "wikitext2_ppl": 28.373196929352066,
+    "arc_easy": 0.48,
+    "hellaswag": 0.504
+   },
+   {
+    "dropped": [
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.1875,
+    "removed_fraction": 0.14764718067696891,
+    "quality": 0.44444444444444453,
+    "wikitext2_ppl": 143.6325216537,
+    "arc_easy": 0.399,
+    "hellaswag": 0.413
+   },
+   {
+    "dropped": [
+     11,
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.19686290756929192,
+    "quality": 0.3532763532763533,
+    "wikitext2_ppl": 454.7462909184986,
+    "arc_easy": 0.355,
+    "hellaswag": 0.393
+   },
+   {
+    "dropped": [
+     4,
+     7,
+     8,
+     15
+    ],
+    "selection": "random",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.19686290756929192,
+    "quality": 0.41310541310541316,
+    "wikitext2_ppl": 151.77803712203098,
+    "arc_easy": 0.385,
+    "hellaswag": 0.405
+   },
+   {
+    "dropped": [
+     9,
+     10,
+     11,
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.375,
+    "removed_fraction": 0.29529436135393794,
+    "quality": 0.24643874643874653,
+    "wikitext2_ppl": 3887.5800438787005,
+    "arc_easy": 0.308,
+    "hellaswag": 0.365
+   }
+  ]
+ },
+ "stack": {
+  "vocab": true,
+  "heads_keep": null,
+  "layers_dropped": null,
+  "removed_fraction": 0.07382690475204044,
+  "quality": 0.9985754985754988,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.635,
+  "hellaswag": 0.566,
+  "ppl_kept_targets": 9.379830029578713
+ },
+ "seconds": 858.0941268579999,
+ "device": "NVIDIA L4"
+}

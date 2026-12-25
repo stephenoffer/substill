@@ -13,6 +13,9 @@ else
     python -m pip install --quiet "transformers>=4.57" datasets timm accelerate safetensors pillow
     MODULE=scripts.junk.sweep
     if [[ $1 == recover ]]; then MODULE=scripts.junk.recover; shift; fi
+    if [[ $1 == dead ]]; then MODULE=scripts.junk.llm_dead; shift; fi
+    if [[ $1 == dead-recover ]]; then MODULE=scripts.junk.llm_recover; shift; fi
+    if [[ $1 == weights ]]; then MODULE=scripts.junk.llm_weights; shift; fi
 fi
 python -c "import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name())"
 OUT="${HF_HOME:-$HOME}/junk-$TAG.json"

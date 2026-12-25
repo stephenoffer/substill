@@ -135,6 +135,34 @@ teacher's denoising velocity) gave a policy 39% smaller whose actions stay close
 original's. The recipe is `scripts/capacity/vla_compress.py`; the numbers are in the
 [capacity audit](capacity_audit.md).
 
+## Single weights (any linear layer)
+
+Language models use nearly all of their MLP units, but not all of their weights. Score each
+weight by the output energy it writes, `W_ij² · E[x_j²]`, zero the weakest, and let the rest of
+the row absorb the error through the inverse Gram matrix (the Optimal Brain Surgeon correction,
+in SparseGPT's column order). Prune one decoder layer at a time, recording each layer's Grams on
+the outputs of the layers already pruned, then distill with the zeroed weights held at zero.
+
+```python
+import torch
+from substill import GramRecorder
+from substill.compression.weight_prune import prune_weights
+
+for layer in model.model.layers:
+    linears = [m for m in layer.modules() if isinstance(m, torch.nn.Linear)]
+    with GramRecorder(linears) as rec:
+        for batch in calibration_batches:  # inputs to this layer, already through the pruned ones
+            layer(batch, **layer_kwargs)
+    for lin, gram in zip(linears, rec.gram):
+        lin.weight.data = prune_weights(lin.weight.data, gram, sparsity=0.5)  # or n=2, m=4
+```
+
+`how` picks the rule: `"refit"` (default), `"energy"` (score only, no refit), `"magnitude"` or
+`"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate. Zeroed weights save memory and
+time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the full layer-by-layer
+loop; on nine LLMs it removes 8–34% of all parameters with quality within 1% and no training
+([results](junk.md#single-weights)).
+
 ## Vision (ResNet)
 
 `substill.vision` applies the same activation-subspace idea to convolutional classifiers.

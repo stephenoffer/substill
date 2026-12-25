@@ -5,6 +5,7 @@
 #   bash scripts/junk/submit.sh qwen7b g6e.4xlarge llm Qwen/Qwen2.5-7B
 #   bash scripts/junk/submit.sh openvla g6e.4xlarge openvla
 #   bash scripts/junk/submit.sh vitb-rec g6e.4xlarge recover <timm or tv_ model> [--keep ...]
+#   bash scripts/junk/submit.sh llama8b-dead g6e.4xlarge dead NousResearch/Meta-Llama-3.1-8B
 #
 # Set JUNK_GRAM_GB to fit the Gram matrices on a smaller GPU (default 18 GB of float64).
 # The working tree is uploaded (not .git). The result JSON is printed to the job log between

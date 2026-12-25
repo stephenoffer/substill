@@ -154,9 +154,9 @@ def llm_trainer(args, tok):
     print("train rows", tuple(rows.shape), flush=True)
     order = torch.randperm(len(rows), generator=torch.Generator().manual_seed(0))
 
-    def run(teacher, model):
+    def run(teacher, model, logits=lambda o: o.logits):
         batches = (rows[order[i : i + args.batch]] for i in range(0, len(rows), args.batch))
-        return distill(teacher, model, batches, lambda o: o.logits, args)
+        return distill(teacher, model, batches, logits, args)
 
     return run
 

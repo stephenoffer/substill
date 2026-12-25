@@ -26,14 +26,19 @@ notices? Every run was an Anyscale job, and every number on this page comes from
 - **The bigger ViT carries more junk.** The weakest half of ViT-L's MLP units write 10% of its
   MLP output energy, against ViT-B's 15%. Delete 47% of each and distill: ViT-L keeps 95% of its
   accuracy, ViT-B 89%.
-- **LLMs are the exception, and we say so.** Across the language models we tested, from 0.5B to
-  8B parameters, the weakest half of MLP units write 21–28% of the output energy. Deleting just a
-  tenth of Llama-3.1-8B's MLP units (7% of the model) costs 4 points of ARC-Easy with no
-  retraining. Training wins much of it back at small cuts: Llama-3.2-1B with 13% deleted
-  returns to 92% after 35 minutes. At a third deleted, the same budget gets it to 69%.
-  Shrinking a modern LLM far takes a real training budget, which is what
-  [LRD](learned_restriction.md) is for. OpenVLA, a robot policy built on Llama-2-7B, behaves
-  the same way: deleting 6% of it changes most of its action tokens.
+- **In LLMs the junk is in single weights, not whole units.** Deleting whole MLP units, heads
+  or layers costs every LLM we tested, but scoring *individual weights* by the signal they carry
+  finds 8–34% of all parameters removable with no training and quality within 1%: 34% of
+  Qwen3-8B, 29% of Mistral-7B, 17% of Llama-3.1-8B. With half the weights gone, substill's
+  choice keeps 77–95% of quality, where the usual magnitude rule keeps 30–88%.
+- **A third of Llama-3.2-1B comes back to 96%.** Zero 33% of its parameters weight by weight
+  and distill for 6,000 steps: it keeps 95.9% of its benchmark quality (perplexity 11.31 against
+  9.50). Cutting the same share from MLP width and training identically reaches 67%.
+- **Up to 13% of an LLM is vocabulary English never uses.** Tokens absent from 46M tokens of
+  C4 are 35% of Llama 3's vocabulary and 47% of Qwen's. Trimming them removes 4.5% of
+  Llama-3.1-8B and 13% of Qwen2.5-0.5B at 99.7–100.3% of benchmark quality.
+- **OpenVLA**, a robot policy built on Llama-2-7B, uses its MLP units the way the LLMs do:
+  deleting 6% of it changes most of its action tokens.
 
 ## How we measured it
 
@@ -191,6 +196,97 @@ training, though training closes much of the gap. These
 budgets are small on purpose. Longer training would raise every row, and we have not measured
 how far.
 
+## Language models: where the junk is
+
+The unit sweep above says LLMs use their MLP units. We then asked the same question at every
+other granularity substill scores, on all nine LLMs, with no training: vocabulary rows,
+attention heads, whole layers and single weights.
+
+### Vocabulary, heads and layers
+
+- **Vocabulary.** We counted tokens on 100,000 C4 documents not used anywhere else (46–52M
+  tokens), dropped the embedding and output rows of every token that never occurred, and let
+  the model predict only kept tokens.
+- **Heads.** Each query head is scored by the output energy it writes through the attention
+  output projection, the same number are removed from every key-value group, and the output
+  projection is refitted (OLMo-2 is skipped: its query norm spans all heads).
+- **Layers.** Each layer is scored by one minus the cosine similarity of its input and output
+  (ShortGPT's block influence), and the least influential are dropped.
+
+| Model | Vocabulary trimmed: removed, quality | Quarter of heads: removed, quality | Least influential layers: removed, quality |
+|---|---:|---:|---:|
+| Llama-3.1-8B | 4.5%, 99.9% | 3.3%, 95% | 5.4%, 97% |
+| Qwen3-8B | 7.2%, 100.1% | 3.7%, 94% | 4.7%, 91% |
+| Mistral-7B | 0.3%, 99.9% | 3.7%, 98% | 6.0%, 95% |
+| Qwen2.5-7B | 6.7%, 99.9% | 2.7%, 98% | 6.1%, 91% |
+| OLMo-2-7B | 2.8%, 99.7% | skipped | 5.5%, 96% |
+| SmolLM2-1.7B | 0.1%, 99.9% | 5.9%, 93% | 7.8%, 82% |
+| Qwen2.5-1.5B | 7.1%, 99.9% | 2.9%, 66% | 6.1%, 91% |
+| Llama-3.2-1B | 7.4%, 99.9% | 2.7%, 95% | 4.9%, 90% |
+| Qwen2.5-0.5B | 13.0%, 100.3% | 2.2%, 97% | 6.0%, 85% |
+
+Vocabulary is free; heads and layers are not. Llama 3 and Qwen ship 128k- and 152k-token
+vocabularies, and 35% and 47% of those tokens never occur in English web text; Mistral's 32k
+and SmolLM2's 49k vocabularies have almost nothing to trim. About 0.55% of held-out tokens fall
+outside the kept set (0.01% for Mistral); they count as unpredictable, and perplexity for a
+trimmed model is measured over kept targets. The choice still matters for heads and layers:
+with half of Llama-3.1-8B's heads gone, the energy ranking with refit keeps 83%, random heads
+17.5%; Qwen2.5-7B with 21% of its layers dropped keeps 73%, random layers 2%.
+
+### Single weights
+
+`substill.compression.weight_prune` scores each weight by the output energy it writes,
+`W_ij² · E[x_j²]`. A large weight on an input that is nearly always zero writes nothing, and
+magnitude pruning keeps it anyway. When it zeroes weights it moves their error onto the rest of
+the row through the inverse Gram matrix (the Optimal Brain Surgeon correction, applied in
+SparseGPT's column order). Every linear layer in the decoder is pruned, layer by layer, each
+from the inputs that the already-pruned layers before it produce, on the same 128 × 2,048 C4
+calibration tokens. Embeddings and the output head are left dense, so a sparsity of 50% removes
+36–48% of the whole model.
+
+Quality kept (WikiText-2 perplexity in brackets; the original's is under the model name). The
+"free" column is the largest share of all parameters removed with quality within 1%:
+
+| Model | Free | 10% of weights | 30% | 50% | 50%, score alone | 50%, magnitude | 50%, random | 2:4 | 2:4, magnitude |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Llama-3.1-8B (6.19) | 17% | 100% (6.2) | 98% (6.7) | 86% (9.3) | 82% (9.6) | 58% (33.1) | 0% | 70% (16.1) | 40% (789) |
+| Qwen3-8B (9.35) | 34% | 101% (9.3) | 101% (9.5) | 95% (11.0) | 93% (11.0) | 54% (46.7) | 1% | 81% (14.5) | 23% (277) |
+| Mistral-7B (5.22) | 29% | 100% (5.2) | 100% (5.4) | 93% (6.6) | 89% (6.5) | 88% (6.9) | 1% | 78% (10.1) | 75% (13.5) |
+| Qwen2.5-7B (6.63) | 8% | 100% (6.6) | 95% (6.9) | 95% (8.1) | 88% (8.3) | 30% (366) | 2% | 88% (10.9) | 22% (2,548) |
+| OLMo-2-7B (6.01) | 17% | 100% (6.0) | 97% (6.5) | 90% (8.7) | 93% (7.9) | 82% (14.4) | 4% | 77% (11.9) | 68% (22.7) |
+| SmolLM2-1.7B (7.99) | 28% | 101% (8.0) | 99% (8.6) | 84% (12.9) | 81% (13.9) | 57% (343) | 7% | 60% (29.1) | 31% (1,202) |
+| Qwen2.5-1.5B (8.92) | 25% | 100% (8.9) | 99% (9.4) | 84% (12.8) | 82% (13.7) | 42% (84.7) | 3% | 62% (20.6) | 21% (3,463) |
+| Llama-3.2-1B (9.51) | 15% | 101% (9.6) | 97% (10.5) | 77% (17.2) | 68% (22.4) | 32% (166) | 1% | 54% (32.1) | 18% (3,311) |
+| Qwen2.5-0.5B (12.54) | 22% | 101% (12.6) | 105% (13.4) | 89% (19.3) | 85% (23.7) | 39% (382) | 7% | 65% (34.2) | 20% (5,317) |
+
+The signal is what finds the junk: at half the weights, the energy score beats magnitude on
+every model, by 4 points on Mistral up to 66 on Qwen2.5-7B, and in the 2:4 pattern by 3 to 65
+points. The refit adds 2 to 10 points on eight of the nine; on OLMo-2-7B the score alone did
+better (93% against 90%). Qwen2.5-7B's free cut is only 8% because it reads 97.6% at 17%,
+though it keeps 95% at 43%: benchmark noise of about ±1.5 points decides that column.
+
+### Retraining from each cut
+
+Then we took a third of Llama-3.2-1B away seven ways and distilled each one identically:
+6,000 steps of 4 × 1,024 C4 tokens, peak learning rate 1e-5, deleted weights held at zero.
+
+| Where the cut is taken | Parameters removed | No training | Distilled | Perplexity after | Training time |
+|---|---:|---:|---:|---:|---:|
+| Single weights (substill) | 33% | 91% | **96%** | 11.31 | 71 min |
+| Single weights, 2:4 | 39% | 55% | 79% | 16.28 | 71 min |
+| Vocabulary + MLP units | 33% | 64% | 78% | 16.03* | 51 min |
+| Vocabulary + heads + MLP units | 33% | 52% | 75% | 18.35* | 51 min |
+| MLP units | 33% | 54% | 67% | 18.10 | 46 min |
+| Heads + MLP units | 33% | 46% | 65% | 20.30 | 46 min |
+| Whole layers | 35% | 20% | 54% | 30.50 | 44 min |
+
+\*Over kept targets. The original's perplexity is 9.50.
+
+Cutting where the analysis finds junk decides how much training wins back. Single weights
+start at 91% and end at 95.9%, 28 points above the usual MLP-width cut at the same size and
+budget. The zeroed weights stay zero through training (402,915,328 before and after). Each row
+is one run.
+
 ## Robot policies
 
 ### SmolVLA
@@ -252,8 +348,13 @@ deleted with no effect at all.
 - ImageNetV2, not ImageNet. Top-1 is on ImageNetV2's matched-frequency set, which is harder:
   the ResNet-50 that scores 76.1% on the ImageNet validation set scores 63.5% here. We compare
   each model only with itself.
-- MLPs only. Attention, embeddings and norms were not touched. They hold 22–41% of the LLMs'
-  parameters and about a third of the ViTs'; any junk there is not counted.
+- MLPs only, outside the LLM section. For the vision models and the unit sweep, attention,
+  embeddings and norms were not touched. The LLM section covers heads, layers, vocabulary and
+  every linear layer of the decoder.
+- Zeroed weights are not yet faster. A weight-pruned model keeps its dense shape: it saves
+  memory and time only with sparse storage or kernels, and the 2:4 pattern is the one GPUs
+  accelerate. It also trains slower than a narrowed one (71 minutes against 46 for
+  Llama-3.2-1B).
 - No speed measurements here. Deleted MLP units make the model smaller and every MLP
   proportionally cheaper, but we did not time these models. SmolVLA's latency is in the
   capacity audit.
@@ -273,6 +374,10 @@ bash scripts/junk/submit.sh vitl-rec g6e.4xlarge recover vision \
   vit_large_patch16_224.augreg_in21k_ft_in1k --keep 0.5 0.3 --lr 3e-5 --batch 96
 bash scripts/junk/submit.sh llama32-1b-rec g6e.4xlarge recover llm unsloth/Llama-3.2-1B \
   --keep 0.5 --steps 6000   # LLMs default to --lr 1e-5
+bash scripts/junk/submit.sh llama8b-dead g6e.4xlarge dead NousResearch/Meta-Llama-3.1-8B
+bash scripts/junk/submit.sh llama8b-w g6e.8xlarge weights NousResearch/Meta-Llama-3.1-8B
+bash scripts/junk/submit.sh llama32-1b-rec-sparse g6e.8xlarge dead-recover unsloth/Llama-3.2-1B \
+  --arms sparse   # also: mlp layers heads_mlp vocab_mlp vocab_heads_mlp sparse24
 # SmolVLA uses the capacity-lab kit (see the capacity audit's Reproduce section)
 KIT=/path/to/Substill-Capacity-Lab bash scripts/capacity/submit.sh vla-sweep g6.2xlarge \
   load=base vlaenv vla-sweep emit
@@ -281,5 +386,6 @@ python scripts/junk/summarize.py
 ```
 
 `scripts/junk/sweep.py` is the deletion sweep, `recover.py` the distillation runs and
-`openvla.py` the OpenVLA driver. Llama-3.1-8B comes from the `NousResearch` mirror and
+`openvla.py` the OpenVLA driver. `llm_dead.py` measures vocabulary, heads and layers,
+`llm_weights.py` single weights, and `llm_recover.py` the seven Llama-3.2-1B cuts. Llama-3.1-8B comes from the `NousResearch` mirror and
 Llama-3.2-1B from the `unsloth` mirror, because Meta's own repositories need an access token.

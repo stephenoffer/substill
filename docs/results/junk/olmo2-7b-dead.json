@@ -1,0 +1,216 @@
+{
+ "model": "allenai/OLMo-2-1124-7B",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-olmo2-7b-dead.json",
+  "model": "allenai/OLMo-2-1124-7B",
+  "seq": 2048,
+  "calib": 128,
+  "layer_calib": 32,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "vocab_docs": 100000
+ },
+ "parameters": 7298617344,
+ "base": {
+  "wikitext2_ppl": 6.010072578250355,
+  "arc_easy": 0.83,
+  "hellaswag": 0.694
+ },
+ "vocab": {
+  "count_documents": 100000,
+  "count_tokens": 46069812,
+  "vocab_rows": 100352,
+  "tied": false,
+  "kept_tokens": 75036,
+  "seen_at_least_10": 58916,
+  "dropped_tokens": 25316,
+  "removed_parameters": 207388672,
+  "removed_fraction": 0.02841478902445663,
+  "held_out_tokens": 261752,
+  "held_out_outside_kept": 1491,
+  "quality": 0.9970703124999999,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.828,
+  "hellaswag": 0.693,
+  "ppl_kept_targets": {
+   "trimmed": 5.90201013659741,
+   "original": 5.923511179846655
+  }
+ },
+ "heads": {
+  "skipped": "OLMo-2 normalizes queries across heads; slicing heads changes it"
+ },
+ "layers": {
+  "block_influence": [
+   0.29980987310409546,
+   0.14871501922607422,
+   0.1172865629196167,
+   0.11836540699005127,
+   0.12778836488723755,
+   0.1393224000930786,
+   0.15060114860534668,
+   0.1296568512916565,
+   0.11141788959503174,
+   0.11002910137176514,
+   0.11223757266998291,
+   0.10308247804641724,
+   0.0887073278427124,
+   0.08513176441192627,
+   0.08625733852386475,
+   0.08628606796264648,
+   0.08965051174163818,
+   0.08675217628479004,
+   0.07815492153167725,
+   0.06769520044326782,
+   0.06639677286148071,
+   0.05739039182662964,
+   0.05430513620376587,
+   0.041701436042785645,
+   0.039961397647857666,
+   0.036444664001464844,
+   0.03737175464630127,
+   0.03446686267852783,
+   0.03719151020050049,
+   0.05851930379867554,
+   0.07584607601165771,
+   0.07447218894958496
+  ],
+  "runs": [
+   {
+    "dropped": [
+     25,
+     27
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.0625,
+    "removed_fraction": 0.055460244717824736,
+    "quality": 0.9638671875000001,
+    "wikitext2_ppl": 7.340086700987653,
+    "arc_easy": 0.802,
+    "hellaswag": 0.685
+   },
+   {
+    "dropped": [
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.11092048943564947,
+    "quality": 0.9208984375,
+    "wikitext2_ppl": 10.713474964001282,
+    "arc_easy": 0.786,
+    "hellaswag": 0.657
+   },
+   {
+    "dropped": [
+     12,
+     25,
+     28,
+     31
+    ],
+    "selection": "random",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.11092048943564947,
+    "quality": 0.8945312499999999,
+    "wikitext2_ppl": 11.323181854612606,
+    "arc_easy": 0.767,
+    "hellaswag": 0.649
+   },
+   {
+    "dropped": [
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.1875,
+    "removed_fraction": 0.1663807341534742,
+    "quality": 0.802734375,
+    "wikitext2_ppl": 21.223516457569062,
+    "arc_easy": 0.709,
+    "hellaswag": 0.613
+   },
+   {
+    "dropped": [
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.22184097887129894,
+    "quality": 0.6279296875,
+    "wikitext2_ppl": 52.8795155980434,
+    "arc_easy": 0.598,
+    "hellaswag": 0.545
+   },
+   {
+    "dropped": [
+     2,
+     6,
+     9,
+     13,
+     18,
+     20,
+     28,
+     29
+    ],
+    "selection": "random",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.22184097887129894,
+    "quality": 0.5595703124999999,
+    "wikitext2_ppl": 23.33016846921306,
+    "arc_easy": 0.564,
+    "hellaswag": 0.509
+   },
+   {
+    "dropped": [
+     19,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28,
+     29,
+     31
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.375,
+    "removed_fraction": 0.3327614683069484,
+    "quality": 0.34277343749999994,
+    "wikitext2_ppl": 1722.6499258323538,
+    "arc_easy": 0.449,
+    "hellaswag": 0.402
+   }
+  ]
+ },
+ "stack": {
+  "vocab": true,
+  "heads_keep": null,
+  "layers_dropped": null,
+  "removed_fraction": 0.02841478902445663,
+  "quality": 0.9970703124999999,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.828,
+  "hellaswag": 0.693,
+  "ppl_kept_targets": 5.90201013659741
+ },
+ "seconds": 947.705719004,
+ "device": "NVIDIA L40S"
+}
