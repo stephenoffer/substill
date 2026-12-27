@@ -17,6 +17,7 @@ Use ``temperature`` to soften distributions like classic KD.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Literal
 
@@ -26,7 +27,7 @@ from torch.nn import functional as F
 
 from ..util.validation import check_choice
 
-KDLoss = Literal["forward_kl", "reverse_kl", "skew_kl"]
+KDLoss = Literal["forward_kl", "reverse_kl", "skew_kl", "distillm_skl", "distillm_srkl"]
 SkewDirection = Literal["student_to_mix", "teacher_to_mix"]
 
 
@@ -112,8 +113,8 @@ def skew_kl(
     s_logp = _log_probs(student_logits, temperature)
     t_p = t_logp.exp()
     s_p = s_logp.exp()
-    mix = alpha * t_p + (1.0 - alpha) * s_p
-    log_mix = mix.clamp_min(1e-12).log()
+    # log(alpha p_t + (1 - alpha) p_s) in log space: exact where both probabilities underflow.
+    log_mix = torch.logaddexp(t_logp + math.log(alpha), s_logp + math.log1p(-alpha))
 
     if direction == "student_to_mix":
         per_tok = (s_p * (s_logp - log_mix)).sum(dim=-1)
@@ -220,8 +221,7 @@ def adaptive_skew_kl(
     raw_alpha = torch.sigmoid(tau * (H_t - H_s))
     alpha_t = raw_alpha.clamp(alpha_min, alpha_max).unsqueeze(-1)  # (..., 1)
 
-    mix = alpha_t * t_p + (1.0 - alpha_t) * s_p
-    log_mix = mix.clamp_min(1e-12).log()
+    log_mix = torch.logaddexp(t_logp + alpha_t.log(), s_logp + (-alpha_t).log1p())
 
     if direction == "student_to_mix":
         per_tok = (s_p * (s_logp - log_mix)).sum(dim=-1)
@@ -327,11 +327,32 @@ class PlateauDetector:
         }
 
 
-KD_LOSSES = {"forward_kl": forward_kl, "reverse_kl": reverse_kl, "skew_kl": skew_kl}
+def distillm_skl(student_logits: Tensor, teacher_logits: Tensor, **kwargs) -> Tensor:
+    """DistiLLM's skew KL, ``KL(p_t || 0.1 p_t + 0.9 p_s)`` (Ko et al., 2024, alpha = 0.1)."""
+    return skew_kl(student_logits, teacher_logits, alpha=0.1, direction="teacher_to_mix", **kwargs)
+
+
+def distillm_srkl(student_logits: Tensor, teacher_logits: Tensor, **kwargs) -> Tensor:
+    """DistiLLM's skew reverse KL, ``KL(p_s || 0.9 p_t + 0.1 p_s)`` (alpha = 0.1 on the student)."""
+    return skew_kl(student_logits, teacher_logits, alpha=0.9, direction="student_to_mix", **kwargs)
+
+
+KD_LOSSES = {
+    "forward_kl": forward_kl,
+    "reverse_kl": reverse_kl,
+    "skew_kl": skew_kl,
+    "distillm_skl": distillm_skl,
+    "distillm_srkl": distillm_srkl,
+}
 
 
 def kd_loss(name: KDLoss) -> Callable[..., Tensor]:
-    """The KD loss called ``name``: ``"forward_kl"``, ``"reverse_kl"`` or ``"skew_kl"``."""
+    """The KD loss called ``name``.
+
+    ``"skew_kl"`` is :func:`skew_kl` at its defaults, ``KL(p_s || 0.1 p_t + 0.9 p_s)``,
+    bounded by 0.105 nats per token and kept for the results recorded with it; for
+    DistiLLM's divergences use ``"distillm_skl"`` or ``"distillm_srkl"``.
+    """
     check_choice("KD loss", name, KDLoss)
     return KD_LOSSES[name]
 
@@ -343,6 +364,8 @@ __all__ = [
     "forward_kl",
     "reverse_kl",
     "skew_kl",
+    "distillm_skl",
+    "distillm_srkl",
     "adaptive_skew_kl",
     "contrastive_response_loss",
     "PlateauDetector",

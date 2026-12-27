@@ -3,8 +3,12 @@
 For a branch with orthonormal basis ``V in R^{C x C}`` (columns sorted
 by descending eigenvalue), we choose the smallest rank ``k`` such that
 patching the branch activation ``x`` with ``P_k x = V[:, :k] V[:, :k]^T x``
-keeps the teacher's next-token log-probability nearly unchanged on a
-calibration set.
+keeps the teacher's next-token log-probability nearly unchanged on a calibration set.
+
+``V`` is usually the eigenbasis of the *centered* covariance, yet ``x`` itself is projected,
+not ``mu + P_k (x - mu)``: the student built from the profile carries ``V^T x`` with no mean
+offset, so the mean's component outside the basis is lost there too, and the score has to
+charge for it.
 
 Concretely the score for a candidate ``k`` is::
 
@@ -63,8 +67,8 @@ def _weighted_kl(
     ref_logits: Tensor,
     pat_logits: Tensor,
     weights: Tensor | None,
-) -> float:
-    """Token-weighted KL(ref || pat) averaged over tokens."""
+) -> tuple[float, float]:
+    """Token-weighted KL(ref || pat): the weighted sum and the total weight."""
     if ref_logits.shape != pat_logits.shape:
         raise ValueError(f"logits shape mismatch: {ref_logits.shape} vs {pat_logits.shape}")
     logp_ref = F.log_softmax(ref_logits, dim=-1)
@@ -72,14 +76,13 @@ def _weighted_kl(
     p_ref = logp_ref.exp()
     per_tok = (p_ref * (logp_ref - logp_pat)).sum(dim=-1)
     if weights is None:
-        return float(per_tok.mean().item())
+        return float(per_tok.sum().item()), float(per_tok.numel())
     w = weights.to(per_tok.device, dtype=per_tok.dtype)
     if w.shape != per_tok.shape:
         raise ValueError(
             f"token weights shape {w.shape} does not match per-token shape {per_tok.shape}"
         )
-    denom = w.sum().clamp_min(1e-8)
-    return float((per_tok * w).sum().item() / denom.item())
+    return float((per_tok * w).sum().item()), float(w.sum().item())
 
 
 def _patch_hook(spec: BranchSpec, V_k: Tensor):
@@ -136,17 +139,18 @@ def _score_rank(
     ref_logits_per_batch: list[Tensor],
     weights_per_batch: list[Tensor | None] | None,
 ) -> float:
-    """Average weighted KL across calib_batches under patching with V[:, :k]."""
+    """Weighted KL over every calibration token, ``sum w KL / sum w``, patching V[:, :k]."""
     V_k = basis[:, :k].contiguous()
     module = teacher.get_submodule(spec.module_path)
     hook = module.register_forward_hook(_patch_hook(spec, V_k))
     try:
-        vals: list[float] = []
+        total = weight = 0.0
         for idx, batch in enumerate(calib_batches):
             pat_logits = _run_teacher(teacher, batch, device)
             w = weights_per_batch[idx] if weights_per_batch is not None else None
-            vals.append(_weighted_kl(ref_logits_per_batch[idx], pat_logits, w))
-        return sum(vals) / max(1, len(vals))
+            s, n = _weighted_kl(ref_logits_per_batch[idx], pat_logits, w)
+            total, weight = total + s, weight + n
+        return total / max(weight, 1e-8)
     finally:
         hook.remove()
 

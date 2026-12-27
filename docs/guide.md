@@ -74,14 +74,14 @@ function-identical to the trained module and carries zero inference overhead.
 | `steps` | `2000` | training steps |
 | `lr` | `3e-4` | AdamW LR for the Euclidean residual `D` (was `1e-3` before 0.5; 3e-4 gives about 10% lower perplexity) |
 | `v_lr` | `0.0` | Stiefel step for `V`, in **radians of subspace rotation per step**; `0` selects the default. Dimensionless, so it needs no per-teacher constant (see `learned_restriction.md` §9c) |
-| `kd` | `"forward_kl"` | KD objective: `forward_kl` / `reverse_kl` / `skew_kl` |
+| `kd` | `"forward_kl"` | KD objective: `forward_kl` / `reverse_kl` / `distillm_skl` / `distillm_srkl` (DistiLLM's skew KL and skew reverse KL); `skew_kl` is `KL(p_s ‖ 0.1·p_t + 0.9·p_s)`, a weak signal bounded by 0.105 nats per token, kept for older results |
 | `basis` | `"pca"` | `V0` initializer: `pca` / `identity` / `gn` |
 | `free_core` | `True` | train `V` **and** `D` jointly (the verified winner) |
 
 Rather than hand-specifying the geometry, size the student from a compression ratio:
 
 ```python
-config = substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000, kd="skew_kl")
+config = substill.LRDConfig.for_ratio(teacher, width_ratio=0.5, steps=2000, kd="distillm_skl")
 geom = substill.plan_restricted_geometry(teacher, width_ratio=0.5)   # inspect the choice
 ```
 
@@ -160,7 +160,7 @@ for layer in model.model.layers:
 `how` picks the rule: `"refit"` (default), `"energy"` (score only, no refit), `"magnitude"` or
 `"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate. Zeroed weights save memory and
 time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the full layer-by-layer
-loop; on nine LLMs it removes 8–34% of all parameters with quality within 1% and no training
+loop; on fourteen LLMs, two of them mixture-of-experts, it removes 8–34% of all parameters with quality within 1% and no training
 ([results](junk.md#single-weights)).
 
 ## Vision (ResNet)
@@ -179,7 +179,7 @@ distill_classifier(teacher, student, train_loader, val_loader=val_loader)
 
 Note that a ReLU CNN has no rotation-equivariant residual stream, so the learned rotation
 that drives the LRD win is not available here. Channel *selection* is, and it still beats
-random init by about 8 points. See [concepts](concepts.md) for why.
+random init by about 2 points on ResNet-50 / CIFAR-10. See [concepts](concepts.md) for why.
 
 ## FSD/CPSD pipeline (earlier method)
 

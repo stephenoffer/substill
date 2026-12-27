@@ -197,9 +197,9 @@ ReLU convolutional network, where only channel *selection* commutes with the
 nonlinearity, not rotation.
 
 So on a ResNet-50, you can still select the teacher's behaviorally important channels and
-absorb its weights into them, and that works: it beats random initialization by around 8
-points of accuracy on CIFAR-10. But you cannot *rotate* the subspace, and sure enough, the
-learned-rotation variant does no better than plain selection there.
+absorb its weights into them, and that works: it beats random initialization by around 2
+points of accuracy on CIFAR-10. But you cannot *rotate* the subspace, and sure enough,
+choosing the channels against the distillation loss does no better than plain selection there.
 
 That is a useful negative. It means the transformer win comes specifically from
 rotating the subspace, not merely from selecting it. The vision arm isolates the mechanism

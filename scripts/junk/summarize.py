@@ -29,10 +29,18 @@ NAMES = {
     "q15": "Qwen2.5-1.5B",
     "llama32-1b": "Llama-3.2-1B",
     "q05": "Qwen2.5-0.5B",
+    "gemma2-9b": "Gemma-2-9B",
+    "phi4mini": "Phi-4-mini",
+    "gemma3-1b": "Gemma-3-1B",
+    "olmoe": "OLMoE-1B-7B",
+    "qwen15moe": "Qwen1.5-MoE-A2.7B",
     "vitl": "ViT-L/16",
     "vitb": "ViT-B/16",
     "convnext-b": "ConvNeXt-B",
     "rn50": "ResNet-50",
+    "swinb": "Swin-B",
+    "deitb": "DeiT-B",
+    "clipb": "CLIP ViT-B/16",
     "openvla": "OpenVLA-7B",
     "smolvla": "SmolVLA",
 }
@@ -137,6 +145,8 @@ def main():
     print("|---|---:|---:|---:|---:|---:|---:|")
     for f in sorted(RESULTS.glob("*-rec*.json")):
         d = json.loads(f.read_text())
+        if any("arm" in r for r in d["runs"]):
+            continue  # llm_recover.py's arms (granularity study), not recover.py's sweep
         meta = {"family": "llm" if "wikitext2_ppl" in d["base"] else "vision", "base": d["base"]}
         control = {r["keep"]: r for r in d["runs"] if r["selection"] == "random"}
         a = d["args"]

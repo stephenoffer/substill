@@ -581,8 +581,9 @@ def junk_chart(path):
         )
         rows.append((sm.NAMES[tag], d["family"], sm.quality(d, r), r["removed_fraction"]))
     rows.sort(key=lambda r: r[2])
-    fig, ax = plt.subplots(figsize=(10, 4.6), dpi=200, facecolor=C["surface"])
-    fig.subplots_adjust(left=0.17, right=0.97, top=0.8, bottom=0.12)
+    tall = 1.6 + 0.3 * len(rows)
+    fig, ax = plt.subplots(figsize=(10, tall), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.17, right=0.97, top=1 - 0.92 / tall, bottom=0.55 / tall)
     style(ax)
     y = np.arange(len(rows))
     color = {"vision": C["blue"], "llm": C["orange"]}
@@ -615,7 +616,7 @@ def junk_chart(path):
         labelcolor=C["ink"],
     )
     fig.suptitle(
-        "Delete half of every MLP, no retraining: ViTs keep 89–95%, LLMs about half",
+        "Delete half of every MLP, no retraining: vision transformers keep 81–95%, LLMs about half",
         x=0.02,
         ha="left",
         fontsize=13,
@@ -624,7 +625,7 @@ def junk_chart(path):
     )
     fig.text(
         0.02,
-        0.86,
+        1 - 0.6 / tall,
         "Units ranked by the output energy they write, output weights refitted by least squares. "
         "Held-out data; nothing trained.",
         fontsize=9,
@@ -634,13 +635,154 @@ def junk_chart(path):
     plt.close(fig)
 
 
+def weight_runs():
+    """Per LLM: name, substill's sweep [(removed, quality)], and the 50% runs by rule."""
+    sm = junk_data()
+    out = []
+    for f in sorted((ROOT / "docs" / "results" / "junk").glob("*-weights.json")):
+        tag = f.stem.removesuffix("-weights")
+        d = json.loads(f.read_text())
+        if d.get("family", "llm") != "llm" or tag not in sm.NAMES or tag == "openvla":
+            continue
+        flat = [r for r in d["runs"] if r["pattern"] == "unstructured"]
+        sweep = sorted((r["removed_fraction"], r["quality"]) for r in flat if r["how"] == "refit")
+        half = {r["how"]: r for r in flat if r["sparsity"] == 0.5}
+        out.append((sm.NAMES[tag], sweep, half))
+    return out
+
+
+def weights_chart(path):
+    """Half of every decoder weight zeroed, no training: substill against magnitude, per LLM."""
+    rows = sorted(weight_runs(), key=lambda r: r[2]["refit"]["quality"])
+    sub = [r[2]["refit"]["quality"] * 100 for r in rows]
+    mag = [r[2]["magnitude"]["quality"] * 100 for r in rows]
+    tall = 1.7 + 0.33 * len(rows)
+    fig, ax = plt.subplots(figsize=(10, tall), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.2, right=0.97, top=1 - 1.0 / tall, bottom=0.6 / tall)
+    style(ax)
+    y = np.arange(len(rows))
+    ax.hlines(y, mag, sub, color=C["muted"], lw=3, zorder=1)
+    ax.scatter(mag, y, s=70, color=C["ink2"], zorder=2, label="magnitude pruning")
+    ax.scatter(sub, y, s=90, color=C["orange"], zorder=3, label="substill")
+    for yi, a, b in zip(y, mag, sub, strict=True):
+        ax.text(b + 1.5, yi, f"{b:.0f}%", va="center", fontsize=10, weight="bold", color=C["ink"])
+        ax.text(a - 1.5, yi, f"{a:.0f}%", va="center", ha="right", fontsize=9, color=C["ink2"])
+    ax.set(yticks=y, xlim=(0, 108), xticks=[0, 25, 50, 75, 100])
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10.5, color=C["ink"])
+    ax.set_xticklabels(["0%", "25%", "50%", "75%", "100% = original"])
+    ax.set_xlabel(
+        "quality kept: ARC-Easy and HellaSwag accuracy above chance", fontsize=9, color=C["ink2"]
+    )
+    ax.legend(loc="lower left", frameon=False, fontsize=10, labelcolor=C["ink"])
+    fig.suptitle(
+        f"Half of every weight gone, no training: substill keeps {min(sub):.0f}–{max(sub):.0f}% "
+        f"on all {len(rows)} LLMs",
+        x=0.02,
+        ha="left",
+        fontsize=13,
+        weight="bold",
+        color=C["ink"],
+    )
+    fig.text(
+        0.02,
+        1 - 0.62 / tall,
+        f"Magnitude pruning, the usual rule, keeps {min(mag):.0f}–{max(mag):.0f}% of the same "
+        "models. Every linear layer of the decoder at 50% sparsity; held-out benchmarks.",
+        fontsize=9,
+        color=C["ink2"],
+    )
+    fig.savefig(path, facecolor=C["surface"])
+    plt.close(fig)
+
+
+def weights_animation(path):
+    """Substill's single-weight sweep drawn left to right on every LLM, magnitude at the end."""
+    runs = weight_runs()
+    free = [max((x for x, q in sw if q >= 0.99), default=0) * 100 for _, sw, _ in runs]
+    reveal, hold = 46, 26
+    frames = []
+    for i in range(reveal + hold):
+        t = ease(i / (reveal - 1))
+        edge = 70 * t
+        fig, ax = plt.subplots(figsize=(9, 4.6), dpi=100, facecolor=C["surface"])
+        fig.subplots_adjust(left=0.09, right=0.97, top=0.78, bottom=0.13)
+        style(ax)
+        ax.grid(axis="y", color=C["grid"], lw=1)
+        for _, sw, _ in runs:
+            x = np.array([0] + [r * 100 for r, _ in sw])
+            q = np.array([100] + [v * 100 for _, v in sw])
+            xs = np.linspace(0, min(edge, x[-1]), 120)
+            ax.plot(xs, np.interp(xs, x, q), color=C["orange"], lw=1.6, alpha=0.8)
+        for f, (_, sw, _) in zip(free, runs, strict=True):
+            if f and edge >= f:
+                q = np.interp(f, [0] + [r * 100 for r, _ in sw], [100] + [v * 100 for _, v in sw])
+                ax.scatter(f, q, s=42, color=C["aqua"], zorder=4, edgecolor=C["surface"], lw=1)
+        if i >= reveal:
+            k = min(1.0, (i - reveal + 1) / 8)
+            for _, _, half in runs:
+                m = half["magnitude"]
+                ax.scatter(
+                    m["removed_fraction"] * 100,
+                    m["quality"] * 100,
+                    marker="x",
+                    s=46,
+                    color=C["ink2"],
+                    alpha=k,
+                    lw=1.8,
+                )
+            ax.text(
+                3, 30, "×  magnitude pruning, same 50% cut", fontsize=10.5, color=C["ink2"], alpha=k
+            )
+        ax.text(
+            3,
+            10,
+            f"●  free cut, quality within 1%: {min(free):.0f}–{max(free):.0f}% of each model",
+            fontsize=10.5,
+            color=C["aqua"],
+            weight="bold",
+        )
+        ax.set(xlim=(0, 70), ylim=(0, 106), xticks=range(0, 71, 10), yticks=range(0, 101, 25))
+        ax.set_xticklabels([f"{v}%" for v in range(0, 71, 10)], color=C["ink2"])
+        ax.set_yticklabels([f"{v}%" for v in range(0, 101, 25)], color=C["ink2"])
+        ax.set_xlabel("share of all parameters zeroed, no training", color=C["ink2"])
+        ax.set_ylabel("quality kept", color=C["ink2"])
+        fig.text(
+            0.02,
+            0.92,
+            f"{len(runs)} LLMs, weight by weight: the first slice is free",
+            fontsize=15,
+            weight="bold",
+            color=C["ink"],
+        )
+        fig.text(
+            0.02,
+            0.85,
+            "substill scores every weight by the signal it carries, then "
+            "refits the rest. Each orange line is one model.",
+            fontsize=10.5,
+            color=C["ink2"],
+        )
+        fig.canvas.draw()
+        rgba = fig.canvas.buffer_rgba()
+        frames.append(Image.frombuffer("RGBA", fig.canvas.get_width_height(), rgba).convert("RGB"))
+        plt.close(fig)
+    palette = frames[-1].quantize(colors=64, method=Image.Quantize.MEDIANCUT)
+    out = [f.quantize(palette=palette, dither=Image.Dither.NONE) for f in frames]
+    out[0].save(path, save_all=True, append_images=out[1:], duration=MS, loop=0, optimize=True)
+
+
 def recovery_chart(path):
     """Original, deleted (no training) and recovered quality, one row a model and deletion."""
     sm = junk_data()
     rows = []
     order = ("vitl", "convnext-b", "vitb", "rn50", "llama32-1b")
-    files = sorted(
-        sm.RESULTS.glob("*-rec*.json"), key=lambda f: (order.index(f.stem.split("-rec")[0]), f.stem)
+    files = sorted(  # tag-rec, tag-rec67-lr1e5; tag-rec-<arm> files are the granularity study
+        (
+            f
+            for f in sm.RESULTS.glob("*-rec*.json")
+            if f.stem.split("-rec")[0] in order and not f.stem.split("-rec")[1].startswith("-")
+        ),
+        key=lambda f: (order.index(f.stem.split("-rec")[0]), f.stem),
     )
     for f in files:
         tag = f.stem.split("-rec")[0]
@@ -712,8 +854,7 @@ def recovery_chart(path):
         color=C["ink2"],
     )
     fig.suptitle(
-        "After a short distillation, vision models are back near the original;"
-        " the LLM only at small cuts",
+        "Minutes of distillation win back the cut: ViT-L returns to 98% at two-thirds the size",
         x=0.02,
         ha="left",
         fontsize=13,
@@ -737,6 +878,8 @@ def draw_all():
         svd_chart(ASSETS / f"results_svd{suffix}.png")
         junk_chart(ASSETS / f"junk_oneshot{suffix}.png")
         recovery_chart(ASSETS / f"junk_recovery{suffix}.png")
+        weights_chart(ASSETS / f"junk_weights{suffix}.png")
+        weights_animation(ASSETS / f"junk_weights{suffix}.gif")
     for p in sorted(ASSETS.iterdir()):
         print(f"{p.relative_to(ROOT)}  {p.stat().st_size / 1e3:.0f} kB")
 

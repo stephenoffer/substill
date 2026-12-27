@@ -127,7 +127,10 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
 
 @torch.no_grad()
 def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = None) -> nn.Module:
-    """Keep ``units`` of an MLP in place, for gated (gate/up/down) or plain (fc1/fc2) layouts.
+    """Keep ``units`` of an MLP in place, for gated, fused gated or plain layouts.
+
+    The layouts are gate/up/down, gate_up/down (Phi-3 and Phi-4, whose ``gate_up_proj`` stacks
+    every gate row above every up row) and fc1/fc2.
 
     Biases on the input side are sliced; the output bias is kept.
 
@@ -151,28 +154,32 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
     """
     if all(hasattr(mlp, n) for n in ("gate_proj", "up_proj", "down_proj")):
         inputs, out_name = ("gate_proj", "up_proj"), "down_proj"
+    elif all(hasattr(mlp, n) for n in ("gate_up_proj", "down_proj")):
+        inputs, out_name = ("gate_up_proj",), "down_proj"
     elif all(hasattr(mlp, n) for n in ("fc1", "fc2")):
         inputs, out_name = ("fc1",), "fc2"
     else:
-        raise ValueError("expected gate_proj/up_proj/down_proj or fc1/fc2")
+        raise ValueError("expected gate_proj/up_proj/down_proj, gate_up_proj/down_proj or fc1/fc2")
     old = getattr(mlp, out_name)
     ix = units.to(old.weight.device)
+    width = old.in_features
     if writer_weight is not None and writer_weight.shape != (old.out_features, len(ix)):
         raise ValueError(
             f"writer_weight must be {(old.out_features, len(ix))}, got {tuple(writer_weight.shape)}"
         )
     for name in inputs:
         lin = getattr(mlp, name)
+        rows = torch.cat([ix, ix + width]) if name == "gate_up_proj" else ix
         new = nn.Linear(
             lin.in_features,
-            len(ix),
+            len(rows),
             bias=lin.bias is not None,
             device=lin.weight.device,
             dtype=lin.weight.dtype,
         )
-        new.weight.copy_(lin.weight[ix])
+        new.weight.copy_(lin.weight[rows])
         if lin.bias is not None:
-            new.bias.copy_(lin.bias[ix])
+            new.bias.copy_(lin.bias[rows])
         setattr(mlp, name, new)
     out = nn.Linear(
         len(ix),

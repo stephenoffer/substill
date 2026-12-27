@@ -77,7 +77,27 @@ def test_rr_norm_q_random_orthogonal_preserves_norm():
 def test_calibrate_scale_sets_scalar():
     rr = RRNorm(8, use_scale=True, use_q=False)
     rr.calibrate_scale(rms_t=1.5, rms_s=0.5)
-    assert pytest.approx(float(rr.scale.item()), abs=1e-6) == 3.0
+    assert pytest.approx(float(rr.scale.item()), abs=1e-6) == 0.5 / 1.5
+
+
+def test_calibrated_norm_reproduces_teacher_norm_through_basis():
+    """With c from calibrate_scale, RRNorm(V^T h) equals V^T (h / rms(h)), the input the
+    absorbed weights expect, when every token keeps the same share of its energy."""
+    torch.manual_seed(0)
+    d, k = 16, 4
+    V = torch.linalg.qr(torch.randn(d, k))[0]
+    # Tokens whose energy splits the same way between span(V) and its complement.
+    a, b = torch.randn(64, k), torch.randn(64, d - k)
+    a = a / a.norm(dim=-1, keepdim=True) * 3.0
+    b = b / b.norm(dim=-1, keepdim=True) * 4.0
+    perp = torch.linalg.qr(torch.cat([V, torch.randn(d, d - k)], 1))[0][:, k:]
+    h = (a @ V.T + b @ perp.T) * torch.rand(64, 1).add(0.5)
+    rms_t = h.pow(2).mean(-1).sqrt().mean()
+    rms_s = (h @ V).pow(2).mean(-1).sqrt().mean()
+    rr = RRNorm(k, eps=0.0, use_scale=True, use_q=False)
+    rr.calibrate_scale(rms_t=float(rms_t), rms_s=float(rms_s))
+    want = (h / h.pow(2).mean(-1, keepdim=True).sqrt()) @ V
+    assert torch.allclose(rr(h @ V), want, atol=1e-5)
 
 
 def test_replace_layernorm_with_rrnorm_swaps_in_place():

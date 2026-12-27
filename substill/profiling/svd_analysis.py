@@ -9,6 +9,23 @@ import torch
 from torch import Tensor
 
 
+def _marchenko_pastur_median(beta: float) -> float:
+    """Median of the Marchenko-Pastur law with aspect ratio ``beta`` in (0, 1] and unit variance.
+
+    The density is ``sqrt((b - x)(x - a)) / (2 pi beta x)`` on ``[a, b]``,
+    ``a, b = (1 -+ sqrt(beta))^2``; the median is found from its cumulative integral.
+    """
+    a, b = (1 - math.sqrt(beta)) ** 2, (1 + math.sqrt(beta)) ** 2
+    # Substitute x = a + u^2: the density's 1/sqrt edge singularities (at x = 0 when beta = 1)
+    # become a smooth integrand, f(x) dx = sqrt(b - x) u^2 / (pi beta x) du.
+    u = torch.linspace(0, math.sqrt(b - a), 200_001, dtype=torch.float64)
+    x = a + u * u
+    g = (b - x).clamp_min(0).sqrt() * u * u / (math.pi * beta * x.clamp_min(1e-300))
+    cdf = torch.cat([g.new_zeros(1), torch.cumulative_trapezoid(g, u)])
+    cdf = cdf / cdf[-1]
+    return float(x[torch.searchsorted(cdf, torch.tensor([0.5], dtype=cdf.dtype))].item())
+
+
 @dataclass
 class LayerProfile:
     """Activation profile for one layer.
@@ -199,13 +216,13 @@ class SVDAnalyzer:
         omega = math.sqrt(
             2 * (beta + 1) + 8 * beta / ((beta + 1) + math.sqrt(beta * beta + 14 * beta + 1))
         )
-        lower_half = eigenvalues[eigenvalues.shape[0] // 2 :]
-        lower_half = lower_half[lower_half > 0]
-        if lower_half.numel() == 0:
+        # Noise level from the median eigenvalue (Gavish & Donoho's unknown-noise rule): with
+        # few signal directions the median sits in the noise bulk, whose median for unit noise
+        # is the Marchenko-Pastur median mu_beta.
+        median = float(eigenvalues.median().item())
+        if median <= 0:
             return self.eps_relative * lam_max
-        sigma_sq_proxy = float(lower_half.median().item())
-        bulk_mid = ((1 - math.sqrt(beta)) ** 2 + (1 + math.sqrt(beta)) ** 2) / 2
-        sigma_sq = sigma_sq_proxy / max(bulk_mid, 1e-12)
+        sigma_sq = median / _marchenko_pastur_median(beta)
         threshold = (omega * omega) * sigma_sq
         return torch.tensor(threshold, dtype=eigenvalues.dtype, device=eigenvalues.device)
 

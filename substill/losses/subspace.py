@@ -208,7 +208,10 @@ def cka_distance(Z_s: Tensor, Z_t: Tensor, eps: float = 1e-8) -> Tensor:
     num = (Zs.T @ Zt).pow(2).sum()
     den_s = (Zs.T @ Zs).pow(2).sum()
     den_t = (Zt.T @ Zt).pow(2).sum()
-    den = (den_s * den_t).clamp_min(eps).sqrt()
+    # Square roots before the product: den_s * den_t is a fourth power of the activations'
+    # scale and overflows float32 for large activations. Clamp before each root, whose
+    # gradient is infinite at zero.
+    den = den_s.clamp_min(eps).sqrt() * den_t.clamp_min(eps).sqrt()
     sim = num / den
     return (1.0 - sim).clamp_min(0.0)
 
@@ -304,7 +307,7 @@ class F_ASDLoss(nn.Module):
 
     def _make_projector(self, in_dim: int, out_dim: int) -> nn.Module:
         layer = nn.Linear(in_dim, out_dim, bias=False)
-        if self.projector_kind == "semiortho" and in_dim >= out_dim:
+        if self.projector_kind == "semiortho":  # orthogonal() handles wide and tall weights
             layer = orthogonal(layer)
         return layer
 
@@ -429,7 +432,13 @@ class F_ASDLoss(nn.Module):
 
             if b.name in self._folded:
                 if new_V.shape[0] == old.shape[0] and new_V.shape[1] >= old.shape[1]:
-                    old.copy_(new_V[:, : old.shape[1]].to(device=old.device, dtype=old.dtype))
+                    # ``old`` carries the fold's rotation (V @ W). Keep the new span but in
+                    # the coordinates closest to the old basis: new @ R with R the orthogonal
+                    # Procrustes solution of min ||new R - old||, R = U Vh for
+                    # svd(new^T old) = U S Vh.
+                    nv = new_V[:, : old.shape[1]].to(device=old.device, dtype=torch.float64)
+                    U, _, Vh = torch.linalg.svd(nv.T @ old.double())
+                    old.copy_((nv @ U @ Vh).to(old.dtype))
                 # Rank is locked for folded branches — don't touch branch_ks.
                 continue
 

@@ -6,10 +6,14 @@ projections that compose into an attention circuit, which breaks the circuit:
   - QK score circuit: ``q_S^T k_S = q^T V_q V_k^T k`` ≠ ``q^T k`` unless ``V_q = V_k``.
   - OV value circuit: ``W_O V_o V_v^T W_V`` ≠ ``W_O W_V`` unless ``V_o = V_v``.
 
-CPI uses a **shared subspace** so the ``V V^T`` factor cancels: per KV-group, one
-orthonormal basis ``V`` is used for both sides of the circuit. This module provides
-the construction helpers that turn per-group bases into the block-diagonal output
-basis the builder feeds to :func:`absorbed_linear_init`, plus diagnostics.
+CPI uses a **shared subspace**: per KV-group, one orthonormal basis ``V`` is used for
+both sides of the circuit, so the circuit becomes ``W_O V V^T W_V``. That removes the
+mismatch between two *different* bases; it does not make ``V V^T`` cancel. With fewer
+student than teacher head dimensions ``V V^T`` is a projector, and what remains lost is
+the value (or query/key) energy outside ``span(V)``, which the top-PCA choice minimizes.
+This module provides the construction helpers that turn per-group bases into the
+block-diagonal output basis the builder feeds to :func:`absorbed_linear_init`, plus
+diagnostics.
 
 Distinction from KQ-SVD (2512.05916): we do NOT compute the best rank-r SVD of the
 operator ``W_Q^T W_K``; we preserve the circuit by *sharing the activation subspace*
@@ -18,8 +22,11 @@ and is QK-only / KV-cache-only; the OV circuit + weight-side construction here i
 unclaimed delta.
 
 RoPE caveat: the QK shared basis only commutes with RoPE when ``V`` respects RoPE's
-2D rotation planes — see :mod:`substill.profiling.gqa_basis` (RoPE-aware path). The OV/value
-circuit carries no RoPE, so the shared-subspace construction applies directly there.
+2D rotation planes *and* the student rotates each kept plane at the teacher's frequency
+for it, which a stock RoPE does only for evenly spaced planes (see
+:func:`substill.profiling.rope.rope_aware_basis`); see :mod:`substill.profiling.gqa_basis`
+(RoPE-aware path). The OV/value circuit carries no RoPE, so the shared-subspace
+construction applies directly there.
 """
 
 from __future__ import annotations
@@ -137,8 +144,8 @@ def apply_ov_align_init(
     The disjoint baseline gives ``v_proj`` output basis ``V_v`` but ``o_proj`` input
     basis ``V_r`` (residual) — a pure mismatch that breaks ``W_O W_V`` on GQA models.
     This re-inits v_proj with its own per-group cross-plane PCA (no RoPE on V) and
-    o_proj with the *same* per-head value basis as input, so the OV circuit is exactly
-    preserved while V keeps its energy-optimal basis. Q/K are left as the baseline.
+    o_proj with the *same* per-head value basis as input, so the OV circuit loses only
+    the value energy outside that basis, with no added basis mismatch. Q/K are left as the baseline.
     Returns #layers re-initialized.
     """
     from ..builders import _residual_basis
@@ -217,10 +224,11 @@ def apply_cpi_attention_init(
     Uses one shared-per-KV-group circuit-preserving basis, avoiding the GQA
     disjoint-basis mismatch that a per-projection basis would introduce.
     Per group g: one basis is shared by all query heads in g and the group's K (so
-    ``q_h·k_g`` is preserved) and one by V and the matching O-input columns (so
-    ``W_O W_V`` is preserved). The Q/K basis is **plane-aligned** when ``rope_aware``
-    (commutes with RoPE); the V/O basis is cross-plane PCA (V carries no RoPE — the
-    clean win). Overwrites the disjoint absorbed init in place. Returns #layers done.
+    ``q_h·k_g`` keeps the energy inside the shared subspace) and one by V and the matching
+    O-input columns (so ``W_O W_V`` becomes ``W_O V V^T W_V``). The Q/K basis is
+    **plane-aligned** when ``rope_aware`` (exact under RoPE only at matching frequencies;
+    see :func:`substill.profiling.rope.rope_aware_basis`); the V/O basis is cross-plane PCA
+    (V carries no RoPE). Overwrites the disjoint absorbed init in place. Returns #layers done.
     """
     from ..builders import _residual_basis
     from ..profiling.rope import rope_aware_basis

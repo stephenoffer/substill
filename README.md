@@ -1,8 +1,8 @@
 <h1 align="center">substill</h1>
 
 <p align="center">
-  <b>Make big models small without starting over.</b><br>
-  Shrink LLMs and robot policies in a few lines of PyTorch, and get an ordinary PyTorch model back.
+  <b>Every model carries dead weight. Substill finds it and cuts it out.</b><br>
+  Shrink LLMs, vision models and robot policies in a few lines of PyTorch, and get an ordinary PyTorch model back.
 </p>
 
 <p align="center">
@@ -22,14 +22,14 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h3>39% smaller</h3>SmolVLA robot policy,<br>450M → 276M parameters</td>
-    <td align="center"><h3>25% faster</h3>the same policy<br>on a CPU</td>
-    <td align="center"><h3>15 wins in 15 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps or equal GPU time</td>
+    <td align="center"><h3>39% smaller<br>25% faster</h3>SmolVLA robot policy,<br>450M → 276M parameters, CPU</td>
+    <td align="center"><h3>14 of 14 LLMs</h3>beat magnitude pruning<br>with half the weights zeroed</td>
+    <td align="center"><h3>15 wins in 15 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps or GPU time</td>
     <td align="center"><h3>98% at ⅔ the size</h3>ViT-L/16 on ImageNetV2,<br>29 minutes of distillation</td>
   </tr>
 </table>
 
-Your big model already learned the hard part. The usual way to shrink it cuts pieces out and spends a long training run winning back what was lost. Substill builds the small model from the directions the big one actually uses, so training starts from what it already knows.
+Your model is bigger than it needs to be. In SmolVLA, 12% of the parameters never affect an action. In every one of the fourteen LLMs we tested, 8–34% of the weights can be zeroed with no training at all, and benchmark quality stays within 1%. The usual way to shrink a model cuts in a fixed place and spends a long training run winning back what was lost. Substill measures where the model is idle, cuts there, repairs what remains, and trains the small model to copy the big one. It starts from what the big model already knows.
 
 - **Nothing new to deploy.** A Llama goes in and a smaller `LlamaForCausalLM` comes out. No custom layers, no special runtime.
 - **One call for LLMs.** Pick a width and pass your data. Substill sizes the student, trains it and hands it back.
@@ -79,24 +79,31 @@ No GPU or download handy? Clone the repository and run `python examples/learned_
 |---|---|---|
 | A Llama or Mistral LLM | [`learned_restriction_distill`](https://stephenoffer.github.io/substill/guide.html) | Llama-160M, 3× smaller |
 | Another transformer, such as a robot policy | [`narrow_mlp`](#shrink-the-mlps-of-another-transformer) and its helpers | SmolVLA, 39% smaller |
-| A ResNet classifier | [`substill.vision`](https://stephenoffer.github.io/substill/guide.html) | ResNet-50 on CIFAR-10, about 8 points better than random init |
+| A ResNet classifier | [`substill.vision`](https://stephenoffer.github.io/substill/guide.html) | ResNet-50 on CIFAR-10, about 2 points better than random init |
 
 ## Results
 
 ### How much of a popular model is junk?
 
-We measured it on 15 popular open models, LLMs, image classifiers and robot policies, as Anyscale jobs. For each MLP, substill ranks the hidden units by the output energy they write, deletes the weakest and refits the output weights. Then we score the model on held-out data, with no training at all, and again after a short distillation.
+We measured it on 23 popular open models: fourteen LLMs up to 14B parameters (two of them mixture-of-experts), seven image classifiers and two robot policies, as Anyscale jobs. For each MLP, substill ranks the hidden units by the output energy they write, deletes the weakest and refits the output weights. Then we score the model on held-out data, with no training at all, and again after a short distillation.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_oneshot-dark.png">
   <img src="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_oneshot.png" width="900"
-       alt="Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%">
+       alt="Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%">
 </picture>
 
 - **A third of ViT-L/16 is junk.** Delete 33% of its parameters, distill for 29 minutes on one GPU, and it keeps 98% of its ImageNetV2 accuracy. ConvNeXt-B at 47% deleted keeps 95% after 18 minutes.
-- **Over a fifth of SmolVLA goes with no training at all.** Delete 23% of the robot policy and its actions move by less than 1% of its own error against the human demonstrations. Delete half and they move by 3.6%.
+- **Over a fifth of SmolVLA goes with no training at all.** Delete 23% of the robot policy and its actions move by less than 1% of its own error against the human demonstrations, both measured as mean squared error. Delete half and they move by 3.6%.
 - **The junk is specific weights.** Delete random units instead, without the refit, and the same models collapse: ViT-B keeps 9% of its accuracy instead of 89%, and Llama-3.1-8B's perplexity goes to 17,214 instead of 21.
-- **In LLMs the junk is in single weights.** LLMs use their MLP units, heads and layers, but scored weight by weight, 8–34% of every one we tested can go with no training and quality within 1% (34% of Qwen3-8B, 29% of Mistral-7B). Zero a third of Llama-3.2-1B this way and distill for 6,000 steps, and it keeps 96% of its quality; the usual width cut with the same training keeps 67%. Up to 13% of an LLM is vocabulary that English text never uses.
+- **In LLMs the junk is in single weights.** LLMs use their MLP units, heads and layers, but scored weight by weight, 8–34% of every one we tested can go with no training and quality within 1% (34% of Qwen3-8B, 29% of Mistral-7B, 25% of Phi-4-mini). Zero a third of Llama-3.2-1B this way and distill for 6,000 steps, and it keeps 96% of its quality; the usual width cut with the same training keeps 67%. Up to 15% of an LLM is vocabulary that English text never uses.
+- **Substill beats magnitude pruning on all fourteen LLMs.** Zero half of every weight with no training, and substill's choice keeps 77–95% of quality where magnitude keeps 30–88%: Qwen2.5-7B keeps 95% instead of 30%.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_weights-dark.png">
+  <img src="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_weights.png" width="900"
+       alt="Half of every weight zeroed with no training, fourteen LLMs: substill keeps 77 to 95 percent of quality, magnitude pruning 30 to 88 percent">
+</picture>
 
 Every run, control and caveat: [How much of a popular model is junk?](https://stephenoffer.github.io/substill/junk.html)
 
@@ -108,7 +115,7 @@ Every run, control and caveat: [How much of a popular model is junk?](https://st
        alt="SmolVLA: model size down 38.6% (276M of 450M), CPU response time down 25.5%, GPU down 5.0%. Difference from the original's actions: cut in half 0.409, cut and refit 0.032, random cut and train 0.065, substill 0.019">
 </picture>
 
-[SmolVLA](https://huggingface.co/lerobot/smolvla_base) is Hugging Face's open robot-arm policy. On 30 held-out pick-and-place episodes, the smaller policy's actions differ from the original's by 0.019, about 1% of the original's own error against human demonstrations. Cut the same layers with no refit or training and the difference is 21× larger.
+[SmolVLA](https://huggingface.co/lerobot/smolvla_base) is Hugging Face's open robot-arm policy. On 30 held-out pick-and-place episodes, the smaller policy's actions differ from the original's by a mean squared 0.019, about 1% of the original's own mean squared error against human demonstrations. Cut the same layers with no refit or training and the difference is 21× larger.
 
 ### LLMs: a better small model from the same training steps
 
@@ -133,9 +140,10 @@ SVD-based compressors decide what to keep with a fixed rule. We rebuilt three of
 | Method | How it works | Substill |
 |---|---|---|
 | Minitron | Prune, then distill | **Lower perplexity in every run**: 6 of 6 at equal training steps, 9 of 9 at equal GPU time |
+| Magnitude pruning | Zero the smallest weights | **Better on all 14 LLMs** with half the weights zeroed and no training: 77–95% of quality kept against 30–88% |
 | SliceGPT, ASVD, SVD-LLM, AIR | Keep directions chosen by a fixed formula | **5% lower perplexity** than every formula, all six runs better |
 | Sheared LLaMA, LLM-Pruner | Prune whole structures (heads, neurons, layers), then retrain | Keeps a *learned blend* of directions, learned while it trains |
-| MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model for you from the big one's weights, and trains with reverse KL (MiniLLM's divergence) or skew KL (DistiLLM's) |
+| MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model for you from the big one's weights, and trains with reverse KL (MiniLLM's divergence) or skew KL (DistiLLM's, `kd="distillm_skl"`) |
 
 Substill also returns a plain model of the original class. Factored SVD layers, SliceGPT's extra residual matrices and LLM-Pruner's `torch.load`-only checkpoints all need special handling; a substill student loads with plain `from_pretrained`. And none of these methods has been shown on a robot policy. [Full comparison →](https://stephenoffer.github.io/substill/comparison.html)
 
@@ -174,7 +182,7 @@ The small model is the big one restricted to a subspace: every weight becomes `V
 | [Explainer](https://stephenoffer.github.io/substill/explainer.html) | The idea in plain language, no background needed |
 | [User guide](https://stephenoffer.github.io/substill/guide.html) | Configuration, phases and the vision tools |
 | [Concepts](https://stephenoffer.github.io/substill/concepts.html) | Why restricting beats refitting |
-| [Comparison](https://stephenoffer.github.io/substill/comparison.html) | Substill against ten other methods |
+| [Comparison](https://stephenoffer.github.io/substill/comparison.html) | Substill against eleven other methods |
 | [Benchmarks](https://stephenoffer.github.io/substill/benchmarks.html) | Every number, with its controls |
 | [LRD study](https://stephenoffer.github.io/substill/learned_restriction.html) and [capacity audit](https://stephenoffer.github.io/substill/capacity_audit.html) | Full experiments, intervals and what we got wrong |
 

@@ -28,7 +28,6 @@ import math
 import time
 from pathlib import Path
 
-import pyarrow.parquet as pq
 import torch
 from huggingface_hub import HfApi, hf_hub_download
 from PIL import Image
@@ -56,6 +55,8 @@ class Unlabeled(Dataset):
         shards = sorted(
             f for f in HfApi().list_repo_files(MIRROR, repo_type="dataset") if "/train-" in f
         )
+        import pyarrow.parquet as pq  # here, so LLM-only users need no pyarrow
+
         self.images, self.transform = [], transform
         for s in shards:
             tab = pq.read_table(hf_hub_download(MIRROR, s, repo_type="dataset"))
@@ -94,8 +95,24 @@ def train_transform(name):
     )
 
 
-def distill(teacher, model, batches, logits, args):
-    """Forward-KL distillation with AdamW, 2% linear warmup then cosine decay, bf16 autocast."""
+def squarehead(student, teacher):
+    """Mean over layers of ``||s - t||^2 / ||t - mean(t)||^2``, per Kurtic et al. (2023)."""
+    loss = 0.0
+    for s, t in zip(student, teacher, strict=True):
+        s, t = s.float(), t.float()
+        loss = loss + (s - t).square().mean() / t.var(dim=(0, 1)).mean().clamp_min(1e-8)
+    return loss / len(student)
+
+
+def distill(teacher, model, batches, logits, args, on_step=None):
+    """Forward-KL distillation with AdamW, 2% linear warmup then cosine decay, bf16 autocast.
+
+    ``on_step(step, opt)``, if given, runs after every optimizer step. A nonzero
+    ``args.features`` adds that much of SquareHead's layer-wise loss (Kurtic et al. 2023): each
+    decoder layer's output error, normalized by the teacher output's variance, averaged.
+    """
+    feat = getattr(args, "features", 0.0)
+    kw = {"output_hidden_states": True} if feat else {}
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.0)
     warm, trace = max(1, args.steps // 50), []
@@ -103,15 +120,24 @@ def distill(teacher, model, batches, logits, args):
         lr = args.lr * min(1.0, (step + 1) / warm)
         opt.param_groups[0]["lr"] = lr * 0.5 * (1 + math.cos(math.pi * step / args.steps))
         x = next(batches).to(DEV, non_blocking=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            with torch.no_grad():
-                t = logits(teacher(x))
-            s = logits(model(x))
-        loss = forward_kl(s.float(), t.float())
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        # Equal micro-batches, gradients summed: the same update in less memory.
+        parts, loss = x.chunk(getattr(args, "accum", 1)), 0.0
+        for xp in parts:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                with torch.no_grad():
+                    to = teacher(xp, **kw)
+                so = model(xp, **kw)
+            part = forward_kl(logits(so).float(), logits(to).float())
+            if feat:
+                part = part + feat * squarehead(so.hidden_states[1:], to.hidden_states[1:])
+            part = part / len(parts)
+            part.backward()
+            loss += float(part)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
+        if on_step is not None:
+            on_step(step, opt)
         trace.append(float(loss))
         if step % 500 == 0:
             print("step", step, "kd", round(trace[-1], 4), flush=True)
@@ -152,11 +178,12 @@ def llm_trainer(args, tok):
             break
     rows = torch.cat(ids)[: need - 1].view(-1, args.seq)
     print("train rows", tuple(rows.shape), flush=True)
-    order = torch.randperm(len(rows), generator=torch.Generator().manual_seed(0))
+    seed = getattr(args, "seed", 0)  # llm_recover's --seed: the training data order
+    order = torch.randperm(len(rows), generator=torch.Generator().manual_seed(seed))
 
-    def run(teacher, model, logits=lambda o: o.logits):
+    def run(teacher, model, logits=lambda o: o.logits, on_step=None):
         batches = (rows[order[i : i + args.batch]] for i in range(0, len(rows), args.batch))
-        return distill(teacher, model, batches, logits, args)
+        return distill(teacher, model, batches, logits, args, on_step)
 
     return run
 

@@ -109,7 +109,10 @@ def test_cpsd_components_compose_and_train():
         target_params=0.85 * keep * (d + h),
         lam=1.0,
     )
-    opt = StiefelAdam(stiefel_param_groups(student, base_lr=3e-2, stiefel_lr_ratio=0.5))
+    # The library's default ratio. 0.5 was tuned against a preconditioner that divided by the
+    # fourth root of the second moment, which shrank every step; with Adam's square root it
+    # overshoots.
+    opt = StiefelAdam(stiefel_param_groups(student, base_lr=3e-2, stiefel_lr_ratio=0.1))
     gate_opt = torch.optim.Adam(student.gate.parameters(), lr=2e-2)
 
     def train_kd():

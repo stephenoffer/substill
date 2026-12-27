@@ -1,0 +1,134 @@
+{
+ "model": "openvla/openvla-7b",
+ "family": "vla",
+ "frames": [
+  384,
+  192
+ ],
+ "parameters": 7541237184,
+ "prunable": 6476005376,
+ "base": {
+  "token_match": 1.0,
+  "arm_l1_to_full": 0.0,
+  "arm_l1_to_recorded": 0.16507087825187394
+ },
+ "runs": [
+  {
+   "how": "refit",
+   "sparsity": 0.1,
+   "pattern": "unstructured",
+   "zeroed": 607125504,
+   "removed_fraction": 0.08050741399410148,
+   "token_match": 0.8296130895614624,
+   "arm_l1_to_full": 0.04825027233115469,
+   "arm_l1_to_recorded": 0.16292894521800674,
+   "seconds": 508.43673299299996
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.2,
+   "pattern": "unstructured",
+   "zeroed": 1264844800,
+   "removed_fraction": 0.16772377915437808,
+   "token_match": 0.5930059552192688,
+   "arm_l1_to_full": 0.11728622004357299,
+   "arm_l1_to_recorded": 0.16325447548517344,
+   "seconds": 507.387517096
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.3,
+   "pattern": "unstructured",
+   "zeroed": 1922564096,
+   "removed_fraction": 0.25494014431465467,
+   "token_match": 0.4583333432674408,
+   "arm_l1_to_full": 0.14990468409586055,
+   "arm_l1_to_recorded": 0.16141233935512656,
+   "seconds": 507.0715437859999
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.4,
+   "pattern": "unstructured",
+   "zeroed": 2580283392,
+   "removed_fraction": 0.34215650947493126,
+   "token_match": 0.2924107015132904,
+   "arm_l1_to_full": 0.19378404139433553,
+   "arm_l1_to_recorded": 0.20054275474896707,
+   "seconds": 509.0659952340002
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3238002688,
+   "removed_fraction": 0.42937287463520785,
+   "token_match": 0.228422611951828,
+   "arm_l1_to_full": 0.20570533769063182,
+   "arm_l1_to_recorded": 0.20995519119671402,
+   "seconds": 507.8302322980003
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.6,
+   "pattern": "unstructured",
+   "zeroed": 3845128192,
+   "removed_fraction": 0.5098802886293093,
+   "token_match": 0.1733630895614624,
+   "arm_l1_to_full": 0.23146786492374727,
+   "arm_l1_to_recorded": 0.22530578942392823,
+   "seconds": 510.6903870279998
+  },
+  {
+   "how": "energy",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3238002688,
+   "removed_fraction": 0.42937287463520785,
+   "token_match": 0.2202380895614624,
+   "arm_l1_to_full": 0.20992647058823527,
+   "arm_l1_to_recorded": 0.207486388263311,
+   "seconds": 258.2503591179998
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "unstructured",
+   "zeroed": 3238002688,
+   "removed_fraction": 0.42937287463520785,
+   "token_match": 0.1956845223903656,
+   "arm_l1_to_full": 0.21209150326797388,
+   "arm_l1_to_recorded": 0.22716654389318325,
+   "seconds": 56.59114450300012
+  },
+  {
+   "how": "refit",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 3238002688,
+   "removed_fraction": 0.42937287463520785,
+   "token_match": 0.1755952388048172,
+   "arm_l1_to_full": 0.2311614923747277,
+   "arm_l1_to_recorded": 0.23097799382011105,
+   "seconds": 546.5307847209997
+  },
+  {
+   "how": "magnitude",
+   "sparsity": 0.5,
+   "pattern": "2:4",
+   "zeroed": 3238002688,
+   "removed_fraction": 0.42937287463520785,
+   "token_match": 0.143601194024086,
+   "arm_l1_to_full": 0.23579793028322438,
+   "arm_l1_to_recorded": 0.23124203253724365,
+   "seconds": 58.634858600999905
+  }
+ ],
+ "after_restore": {
+  "token_match": 1.0,
+  "arm_l1_to_full": 0.0,
+  "arm_l1_to_recorded": 0.16507087825187394
+ },
+ "seconds": 4449.393294747,
+ "device": "NVIDIA L40S"
+}

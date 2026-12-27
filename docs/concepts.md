@@ -105,6 +105,6 @@ lives. A ReLU CNN has no such stream: only channel *selection* commutes with ReL
 rotation.
 
 So in `substill.vision` the restriction *principle* transfers, and selecting the teacher's
-behavioral channels beats random init by about 8 points on ResNet-50 / CIFAR-10. The
+behavioral channels beats random init by about 2 points on ResNet-50 / CIFAR-10. The
 learned *rotation* does not apply. That independently pins the transformer win on the
 rotation rather than the selection. See the [benchmarks](benchmarks.md).

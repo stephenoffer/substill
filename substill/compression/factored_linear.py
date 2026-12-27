@@ -200,7 +200,10 @@ class FactoredLinear(nn.Module):
             W_T = teacher_linear.weight.detach().to(V_in.dtype)
             m.B.data.copy_(V_out.T @ W_T @ V_in)
             if m.bias is not None and teacher_linear.bias is not None:
-                m.bias.data.copy_(V_out.T @ teacher_linear.bias.detach().to(V_out.dtype))
+                # The output is lifted back to d_out by U_out, so the bias stays d_out wide:
+                # the teacher's bias projected onto span(V_out).
+                b = teacher_linear.bias.detach().to(V_out.dtype)
+                m.bias.data.copy_(V_out @ (V_out.T @ b))
         return m
 
 
@@ -428,8 +431,12 @@ class GatedFactoredLinear(nn.Module):
         return self.tfl(self.gate(x))
 
     def cost(self) -> Tensor:
-        """Per-column parameter cost (``d_in + d_out`` for each of the ``k_in`` columns)."""
-        return torch.full((self.tfl.k_in,), float(self.tfl.d_in + self.tfl.d_out))
+        """Per-column parameter cost, ``k_out`` for each of the ``k_in`` latent columns.
+
+        Closing a latent input column removes that column of the folded
+        ``Linear(k_in, k_out)``: ``k_out`` weights.
+        """
+        return torch.full((self.tfl.k_in,), float(self.tfl.k_out))
 
     def stiefel_parameters(self) -> list[nn.Parameter]:
         """Delegate to the inner factored linear (the gate is Euclidean, not Stiefel)."""

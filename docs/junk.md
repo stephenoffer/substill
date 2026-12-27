@@ -1,12 +1,25 @@
 # How much of a popular model is junk?
 
-We took fifteen popular open models (LLMs from 0.5B to 8B parameters, ImageNet classifiers, and
-two robot policies) and asked one question: how much of each model can you delete before it
-notices? Every run was an Anyscale job, and every number on this page comes from a JSON file in
+We took 23 popular open models (fourteen LLMs from 0.5B to 14B parameters, two of them
+mixture-of-experts models; seven ImageNet classifiers; two robot policies) and asked one
+question: how much of each model can you delete before it notices? Every run was an Anyscale job, and every number on this page comes from a JSON file in
 [`docs/results/junk/`](https://github.com/stephenoffer/substill/tree/main/docs/results/junk).
 
 ## What we found
 
+```{image} assets/junk_weights.gif
+:class: only-light
+:alt: Animation: quality kept as substill zeroes single weights in fourteen LLMs with no training. Every model keeps its quality through its first 8 to 34 percent, and magnitude pruning at the same 50 percent cut lands far below most of the curves
+```
+
+```{image} assets/junk_weights-dark.gif
+:class: only-dark
+:alt: Animation: quality kept as substill zeroes single weights in fourteen LLMs with no training. Every model keeps its quality through its first 8 to 34 percent, and magnitude pruning at the same 50 percent cut lands far below most of the curves
+```
+
+- **Substill beats magnitude pruning on all fourteen LLMs.** Zero half of every decoder weight
+  with no training: substill's choice keeps 77–95% of quality, the usual magnitude rule
+  30–88%. On Qwen2.5-7B that is 95% against 30%; on Qwen1.5-MoE, 85% against 49%.
 - **A third of ViT-L/16 is removable.** Delete 33% of its parameters and distill for 29
   minutes on one GPU, on about 100,000 unlabeled images: it keeps 98% of its ImageNetV2
   accuracy (75.1% against 76.6%). With no training at all, 13% of it goes for free (76.4%).
@@ -28,21 +41,23 @@ notices? Every run was an Anyscale job, and every number on this page comes from
   accuracy, ViT-B 89%.
 - **In LLMs the junk is in single weights, not whole units.** Deleting whole MLP units, heads
   or layers costs every LLM we tested, but scoring *individual weights* by the signal they carry
-  finds 8–34% of all parameters removable with no training and quality within 1%: 34% of
-  Qwen3-8B, 29% of Mistral-7B, 17% of Llama-3.1-8B. With half the weights gone, substill's
-  choice keeps 77–95% of quality, where the usual magnitude rule keeps 30–88%.
+  finds 8–34% of every one removable with no training and quality within 1%: 34% of Qwen3-8B,
+  29% of Mistral-7B, 25% of Phi-4-mini, 18% of Gemma-2-9B, and 9% of both mixture-of-experts
+  models, experts included.
 - **A third of Llama-3.2-1B comes back to 96%.** Zero 33% of its parameters weight by weight
   and distill for 6,000 steps: it keeps 95.9% of its benchmark quality (perplexity 11.31 against
   9.50). Cutting the same share from MLP width and training identically reaches 67%.
-- **Up to 13% of an LLM is vocabulary English never uses.** Tokens absent from 46M tokens of
-  C4 are 35% of Llama 3's vocabulary and 47% of Qwen's. Trimming them removes 4.5% of
-  Llama-3.1-8B and 13% of Qwen2.5-0.5B at 99.7–100.3% of benchmark quality.
+- **Up to 15% of an LLM is vocabulary English never uses.** Tokens absent from 46M tokens of
+  C4 are 35% of Llama 3's vocabulary, 47% of Qwen's and 49% of Gemma 3's. Trimming them removes
+  4.5% of Llama-3.1-8B, 13% of Qwen2.5-0.5B and 14.7% of Gemma-3-1B at 99.7–100.3% of
+  benchmark quality.
 - **OpenVLA**, a robot policy built on Llama-2-7B, uses its MLP units the way the LLMs do:
   deleting 6% of it changes most of its action tokens.
 
 ## How we measured it
 
-Each model's MLPs hold most of its parameters: 59–78% in the LLMs, 66% in the ViTs, 95% in
+Each model's MLPs hold most of its parameters: 59–78% in the LLMs, 64–66% in the vision
+transformers, 95% in
 ConvNeXt-B, 92% in ResNet-50's bottlenecks. For every MLP we ran the model on calibration data,
 ranked the MLP's hidden units by the output energy each one writes (`E[a_j²]·‖W_down[:, j]‖²`),
 deleted the weakest ones, and refitted the layer's output weights by least squares so the kept
@@ -75,12 +90,12 @@ the full policy's own error to the human demonstrations, on both frame sets (Smo
 
 ```{image} assets/junk_oneshot.png
 :class: only-light
-:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%
 ```
 
 ```{image} assets/junk_oneshot-dark.png
 :class: only-dark
-:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%
 ```
 
 | Model | Parameters | Deletable within 1% | Half of every MLP deleted: parameters gone, quality kept | Energy written by the weakest half of MLP units |
@@ -94,10 +109,16 @@ the full policy's own error to the human demonstrations, on both frame sets (Smo
 | Qwen2.5-1.5B | 1,544M | 0% | 37%, 47% | 24% |
 | Llama-3.2-1B | 1,236M | 0% | 33%, 55% | 23% |
 | Qwen2.5-0.5B | 494M | 6% | 32%, 55% | 23% |
+| Gemma-2-9B | 9,242M | 0% | 35%, 59% | 22% |
+| Phi-4-mini | 3,836M | 0% | 31%, 61% | 26% |
+| Gemma-3-1B | 1,000M | 0% | 31%, 46% | 19% |
 | ViT-L/16 | 304M | 13% | 33%, 95% | 10% |
 | ViT-B/16 | 87M | 7% | 33%, 89% | 15% |
 | ConvNeXt-B | 89M | 12% | 47%, 83% | 22% |
 | ResNet-50 | 26M | 0% | 52%, 26% | 25% |
+| Swin-B | 88M | 6% | 32%, 84% | 19% |
+| DeiT-B | 87M | 7% | 33%, 81% | 14% |
+| CLIP ViT-B/16 | 87M | 7% | 33%, 85% | 20% |
 | OpenVLA-7B | 7,541M | 0% | 32%, 15% | 18% |
 | SmolVLA | 450M | 23% | | |
 
@@ -106,6 +127,9 @@ of an MLP's output energy written by its weaker half of units, averaged over lay
 means a few units do most of the writing and the rest are close to idle. It picks out the two
 ViTs, which take deletion best, but it does not rank the rest: Qwen2.5-7B and ConvNeXt-B both
 score 22% and fare very differently.
+
+The two mixture-of-experts models are not in this sweep: `narrow_mlp` narrows dense MLPs, not
+expert banks. They are in the single-weight study below.
 
 Compared at a matched share of parameters deleted, the `global` allocation, which lets
 redundant layers give up more, lost to `uniform` on most models: by 2–12 points of quality on
@@ -129,15 +153,23 @@ Quality kept with half of every MLP's units deleted, no training:
 | Qwen2.5-1.5B | 47% | 47% | 26% |
 | Llama-3.2-1B | 55% | 49% | 17% |
 | Qwen2.5-0.5B | 55% | 49% | 21% |
+| Gemma-2-9B | 59% | 60% | 27% |
+| Phi-4-mini | 61% | 55% | 20% |
+| Gemma-3-1B | 46% | 39% | 24% |
 | ViT-L/16 | 95% | 72% | 46% |
 | ViT-B/16 | 89% | 41% | 9% |
 | ConvNeXt-B | 83% | 4% | 0% |
 | ResNet-50 | 26% | 0% | 0% |
+| Swin-B | 84% | 51% | 51% |
+| DeiT-B | 81% | 59% | 29% |
+| CLIP ViT-B/16 | 85% | 5% | 2% |
 | OpenVLA-7B | 15% | 10% | 0% |
 
-In the vision models, both halves of the method matter: energy ranking picks the right units,
-and the refit lets the kept units cover for the deleted ones. In the LLMs, the refit moves
-accuracy by up to six points, in either direction. It does lower perplexity (Llama-3.1-8B at
+In the vision models the refit is the difference between a broken model and a working one: it
+adds 22 to 80 points to every one of them. CLIP ViT-B/16 goes from 5% to 85%, ConvNeXt-B from
+4% to 83%. The energy ranking matters too: without the refit it beats random units by 26 to 32
+points on ViT-L, ViT-B and DeiT-B. In the LLMs, the refit moves accuracy by up to seven points,
+in either direction. It does lower perplexity (Llama-3.1-8B at
 half: 20.9 with the refit, 23.6 without), but on these benchmarks the ranking does nearly all
 the work.
 
@@ -199,7 +231,7 @@ how far.
 ## Language models: where the junk is
 
 The unit sweep above says LLMs use their MLP units. We then asked the same question at every
-other granularity substill scores, on all nine LLMs, with no training: vocabulary rows,
+other granularity substill scores, on all fourteen LLMs, with no training: vocabulary rows,
 attention heads, whole layers and single weights.
 
 ### Vocabulary, heads and layers
@@ -209,7 +241,8 @@ attention heads, whole layers and single weights.
   the model predict only kept tokens.
 - **Heads.** Each query head is scored by the output energy it writes through the attention
   output projection, the same number are removed from every key-value group, and the output
-  projection is refitted (OLMo-2 is skipped: its query norm spans all heads).
+  projection is refitted. OLMo-2 and OLMoE are skipped, because their query norm spans all
+  heads, and so is Phi-4-mini, whose fused query-key-value projection the study does not slice.
 - **Layers.** Each layer is scored by one minus the cosine similarity of its input and output
   (ShortGPT's block influence), and the least influential are dropped.
 
@@ -224,14 +257,22 @@ attention heads, whole layers and single weights.
 | Qwen2.5-1.5B | 7.1%, 99.9% | 2.9%, 66% | 6.1%, 91% |
 | Llama-3.2-1B | 7.4%, 99.9% | 2.7%, 95% | 4.9%, 90% |
 | Qwen2.5-0.5B | 13.0%, 100.3% | 2.2%, 97% | 6.0%, 85% |
+| Gemma-2-9B | 3.9%, 99.9% | 6.7%, 85%\* | 6.4%, 94% |
+| Phi-4-mini | 7.0%, 99.9% | skipped | 5.2%, 93% |
+| Gemma-3-1B | 14.7%, 100.3% | 1.5%, 95% | 5.4%, 85% |
+| OLMoE-1B-7B | 0.1%, 99.9% | skipped | 6.1%, 94% |
+| Qwen1.5-MoE-A2.7B | 2.0%, 99.8% | 0.7%, 99.5% | 8.0%, 90% |
+
+\*Half of the heads: Gemma-2-9B has two query heads per key-value group, so a quarter rounds
+to none.
 
 Vocabulary is free; heads and layers are not. Llama 3 and Qwen ship 128k- and 152k-token
 vocabularies, and 35% and 47% of those tokens never occur in English web text; Mistral's 32k
 and SmolLM2's 49k vocabularies have almost nothing to trim. About 0.55% of held-out tokens fall
 outside the kept set (0.01% for Mistral); they count as unpredictable, and perplexity for a
-trimmed model is measured over kept targets. The choice still matters for heads and layers:
+trimmed model is measured over kept targets. The ranking still matters for heads:
 with half of Llama-3.1-8B's heads gone, the energy ranking with refit keeps 83%, random heads
-17.5%; Qwen2.5-7B with 21% of its layers dropped keeps 73%, random layers 2%.
+17.5%; Gemma-2-9B keeps 85% against 20%.
 
 ### Single weights
 
@@ -242,7 +283,7 @@ the row through the inverse Gram matrix (the Optimal Brain Surgeon correction, a
 SparseGPT's column order). Every linear layer in the decoder is pruned, layer by layer, each
 from the inputs that the already-pruned layers before it produce, on the same 128 × 2,048 C4
 calibration tokens. Embeddings and the output head are left dense, so a sparsity of 50% removes
-36–48% of the whole model.
+35–49% of the whole model. In the two mixture-of-experts models every expert is pruned too.
 
 Quality kept (WikiText-2 perplexity in brackets; the original's is under the model name). The
 "free" column is the largest share of all parameters removed with quality within 1%:
@@ -258,11 +299,16 @@ Quality kept (WikiText-2 perplexity in brackets; the original's is under the mod
 | Qwen2.5-1.5B (8.92) | 25% | 100% (8.9) | 99% (9.4) | 84% (12.8) | 82% (13.7) | 42% (84.7) | 3% | 62% (20.6) | 21% (3,463) |
 | Llama-3.2-1B (9.51) | 15% | 101% (9.6) | 97% (10.5) | 77% (17.2) | 68% (22.4) | 32% (166) | 1% | 54% (32.1) | 18% (3,311) |
 | Qwen2.5-0.5B (12.54) | 22% | 101% (12.6) | 105% (13.4) | 89% (19.3) | 85% (23.7) | 39% (382) | 7% | 65% (34.2) | 20% (5,317) |
+| Gemma-2-9B (6.70) | 18% | 100% (6.7) | 99% (7.0) | 90% (8.5) | 91% (8.3) | 81% (13.2) | 4% | 79% (11.5) | 66% (25.9) |
+| Phi-4-mini (9.21) | 25% | 101% (9.5) | 101% (10.4) | 87% (15.2) | 88% (18.0) | 64% (73.7) | 5% | 72% (25.4) | 27% (140,220) |
+| Gemma-3-1B (10.47) | 14% | 100% (10.5) | 98% (11.1) | 79% (15.3) | 75% (16.4) | 35% (77.9) | 7% | 56% (28.6) | 29% (220) |
+| OLMoE-1B-7B (7.78) | 9% | 100% (7.8) | 98% (8.2) | 91% (10.5) | 90% (10.6) | 87% (12.0) | 3% | 77% (16.2) | 72% (24.2) |
+| Qwen1.5-MoE-A2.7B (7.19) | 9% | 100% (7.2) | 95% (7.5) | 85% (10.1) | 83% (10.7) | 49% (175) | 3% | 53% (28.3) | 31% (645) |
 
 The signal is what finds the junk: at half the weights, the energy score beats magnitude on
-every model, by 4 points on Mistral up to 66 on Qwen2.5-7B, and in the 2:4 pattern by 3 to 65
-points. The refit adds 2 to 10 points on eight of the nine; on OLMo-2-7B the score alone did
-better (93% against 90%). Qwen2.5-7B's free cut is only 8% because it reads 97.6% at 17%,
+every one of the fourteen models, by 4 points on Mistral-7B and OLMoE up to 66 on Qwen2.5-7B,
+and in the 2:4 pattern by 3 to 65 points. The refit adds 1 to 10 points on eleven of them; on
+OLMo-2-7B, Gemma-2-9B and Phi-4-mini the score alone did as well or slightly better. Qwen2.5-7B's free cut is only 8% because it reads 97.6% at 17%,
 though it keeps 95% at 43%: benchmark noise of about ±1.5 points decides that column.
 
 ### Retraining from each cut
@@ -345,6 +391,10 @@ deleted with no effect at all.
 - One seed each. Every number is a single run. ARC-Easy and HellaSwag use 1,000 items each,
   so an LLM accuracy moves by about ±1.5 points on noise alone; the "within 1%" column for LLMs
   should be read with that in mind (Qwen2.5-0.5B's 6% is a 0.1-point loss).
+- Phi-4-mini is published only as an instruction-tuned model, and that is the one we measured.
+- Gemma needs a start-of-sequence token. Calibration and perplexity windows are cut from long
+  text, so we put one at the start of every Gemma window (Gemma-3-1B's perplexity is 30 without
+  it and 14 with it). The other models are measured exactly as before.
 - ImageNetV2, not ImageNet. Top-1 is on ImageNetV2's matched-frequency set, which is harder:
   the ResNet-50 that scores 76.1% on the ImageNet validation set scores 63.5% here. We compare
   each model only with itself.
@@ -376,6 +426,7 @@ bash scripts/junk/submit.sh llama32-1b-rec g6e.4xlarge recover llm unsloth/Llama
   --keep 0.5 --steps 6000   # LLMs default to --lr 1e-5
 bash scripts/junk/submit.sh llama8b-dead g6e.4xlarge dead NousResearch/Meta-Llama-3.1-8B
 bash scripts/junk/submit.sh llama8b-w g6e.8xlarge weights NousResearch/Meta-Llama-3.1-8B
+bash scripts/junk/submit.sh olmoe-weights g6e.8xlarge weights allenai/OLMoE-1B-7B-0924
 bash scripts/junk/submit.sh llama32-1b-rec-sparse g6e.8xlarge dead-recover unsloth/Llama-3.2-1B \
   --arms sparse   # also: mlp layers heads_mlp vocab_mlp vocab_heads_mlp sparse24
 # SmolVLA uses the capacity-lab kit (see the capacity audit's Reproduce section)

@@ -1,0 +1,216 @@
+{
+ "model": "microsoft/Phi-4-mini-instruct",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-phi4mini-dead.json",
+  "model": "microsoft/Phi-4-mini-instruct",
+  "seq": 2048,
+  "calib": 128,
+  "layer_calib": 32,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "vocab_docs": 100000
+ },
+ "parameters": 3836021760,
+ "base": {
+  "wikitext2_ppl": 9.211316931767259,
+  "arc_easy": 0.803,
+  "hellaswag": 0.619
+ },
+ "vocab": {
+  "count_documents": 100000,
+  "count_tokens": 45449100,
+  "vocab_rows": 200064,
+  "tied": true,
+  "kept_tokens": 112198,
+  "seen_at_least_10": 68109,
+  "dropped_tokens": 87866,
+  "removed_parameters": 269924352,
+  "removed_fraction": 0.07036569886402312,
+  "held_out_tokens": 260578,
+  "held_out_outside_kept": 1560,
+  "quality": 0.9989154013015183,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.803,
+  "hellaswag": 0.618,
+  "ppl_kept_targets": {
+   "trimmed": 9.014126302246042,
+   "original": 9.046853504599179
+  }
+ },
+ "heads": {
+  "skipped": "no separate q_proj/o_proj to slice heads from"
+ },
+ "layers": {
+  "block_influence": [
+   0.9065356254577637,
+   0.109355628490448,
+   0.08504343032836914,
+   0.09773963689804077,
+   0.09222298860549927,
+   0.09056341648101807,
+   0.08061182498931885,
+   0.07875955104827881,
+   0.06647533178329468,
+   0.05860477685928345,
+   0.06258809566497803,
+   0.04916846752166748,
+   0.053453266620635986,
+   0.04883652925491333,
+   0.04254823923110962,
+   0.040036022663116455,
+   0.046449363231658936,
+   0.04229062795639038,
+   0.04829680919647217,
+   0.04599720239639282,
+   0.043895602226257324,
+   0.041039347648620605,
+   0.03744715452194214,
+   0.026220619678497314,
+   0.02247631549835205,
+   0.022341132164001465,
+   0.024722754955291748,
+   0.02535223960876465,
+   0.03157341480255127,
+   0.08578270673751831,
+   0.46575838327407837,
+   0.3099324703216553
+  ],
+  "runs": [
+   {
+    "dropped": [
+     24,
+     25
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.0625,
+    "removed_fraction": 0.05248637588541727,
+    "quality": 0.9316702819956615,
+    "wikitext2_ppl": 13.444543490236958,
+    "arc_easy": 0.756,
+    "hellaswag": 0.603
+   },
+   {
+    "dropped": [
+     24,
+     25,
+     26,
+     27
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.10497275177083454,
+    "quality": 0.8459869848156181,
+    "wikitext2_ppl": 21.1534503605333,
+    "arc_easy": 0.719,
+    "hellaswag": 0.561
+   },
+   {
+    "dropped": [
+     12,
+     25,
+     28,
+     31
+    ],
+    "selection": "random",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.10497275177083454,
+    "quality": 0.5140997830802602,
+    "wikitext2_ppl": 5882940.914534112,
+    "arc_easy": 0.523,
+    "hellaswag": 0.451
+   },
+   {
+    "dropped": [
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.1875,
+    "removed_fraction": 0.15745912765625192,
+    "quality": 0.6995661605206073,
+    "wikitext2_ppl": 42.02858216429886,
+    "arc_easy": 0.615,
+    "hellaswag": 0.53
+   },
+   {
+    "dropped": [
+     15,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.2099455035416692,
+    "quality": 0.5704989154013015,
+    "wikitext2_ppl": 101.61642173395506,
+    "arc_easy": 0.544,
+    "hellaswag": 0.482
+   },
+   {
+    "dropped": [
+     2,
+     6,
+     9,
+     13,
+     18,
+     20,
+     28,
+     29
+    ],
+    "selection": "random",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.2099455035416692,
+    "quality": 0.6290672451193058,
+    "wikitext2_ppl": 85.00191234787128,
+    "arc_easy": 0.58,
+    "hellaswag": 0.5
+   },
+   {
+    "dropped": [
+     14,
+     15,
+     17,
+     20,
+     21,
+     22,
+     23,
+     24,
+     25,
+     26,
+     27,
+     28
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.375,
+    "removed_fraction": 0.3149182553125037,
+    "quality": 0.3232104121475054,
+    "wikitext2_ppl": 1426.751203303481,
+    "arc_easy": 0.405,
+    "hellaswag": 0.393
+   }
+  ]
+ },
+ "stack": {
+  "vocab": true,
+  "heads_keep": null,
+  "layers_dropped": null,
+  "removed_fraction": 0.07036569886402312,
+  "quality": 0.9989154013015183,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.803,
+  "hellaswag": 0.618,
+  "ppl_kept_targets": 9.014126302246042
+ },
+ "seconds": 1387.551319955,
+ "device": "NVIDIA L4"
+}

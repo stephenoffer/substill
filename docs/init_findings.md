@@ -83,12 +83,13 @@ Per-block relative drift `‖h_s − Vᵀh_t‖ / ‖Vᵀh_t‖`, measured on th
 
 | block | 1 | 2 | 3 | 4 | 5 | 6 | … | 11 |
 |---|---|---|---|---|---|---|---|---|
-| drift | 0.78 | 0.81 | 1.17 | 1.54 | 1.97 | 2.00 | … | 1.90 |
+| drift | 0.80 | 0.88 | 1.20 | 1.55 | 1.97 | 2.00 | … | 1.84 |
 
-By block 3 the error exceeds the signal. That student's initial PPL is **2.28×10⁶**;
+By block 3 the error exceeds the signal. That student's initial PPL is **3.89×10⁶**
+(rerun on one L40S in December 2026; an earlier run gave 2.28×10⁶);
 the equivalent construction in `scripts/analysis/bench.py` (identical residual basis, slightly
-different FFN-intermediate estimator) gives **6.99×10⁷**. Both are 40–1,300× worse than
-a *random* student at 5.4×10⁴. The exact value is not meaningful: a single mis-scaled
+different FFN-intermediate estimator) gives **6.99×10⁷**. Both are 70–1,300× worse than
+a *random* student at 5.4×10⁴ (54,011). The exact value is not meaningful: a single mis-scaled
 output direction dominates it.
 
 Yet after distillation this initialization produces the best model in the table.
@@ -530,6 +531,19 @@ next.
 
 This is §4d one level down. Alignment lives in the *circuits* the weight matrices compose
 into, not in the matrices taken in isolation.
+
+**Confirmed by rerunning the rung with whole heads.** `build_narrow_gpt2` now keeps the
+teacher's head width whenever `k` is a multiple of it, so `d=576` gets 9 heads of 64 instead
+of 12 of 48. Same script, n=3, 2000 steps, lr=1e-3 (`runs/axis576_wholeheads_s012.json`):
+
+| rung | heads × head_dim | final PPL |
+|---|---|---|
+| d=640, L=6 | 10 × 64 | 86.85 ± 0.92 (was 86.59 ± 0.59) |
+| **d=576, L=8** | **9 × 64** | **87.71 ± 0.65** (was 93.19 ± 0.94 with 12 × 48) |
+| d=512, L=11 | 8 × 64 | 89.40 ± 1.09 (was 89.89 ± 0.79) |
+
+The neighbours reproduce, and `d=576` moves 5.5 PPL onto the curve between them. The
+anomaly was the head geometry alone.
 
 `scripts/analysis/heads.py` tests it directly at the repo's own operating point. The repo builds
 students with `n_head` pinned to the teacher's 12, so `n_embd=324` gives **head_dim=27**

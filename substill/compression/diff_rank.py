@@ -45,7 +45,8 @@ class DifferentiableRankGate(nn.Module):
         Sigmoid temperature; anneal toward 0 to sharpen the gate to {0, 1}.
     monotone : bool
         If True, enforce a non-increasing gate (a true prefix rank) by gating on
-        the reverse-cumulative product of per-column keep probabilities.
+        the cumulative product of per-column keep probabilities (column ``i`` stays
+        open only if every earlier column does).
     """
 
     def __init__(

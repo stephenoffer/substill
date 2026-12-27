@@ -73,7 +73,12 @@ def rope_aware_basis(cov: Tensor, keep_planes: int) -> Tensor:
     Returns a ``(d_h, 2*keep_planes)`` matrix whose columns are the identity columns
     of the retained planes (dims ``p`` and ``p + d/2`` for each kept plane ``p``).
     Being a selection of standard-basis columns over whole planes, it is block-diagonal
-    over RoPE's planes and therefore commutes with ``R(θ, Δ)`` exactly.
+    over RoPE's planes, so ``V^T R(θ, Δ) V`` is a rotation of the kept planes at *their*
+    teacher frequencies ``inv_freq[p]``. The student reproduces the teacher's scores only if
+    its own RoPE rotates its ``j``-th plane at ``inv_freq[kept[j]]``. A stock RoPE of head
+    width ``2 * keep_planes`` uses ``base^(-j / keep_planes)`` instead, which agrees only when
+    the kept planes are evenly spaced (``p = j * half / keep_planes``); for top-energy planes
+    it does not, and the commutation is approximate.
 
     Columns are ordered ``[p1, p2, ..., p1+d/2, p2+d/2, ...]`` to match rotate_half.
     """

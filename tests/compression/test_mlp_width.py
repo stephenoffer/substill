@@ -118,3 +118,65 @@ def test_a_narrowed_hf_model_round_trips_through_save_pretrained(tmp_path):
     back = transformers.AutoModelForCausalLM.from_pretrained(tmp_path).eval()
     with torch.no_grad():
         assert torch.equal(model(x).logits, back(x).logits)
+
+
+class Fused(nn.Module):
+    """Phi-3's layout: one gate_up_proj whose first half of rows are gates, second half ups."""
+
+    def __init__(self, d=8, n=24):
+        super().__init__()
+        self.gate_up_proj = nn.Linear(d, 2 * n, bias=False)
+        self.down_proj = nn.Linear(n, d, bias=False)
+
+    def forward(self, x):
+        gate, up = self.gate_up_proj(x).chunk(2, dim=-1)
+        return self.down_proj(nn.functional.silu(gate) * up)
+
+
+def test_fused_gate_up_narrows_exactly_like_separate_gate_and_up():
+    torch.manual_seed(0)
+    fused = Fused().double()
+    split = Gated().double()
+    with torch.no_grad():
+        split.gate_proj.weight.copy_(fused.gate_up_proj.weight[:24])
+        split.up_proj.weight.copy_(fused.gate_up_proj.weight[24:])
+        split.down_proj.weight.copy_(fused.down_proj.weight)
+    x = torch.randn(300, 8, dtype=torch.double)
+    with GramRecorder([fused.down_proj, split.down_proj]) as rec:
+        fused(x), split(x)
+    torch.testing.assert_close(rec.gram[0], rec.gram[1])
+    units = energy_units(rec.gram[0], fused.down_proj.weight, 10)
+    narrow_mlp(fused, units, refit_writer(rec.gram[0], fused.down_proj.weight, units))
+    narrow_mlp(split, units, refit_writer(rec.gram[1], split.down_proj.weight, units))
+    assert fused.gate_up_proj.out_features == 20
+    torch.testing.assert_close(fused(x), split(x))
+
+
+def test_a_narrowed_phi3_round_trips_through_save_pretrained(tmp_path):
+    transformers = pytest.importorskip("transformers")
+    torch.manual_seed(0)
+    cfg = transformers.Phi3Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=4,
+        max_position_embeddings=32,
+        pad_token_id=0,
+        bos_token_id=1,
+        eos_token_id=2,
+    )
+    model = transformers.Phi3ForCausalLM(cfg).eval()
+    x = torch.randint(0, 64, (2, 12))
+    mlps = [layer.mlp for layer in model.model.layers]
+    with GramRecorder([m.down_proj for m in mlps]) as rec:
+        model(x)
+    for m, gram in zip(mlps, rec.gram, strict=True):
+        keep = energy_units(gram, m.down_proj.weight, 32)
+        narrow_mlp(m, keep, writer_weight=refit_writer(gram, m.down_proj.weight, keep))
+    model.config.intermediate_size = 32
+    model.save_pretrained(tmp_path)
+    back = transformers.AutoModelForCausalLM.from_pretrained(tmp_path).eval()
+    with torch.no_grad():
+        assert torch.equal(model(x).logits, back(x).logits)

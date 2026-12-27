@@ -102,6 +102,7 @@ Use ``absorb_gpt2`` (no fit). ``sequential_absorb_gpt2`` and
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import Literal
 
@@ -112,7 +113,7 @@ from torch import Tensor
 
 from ..util.device import accum_device, resolve_device
 
-BasisMethod = Literal["identity", "random_sel", "select", "select_gn", "pca", "gn", "whiten"]
+BasisMethod = Literal["identity", "random_sel", "select", "select_gn", "pca", "gn"]
 
 # Empirical note (GPT-2, k=324, measured):
 # a rotation basis is a *worse* residual basis than a coordinate selection, even
@@ -142,6 +143,11 @@ def residual_second_moment(
     The residual basis is necessarily *shared* across depth (the skip connections
     add states from different blocks), so the statistic must be pooled over all
     of ``hidden_states``, not taken from one branch.
+
+    Hugging Face's last ``hidden_states`` entry is the output of the final LayerNorm, not
+    of the last block, so ``include_final=True`` pools that normalized state and the last
+    block's raw output is never seen; ``include_final=False`` drops it and pools only the
+    embedding and the block inputs.
     """
     device = resolve_device(teacher, device)
     teacher.eval()
@@ -191,7 +197,10 @@ def residual_basis(
     - ``gn``         top-``k`` eigenvectors of ``M^{1/2} S M^{1/2}`` pulled back through
                      ``M^{-1/2}`` and re-orthonormalized: the subspace best preserving
                      ``h`` *through the logit Jacobian* ``M``
-    - ``whiten``     the ``S``-metric variant used by whitened-SVD compressors
+
+    (A ``whiten`` option, ``A = S + ridge I`` in the ``gn`` formula, was removed: ``A^{1/2} S
+    A^{1/2}`` has ``S``'s eigenvectors and ``A^{-1/2}`` only rescales them, so it returned
+    exactly the ``pca`` subspace. Whitened-SVD compressors whiten a *weight*, ``W S^{1/2}``.)
 
     Ranked by final PPL after matched distillation, the order is the *reverse* of
     every information-retention statistic: identity (161.0) < select (180.6) <
@@ -236,8 +245,8 @@ def residual_basis(
         evals, evecs = torch.linalg.eigh(S.double())
         return evecs[:, torch.argsort(evals, descending=True)[:k]].float().contiguous()
 
-    if method in ("gn", "whiten"):
-        A = M if method == "gn" else S
+    if method == "gn":
+        A = M
         if A is None:
             raise ValueError("method='gn' requires the metric M")
         A = 0.5 * (A.double() + A.double().T)
@@ -370,14 +379,32 @@ def build_narrow_gpt2(
 
     Has residual width ``k``, FFN width ``inner``, and optionally fewer layers
     than the teacher.
+
+    By default the student keeps the teacher's head width, ``k // head_dim`` heads, when
+    ``k`` is a multiple of it: an absorbed head is then one whole teacher head, with the
+    teacher's ``1/sqrt(head_dim)`` attention scale. Otherwise it falls back to the largest
+    head count up to the teacher's that divides ``k``; those heads are narrower than the
+    teacher's, so each one's softmax mixes parts of several teacher heads, and a warning
+    says so.
     """
     from transformers import GPT2Config, GPT2LMHeadModel
 
     t = teacher.config
     if n_head is None:
-        n_head = int(t.n_head)
-        while n_head > 1 and k % n_head != 0:
-            n_head -= 1
+        head_dim = int(t.n_embd) // int(t.n_head)
+        if k % head_dim == 0:
+            n_head = k // head_dim
+        else:
+            n_head = int(t.n_head)
+            while n_head > 1 and k % n_head != 0:
+                n_head -= 1
+            warnings.warn(
+                f"k={k} is not a multiple of the teacher's head width {head_dim}: the "
+                f"student's {n_head} heads of {k // n_head} each span parts of several "
+                "teacher heads and use a different attention scale",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     cfg = GPT2Config(
         vocab_size=int(t.vocab_size),
         n_positions=int(getattr(t, "n_positions", 1024)),
@@ -471,9 +498,10 @@ def absorb_gpt2(
     ``i`` -- the output space of ``c_attn`` (per q/k/v block) and the input space of
     ``attn.c_proj``. That space is distinct from the residual stream; it only happens
     to share its dimension. Passing ``None`` reuses ``V``, which is what the code did
-    implicitly and which pins the student to the teacher's *first* ``k/head_dim``
-    heads in every layer. Supplying a per-layer selection of whole head blocks lets
-    each layer keep its own most useful heads instead.
+    implicitly. With the ``identity`` basis that keeps the teacher's *first*
+    ``k/head_dim`` heads in every layer (whole heads only when ``k`` is a multiple of
+    ``head_dim``); any other ``V`` mixes coordinates across heads. Supplying a per-layer
+    selection of whole head blocks lets each layer keep its own most useful heads instead.
     """
     dev = V.device
     V = V.float()

@@ -10,7 +10,7 @@ an ordinary model of the class you started with.
 
 ## At a glance
 
-Ten widely used methods, grouped by how they work. "Measured" rows were run head to head in
+Eleven widely used methods, grouped by how they work. "Measured" rows were run head to head in
 substill's own benchmarks. The rest describe what each method does, from its paper and public
 code.
 
@@ -19,13 +19,14 @@ code.
 | **Minitron** (NVIDIA) | Prune by importance, then distill | Learns what to keep *while* it distills, in one stage. **Measured:** lower perplexity in 6 of 6 runs at equal steps and 9 of 9 at equal GPU time |
 | **Sheared LLaMA** | Learn a pruning mask, then continue pretraining | Keeps a learned blend of directions, not just a subset of neurons, and learns it in the same stage that trains the model. Learns from the original model's full predictions, not from raw text alone |
 | **LLM-Pruner** | Prune coupled structures, then LoRA recovery | Uniform layer widths, so the result saves and loads with `save_pretrained` / `from_pretrained`. LLM-Pruner's own README says its pruned models need `torch.load` |
+| **Magnitude pruning** | Zero the smallest weights | Scores each weight by the signal it carries, then refits the rest of its row. **Measured:** better on all 14 LLMs with half the weights zeroed and no training, 77–95% of quality kept against 30–88% ([survey](junk.md#single-weights)) |
 | **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace beats the PCA rule by 5% |
 | **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture. **Measured:** beats the activation-SVD rule by 5% |
 | **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above. **Measured:** beats the SVD-LLM rule by 5% |
 | **AIR** | Activation- and influence-weighted low-rank | **Measured:** beats the AIR rule by 5%, every run better than every AIR run |
 | **MiniLLM** | Reverse-KL distillation into a smaller model you supply | Substill also *builds* the student from the teacher's weights, so it starts from what the teacher knows. Reverse KL ships with substill (`kd="reverse_kl"`) |
 | **GKD** | On-policy distillation into a smaller model you supply | Same: substill builds and initializes the student, starting it from what the teacher knows |
-| **DistiLLM** | Skew-KL distillation into a smaller model you supply | Same, and DistiLLM's skew KL ships with substill (`kd="skew_kl"`) |
+| **DistiLLM** | Skew-KL distillation into a smaller model you supply | Same, and DistiLLM's skew KL and skew reverse KL ship with substill (`kd="distillm_skl"`, `kd="distillm_srkl"`) |
 
 ## What only substill does
 
@@ -107,8 +108,8 @@ six of its runs beat all six runs of the best formula (p < 0.001).
 
 None of the methods above were built or evaluated for robot policies. Substill took SmolVLA,
 Hugging Face's open robot-arm policy, from 450M to 276M parameters. It responds 25.5% faster
-on a CPU, and its actions differ from the original's by about 1% of the original's own error
-against human demonstrations. Cutting the same layers at random and training gives actions 3.4×
+on a CPU, and the mean squared difference of its actions from the original's is about 1% of
+the original's own mean squared error against human demonstrations. Cutting the same layers at random and training gives actions 3.4×
 further from the original's.
 
 ```{image} assets/results_vla.png
@@ -128,8 +129,8 @@ further from the original's.
   are the settings that won at equal GPU time.
 - **You want a smaller robot policy or another transformer.** Use substill's MLP narrowing.
 - **You already have a small model and only want a better training loss.** MiniLLM, GKD and
-  DistiLLM are losses, and substill's `kd` option lets you train with forward, reverse or
-  skew KL.
+  DistiLLM are losses, and substill's `kd` option lets you train with forward or reverse KL
+  or DistiLLM's skew divergences.
 
 ## How these comparisons were run
 

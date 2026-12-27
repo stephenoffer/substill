@@ -12,13 +12,20 @@ Calibration: eight frames from each of 48 episodes (episodes 0-47), each run tea
 the full policy's own six first action tokens. Evaluation: two frames
 from each of 96 other episodes (2000-2095). Data: IPEC-COMMUNITY/bridge_orig_lerobot.
 
-    python -m scripts.junk.openvla out.json
+    python -m scripts.junk.openvla out.json            # unit deletion sweep
+    python -m scripts.junk.openvla out.json weights    # single weights in the language model
+
+The weights mode prunes every linear layer of the Llama-2 language model (not the vision towers
+or projector) with llm_weights.prune_model, layer by layer, on the same calibration frames:
+the energy-guided choice with refit at a sweep of sparsities, then magnitude, the energy score
+without refit and 2:4 at 50%. Nothing is trained.
 
 Needs OpenVLA's pinned stack: transformers 4.40.1, tokenizers 0.19.1, timm 0.9.10, and av.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import time
@@ -33,6 +40,7 @@ from huggingface_hub.errors import HfHubHTTPError
 from PIL import Image
 from transformers import AutoModelForVision2Seq, AutoProcessor
 
+from scripts.junk.llm_weights import linears, prune_model
 from scripts.junk.sweep import DEV, KEEP, count, sweep, transformer_sites
 
 REPO = "IPEC-COMMUNITY/bridge_orig_lerobot"
@@ -66,7 +74,7 @@ def frames(episodes, per_episode, tasks):
     return out
 
 
-def main(dest):
+def main(dest, mode="units"):
     tic = time.monotonic()
     tasks = {}
     for line in Path(fetch("meta/episodes.jsonl")).read_text().splitlines():
@@ -164,6 +172,15 @@ def main(dest):
     }
     print("vision blocks that never run:", unused_blocks, flush=True)
 
+    if mode == "weights":
+        record = {"model": name, "family": "vla", "frames": [len(calib), len(held)]}
+        record.update(weight_sweep(vla, calib_forced, evaluate))
+        record["seconds"] = time.monotonic() - tic
+        record["device"] = torch.cuda.get_device_name()
+        Path(dest).write_text(json.dumps(record, indent=1))
+        print("wrote", dest, flush=True)
+        return
+
     sites = [s for s in transformer_sites(vla) if "projector" not in s.name]
     print(f"{name}: {count(vla) / 1e6:.1f}M parameters, {len(sites)} sites", flush=True)
     record = {"model": name, "family": "vla", "frames": [len(calib), len(held)]}
@@ -175,5 +192,59 @@ def main(dest):
     print("wrote", dest, flush=True)
 
 
+WEIGHT_RUNS = [("refit", s, 0, 0) for s in (0.1, 0.2, 0.3, 0.4, 0.5, 0.6)] + [
+    ("energy", 0.5, 0, 0),
+    ("magnitude", 0.5, 0, 0),
+    ("refit", 0.5, 2, 4),
+    ("magnitude", 0.5, 2, 4),
+]
+
+
+class _Stop(Exception):
+    pass
+
+
+@torch.no_grad()
+def weight_sweep(vla, calib_forced, evaluate):
+    """Zero the language model's single weights by signal; score each run against the policy."""
+    lm = vla.language_model
+    layers = lm.get_decoder().layers
+    lins = [lin for layer in layers for lin in linears(layer)]
+    xs, kws = [], []
+
+    def grab(m, args, kwargs):  # one entry per frame: frames differ in length
+        xs.append(args[0] if args else kwargs["hidden_states"])
+        kws.append({k: v for k, v in kwargs.items() if k != "hidden_states"})
+        raise _Stop
+
+    h = layers[0].register_forward_pre_hook(grab, with_kwargs=True)
+    for ids, pix in calib_forced:
+        # no KV cache: re-running a layer must not attend to keys cached on a past call
+        with contextlib.suppress(_Stop):
+            vla(
+                input_ids=ids,
+                attention_mask=torch.ones_like(ids),
+                pixel_values=pix,
+                use_cache=False,
+            )
+    h.remove()
+    snapshot = [lin.weight.detach().cpu().clone() for lin in lins]
+    total, prunable = count(vla), sum(lin.weight.numel() for lin in lins)
+    out = {"parameters": total, "prunable": prunable, "base": evaluate(), "runs": []}
+    print("base", out["base"], flush=True)
+    for how, sparsity, n, m in WEIGHT_RUNS:
+        t0 = time.monotonic()
+        zeroed = prune_model(lm, [x.clone() for x in xs], kws, sparsity, how, n, m)
+        run = {"how": how, "sparsity": sparsity, "pattern": f"{n}:{m}" if m else "unstructured"}
+        run.update(zeroed=zeroed, removed_fraction=zeroed / total, **evaluate())
+        run["seconds"] = time.monotonic() - t0
+        print(run, flush=True)
+        out["runs"].append(run)
+        for lin, w in zip(lins, snapshot, strict=True):
+            lin.weight.copy_(w.to(lin.weight.device))
+    out["after_restore"] = evaluate()
+    return out
+
+
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

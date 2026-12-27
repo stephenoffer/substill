@@ -67,7 +67,7 @@ class RRNorm(nn.Module):
         False (RMSNorm-style). Set to True if the teacher used LayerNorm and
         the student's input is *not* mean-zero.
     init_scale : float
-        Initial value for ``c`` (calibration sets this to RMS_T/RMS_S; default 1.0).
+        Initial value for ``c`` (calibration sets this to RMS_S/RMS_T; default 1.0).
     """
 
     is_stiefel_q: bool = True  # marker so the Stiefel optimizer can find Q params
@@ -120,15 +120,16 @@ class RRNorm(nn.Module):
 
     @torch.no_grad()
     def calibrate_scale(self, rms_t: float, rms_s: float) -> None:
-        """Set ``c`` so the student's post-norm RMS matches the teacher's.
+        """Set ``c`` so the student's norm output matches the teacher's, seen through ``V``.
 
-        Used after profiling: pass the calibration RMS in teacher (full d_T)
-        and student (V_r-projected d_S) coordinates. The folded teacher
-        weights then reproduce the teacher's outputs in expectation.
+        Pass the calibration RMS in teacher (full d_T) and student (V_r-projected d_S)
+        coordinates. The folded weights expect ``V^T h / rms_t``; the student computes
+        ``c * V^T h / rms_s`` (``V^T h`` is its input), so ``c = rms_s / rms_t``, the gain
+        :func:`substill.compression.llama_absorb.rms_gain` also returns.
         """
         if self.scale is None:
             return
-        ratio = float(rms_t) / max(float(rms_s), 1e-8)
+        ratio = float(rms_s) / max(float(rms_t), 1e-8)
         self.scale.data.fill_(ratio)
 
     def stiefel_parameters(self) -> list[nn.Parameter]:

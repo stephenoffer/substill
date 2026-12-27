@@ -1,0 +1,178 @@
+{
+ "model": "allenai/OLMoE-1B-7B-0924",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-olmoe-dead.json",
+  "model": "allenai/OLMoE-1B-7B-0924",
+  "seq": 2048,
+  "calib": 128,
+  "layer_calib": 32,
+  "ppl_windows": 64,
+  "mc": 1000,
+  "batch": 4,
+  "vocab_docs": 100000
+ },
+ "parameters": 6919161856,
+ "base": {
+  "wikitext2_ppl": 7.780972325663511,
+  "arc_easy": 0.768,
+  "hellaswag": 0.654
+ },
+ "vocab": {
+  "count_documents": 100000,
+  "count_tokens": 47783811,
+  "vocab_rows": 50304,
+  "tied": false,
+  "kept_tokens": 48042,
+  "seen_at_least_10": 44486,
+  "dropped_tokens": 2262,
+  "removed_parameters": 9265152,
+  "removed_fraction": 0.001339056983031212,
+  "held_out_tokens": 263880,
+  "held_out_outside_kept": 1247,
+  "quality": 0.9989154013015183,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.766,
+  "hellaswag": 0.655,
+  "ppl_kept_targets": {
+   "trimmed": 7.8133364226593836,
+   "original": 7.825064039349325
+  }
+ },
+ "heads": {
+  "skipped": "OLMo normalizes queries across heads; slicing heads changes it"
+ },
+ "layers": {
+  "block_influence": [
+   0.2449197769165039,
+   0.1748030185699463,
+   0.1755945086479187,
+   0.1683787703514099,
+   0.17376387119293213,
+   0.16201454401016235,
+   0.14721840620040894,
+   0.12862026691436768,
+   0.12939810752868652,
+   0.1356181502342224,
+   0.14649337530136108,
+   0.12636083364486694,
+   0.12275522947311401,
+   0.10833394527435303,
+   0.12045955657958984,
+   0.18712246417999268
+  ],
+  "runs": [
+   {
+    "dropped": [
+     13
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.0625,
+    "removed_fraction": 0.060638798850494724,
+    "quality": 0.942516268980477,
+    "wikitext2_ppl": 10.57930708480248,
+    "arc_easy": 0.734,
+    "hellaswag": 0.635
+   },
+   {
+    "dropped": [
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.12127759770098956,
+    "quality": 0.8058568329718002,
+    "wikitext2_ppl": 17.952693191103094,
+    "arc_easy": 0.659,
+    "hellaswag": 0.584
+   },
+   {
+    "dropped": [
+     10,
+     12
+    ],
+    "selection": "random",
+    "drop_fraction": 0.125,
+    "removed_fraction": 0.12127759770098956,
+    "quality": 0.8318872017353577,
+    "wikitext2_ppl": 15.689227098116007,
+    "arc_easy": 0.682,
+    "hellaswag": 0.585
+   },
+   {
+    "dropped": [
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.1875,
+    "removed_fraction": 0.18191639655148428,
+    "quality": 0.6420824295010846,
+    "wikitext2_ppl": 54.18847302599951,
+    "arc_easy": 0.535,
+    "hellaswag": 0.557
+   },
+   {
+    "dropped": [
+     11,
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.242555195401979,
+    "quality": 0.43709327548806937,
+    "wikitext2_ppl": 150.2506721265635,
+    "arc_easy": 0.406,
+    "hellaswag": 0.497
+   },
+   {
+    "dropped": [
+     4,
+     7,
+     8,
+     15
+    ],
+    "selection": "random",
+    "drop_fraction": 0.25,
+    "removed_fraction": 0.242555195401979,
+    "quality": 0.7288503253796096,
+    "wikitext2_ppl": 31.08360567460206,
+    "arc_easy": 0.626,
+    "hellaswag": 0.546
+   },
+   {
+    "dropped": [
+     7,
+     8,
+     11,
+     12,
+     13,
+     14
+    ],
+    "selection": "influence",
+    "drop_fraction": 0.375,
+    "removed_fraction": 0.36383279310296857,
+    "quality": 0.3449023861171367,
+    "wikitext2_ppl": 299.0280693190608,
+    "arc_easy": 0.375,
+    "hellaswag": 0.443
+   }
+  ]
+ },
+ "stack": {
+  "vocab": true,
+  "heads_keep": null,
+  "layers_dropped": null,
+  "removed_fraction": 0.001339056983031212,
+  "quality": 0.9989154013015183,
+  "wikitext2_ppl": Infinity,
+  "arc_easy": 0.766,
+  "hellaswag": 0.655,
+  "ppl_kept_targets": 7.8133364226593836
+ },
+ "seconds": 1053.99906336,
+ "device": "NVIDIA L40S"
+}

@@ -1,7 +1,8 @@
 # substill
 
-**Make AI models smaller, faster and cheaper to run, without starting over.** For LLMs and
-robot policies, in a few lines of PyTorch.
+**Every model carries dead weight. Substill finds it, cuts it out, and hands you back a smaller
+model that still works.** For LLMs, vision models and robot policies, in a few lines of
+PyTorch.
 
 ```{image} assets/substill.gif
 :class: only-light
@@ -14,8 +15,12 @@ robot policies, in a few lines of PyTorch.
 ```
 
 Big models are expensive to serve, slow to respond, and too heavy for robots, laptops and edge
-devices. The usual fix is to cut a model down and retrain it to win back what was lost. That
-retraining is slow, and the smaller model usually ends up noticeably worse.
+devices, and much of that size is doing nothing. In SmolVLA, 12% of the parameters never affect
+an action. In each of fourteen popular LLMs, 8–34% of the weights can be zeroed with no
+training while benchmark quality stays within 1%. The usual fix cuts in a fixed place and
+retrains to win back what was lost. That retraining is slow, and when the cut is in the wrong
+place, the same training does not close the gap: on Llama-3.2-1B, cutting single weights
+instead of MLP units was worth 25 to 29 points of quality after identical distillation.
 
 `substill` builds the small model from the big model's own weights, keeping only the directions
 the big model actually uses. The small model starts from what the big one already learned, then
@@ -50,7 +55,7 @@ episodes, and it responds 25.5% faster on a CPU.
 **A better small LLM from the same training.** Llama-160M shrunk 3×: substill beats the usual
 prune-then-distill approach on every run at equal training steps, and beats the subspace choices
 of SVD-based compression methods, each rebuilt in the same pipeline. See
-[how substill compares](comparison.md) with ten other methods.
+[how substill compares](comparison.md) with eleven other methods.
 
 ```{image} assets/results_llm.png
 :class: only-light
@@ -72,21 +77,21 @@ of SVD-based compression methods, each rebuilt in the same pipeline. See
 :alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
 ```
 
-**How much of a popular model is junk?** We deleted MLP units from 15 popular
-open models and measured what was left. Delete a third of ViT-L/16 and distill for 29 minutes,
-and it keeps 98% of its ImageNetV2 accuracy. Over a fifth of SmolVLA goes with no training at
-all. Modern LLMs are the exception: they use their MLPs, and shrinking them far takes real
-training.
+**How much of a popular model is junk?** We measured 23 popular open models. Delete a third of
+ViT-L/16 and distill for 29 minutes, and it keeps 98% of its ImageNetV2 accuracy. Over a fifth
+of SmolVLA goes with no training at all. LLMs use their MLP units but hide their junk in single
+weights: with half of every weight zeroed, substill's choice keeps 77–95% of quality and beats
+magnitude pruning on all fourteen.
 The [junk survey](junk.md) has every run and control.
 
 ```{image} assets/junk_oneshot.png
 :class: only-light
-:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%
 ```
 
 ```{image} assets/junk_oneshot-dark.png
 :class: only-dark
-:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, ConvNeXt-B 83%, OLMo-2-7B 67%, the other LLMs 47-56%, ResNet-50 26%
+:alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%
 ```
 
 These results are offline for the robot policies and at 160M parameters for LLM distillation. The

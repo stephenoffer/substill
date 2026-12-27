@@ -52,7 +52,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
+from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
 from ..util.device import eval_mode, resolve_device
 
 
@@ -103,12 +103,15 @@ class _GradHook:
             self.captured_input = sliced.detach()
             # Register a grad hook on the *output* tensor to grab the upstream grad
             # for the sliced region.
-            if sliced.requires_grad:
+            # The hook goes on ``out`` itself: ``sliced`` is a fresh view that nothing
+            # downstream reads, so a hook on it would never fire.
+            if out.requires_grad:
+                sl = self.slice_
 
                 def grad_cb(g):
-                    self.captured_grad = g.detach()
+                    self.captured_grad = (g if sl is None else g[..., sl[0] : sl[1]]).detach()
 
-                sliced.register_hook(grad_cb)
+                out.register_hook(grad_cb)
 
         self._hook = module.register_forward_hook(fwd)
 
@@ -208,7 +211,10 @@ def score_directions(
                 labels = labels_of(batch)
                 if labels is None:
                     raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
-                ce = shift_ce(logits_of(run(teacher, batch)), labels)
+                # Summed, not averaged, over tokens: each token's gradient is then the gradient
+                # of its own loss, so E[(u^T g)^2] does not shrink with the batch's token count.
+                tokens = (labels[..., 1:] != IGNORE_INDEX).sum()
+                ce = shift_ce(logits_of(run(teacher, batch)), labels) * tokens
 
                 # Backward.
                 ce.backward()

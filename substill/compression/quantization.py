@@ -9,13 +9,13 @@ will have once exported to a real low-bit kernel.
 The quantization pipeline:
 
 1. Walk student linears.
-2. For each, pull the matching :class:`BranchProfile` from the profile
-   dictionary to recover per-channel activation magnitudes (from the
-   stored principal components + eigenvalues). This is the AWQ
-   "salient channel" signal — channels with large activation variance
-   matter more, so we protect the top ``protect_fraction`` of them in
-   full precision.
-3. Per-group min-max quantize the remaining weights to ``bits`` bits.
+2. AWQ protects the weight columns of the *input* channels with the largest activations.
+   A :class:`BranchProfile` records a module's *output* (and the teacher's, at the
+   teacher's width), so it cannot supply that signal: ranking its channels and using them
+   as input columns protected the wrong axis. Until input-channel statistics are recorded,
+   no columns are protected and ``scheme="awq"`` quantizes like ``"minmax"``; a warning
+   says so when protection was requested.
+3. Per-group min-max quantize the weights to ``bits`` bits.
 4. Replace the module in place.
 
 The QAD fine-tune keeps weights quantized during forward but runs the
@@ -26,6 +26,7 @@ unquantized teacher and quantized student should have close outputs.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -47,23 +48,6 @@ Scheme = Literal["awq", "minmax"]
 
 
 # -- helpers -----------------------------------------------------------
-
-
-def _per_channel_magnitude(branch_profile) -> Tensor | None:
-    """Approximate per-input-channel activation magnitude from a profile.
-
-    Uses ``sum_j lambda_j * V_{:, j}^2`` — the diagonal of the
-    reconstructed covariance under the retained subspace.
-    """
-    V = getattr(branch_profile, "principal_components", None)
-    eig = getattr(branch_profile, "eigenvalues", None)
-    if V is None or eig is None:
-        return None
-    k = getattr(branch_profile, "behavioral_rank", V.shape[1])
-    k = min(int(k), V.shape[1], eig.shape[0])
-    V_k = V[:, :k]
-    eig_k = eig[:k].clamp_min(0)
-    return (V_k.pow(2) * eig_k.unsqueeze(0)).sum(dim=1).sqrt()
 
 
 def check_bits(bits: int) -> None:
@@ -197,20 +181,6 @@ class QuantizationReport:
     skipped: list[str] = field(default_factory=list)
 
 
-def _find_matching_branch(profile, module_path: str):
-    """Best-effort: pull the BranchProfile whose module_path matches."""
-    if profile is None or not hasattr(profile, "branches"):
-        return None
-    # Exact match first; then branches whose name starts with module_path.
-    for b in profile.branches:
-        if getattr(b, "module_path", None) == module_path:
-            return b
-    for b in profile.branches:
-        if b.name.startswith(module_path):
-            return b
-    return None
-
-
 def quantize_student(
     student: nn.Module,
     profile: TeacherProfile | None = None,
@@ -226,6 +196,13 @@ def quantize_student(
     Returns a :class:`QuantizationReport` summarizing what was done.
     """
     check_choice("scheme", scheme, Scheme)
+    if scheme == "awq" and protect_fraction > 0.0:
+        warnings.warn(
+            "AWQ channel protection needs input-channel activation statistics, which a "
+            "TeacherProfile does not record; quantizing without protected channels",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     check_bits(bits)
     if group_size < 1:
         raise ValueError(f"group_size must be >= 1, got {group_size}")
@@ -287,15 +264,9 @@ def _replace_linear(
     bias = getattr(module, "bias", None)
     b_t = bias.detach().clone() if bias is not None else None
 
+    # A profile describes this module's outputs, not the input channels AWQ protects (see the
+    # module docstring), so no columns are protected.
     protected_idx = None
-    if scheme == "awq" and protect_fraction > 0.0 and profile is not None:
-        bp = _find_matching_branch(profile, name)
-        mag = _per_channel_magnitude(bp) if bp is not None else None
-        if mag is not None and mag.numel() == in_features:
-            n_protect = max(1, int(round(protect_fraction * in_features)))
-            protected_idx = torch.argsort(mag, descending=True)[:n_protect]
-        else:
-            protected_idx = None
 
     W_init = W.clone()
     if protected_idx is not None:

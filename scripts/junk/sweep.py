@@ -96,7 +96,10 @@ class Site:
 def transformer_sites(model):
     out = []
     for name, m in model.named_modules():
-        gated = all(isinstance(getattr(m, n, None), nn.Linear) for n in ("gate_proj", "down_proj"))
+        gated = any(
+            all(isinstance(getattr(m, n, None), nn.Linear) for n in (up, "down_proj"))
+            for up in ("gate_proj", "gate_up_proj")
+        )
         plain = all(isinstance(getattr(m, n, None), nn.Linear) for n in ("fc1", "fc2"))
         if gated or plain:
             out.append(Site(name, m, "mlp"))
@@ -222,6 +225,7 @@ def bn_slice(bn, ix):
 MODULES = (
     "gate_proj",
     "up_proj",
+    "gate_up_proj",
     "down_proj",
     "fc1",
     "fc2",
@@ -296,6 +300,12 @@ def llm_setup(name, args):
     wiki = load_dataset("Salesforce/wikitext", "wikitext-2-raw-v1", split="test")["text"]
     ids = tok("\n\n".join(wiki), return_tensors="pt").input_ids[0]
     windows = ids[: len(ids) // seq * seq].view(-1, seq)[: args.ppl_windows]
+    if model.config.model_type.startswith("gemma"):
+        # Gemma is trained with BOS at the start of every sequence and goes wrong without it
+        # (Gemma-3-1B: WikiText-2 perplexity 30 without, 14 with). Benchmark prompts get BOS from
+        # the tokenizer; windows cut from a long stream do not, so give each window one.
+        # Other models are left as the published survey measured them.
+        calib[:, 0] = windows[:, 0] = tok.bos_token_id
 
     arc = load_dataset("allenai/ai2_arc", "ARC-Easy", split="test").select(range(args.mc))
     hs = load_dataset("Rowan/hellaswag", split="validation").select(range(args.mc))

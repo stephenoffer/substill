@@ -2,8 +2,8 @@
 
 The matched-compression search in
 [scripts/archive/fsd/fasd_ablation.py](../../scripts/archive/fsd/fasd_ablation.py) counts
-via ``sum(p.numel())``, which silently double-counts shared parameters (tied LM head,
-shared embeddings) and gives no per-edge breakdown. The rank allocator needs per-edge cost
+via ``sum(p.numel())``. ``model.parameters()`` already yields a tied tensor once, so that
+total is right, but it gives no per-edge breakdown. The rank allocator needs per-edge cost
 to budget rank assignments, so we centralize accounting here.
 
 Usage::

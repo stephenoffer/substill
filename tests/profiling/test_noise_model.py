@@ -73,3 +73,20 @@ def test_shrinkage_invalid_raises():
 def test_noise_model_invalid_raises():
     with pytest.raises(ValueError):
         SVDAnalyzer(noise_model="bogus")
+
+
+@pytest.mark.parametrize("n_channels,n_samples", [(256, 1024), (128, 256)])
+def test_mp_threshold_sits_above_pure_noise_and_below_signal(n_channels, n_samples):
+    """Gavish-Donoho's threshold must clear the whole noise bulk (unit noise here) yet keep
+    a planted rank-4 signal. The old noise estimate (lower-half median over the bulk midpoint)
+    put the threshold inside the bulk and kept about a fifth of pure-noise eigenvalues."""
+    torch.manual_seed(0)
+    X = torch.randn(n_samples, n_channels, dtype=torch.float64)
+    signal = torch.randn(n_samples, 4, dtype=torch.float64) @ torch.randn(
+        4, n_channels, dtype=torch.float64
+    )
+    analyzer = SVDAnalyzer(noise_model="mp", n_effective=n_samples)
+    for data, want in ((X, 0), (X + signal, 4)):
+        eig = torch.linalg.eigvalsh(data.T @ data / n_samples).flip(0)
+        kept = int((eig > analyzer._mp_threshold(eig)).sum())
+        assert kept == want

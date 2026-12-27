@@ -203,18 +203,22 @@ controls. It is on its own page: [How much of a popular model is junk?](junk.md)
 
 ## Vision: the principle transfers, and it locates the win
 
-On ResNet-50 / CIFAR-10 (top-1 accuracy, **higher is better**). A ReLU CNN has no
-rotation-equivariant stream, so only channel *selection* is legal here:
+On ResNet-50 / CIFAR-10 (top-1 accuracy, **higher is better**), halving every bottleneck's
+inner width (10.35M parameters) and distilling for 2,000 steps from a teacher at 0.888, two
+seeds each. A ReLU CNN has no rotation-equivariant stream, so only channel *selection* is
+legal here:
 
 | method | top-1 |
 |---|---:|
-| random init + distill | 0.735 |
-| variance-selected restriction | **0.820** |
-| KD-selected restriction | 0.813 |
+| random init + distill | 0.841 ± 0.003 |
+| variance-selected restriction | **0.860 ± 0.009** |
+| KD-selected restriction | 0.833 ± 0.005 |
 
-Both restriction variants beat random init by roughly 8 points, so the restriction
-*principle* transfers. But they tie each other, because the *learned rotation* that
-produces the transformer win is not available under ReLU.
+Starting from the teacher's highest-variance channels beats random init by about 2 points, so
+the restriction *principle* transfers. Choosing the channels against the KD loss does not help:
+it finishes below both. The *learned rotation* that produces the transformer win is not
+available under ReLU, and selecting channels more cleverly does not replace it.
 
-That tie is the point. It is a clean cross-check that the transformer win comes from
-*rotating* the subspace, not merely from *selecting* it.
+That is the point. It is a cross-check that the transformer win comes from *rotating* the
+subspace, not merely from *selecting* it. (An earlier run against a weaker teacher, at 0.791,
+measured an 8-point gap; that checkpoint is gone, so the numbers above replace it.)

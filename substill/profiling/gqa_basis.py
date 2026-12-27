@@ -59,6 +59,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.hf import head_dim_of
+
 
 @dataclass
 class GQAConfig:
@@ -85,8 +87,7 @@ def gqa_config_from_model(model: nn.Module) -> GQAConfig:
     cfg = model.config
     H = int(cfg.num_attention_heads)
     G = int(getattr(cfg, "num_key_value_heads", H))
-    h_size = int(cfg.hidden_size)
-    return GQAConfig(num_attention_heads=H, num_key_value_heads=G, head_dim=h_size // H)
+    return GQAConfig(num_attention_heads=H, num_key_value_heads=G, head_dim=head_dim_of(cfg))
 
 
 def _split_heads(x: Tensor, num_heads: int, head_dim: int) -> Tensor:

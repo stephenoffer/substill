@@ -190,3 +190,24 @@ def test_stiefel_adam_rejects_wide_matrix_in_stiefel_group():
     p.grad = torch.randn_like(p)
     with pytest.raises(ValueError):
         opt.step()
+
+
+def test_stiefel_adam_step_is_invariant_to_loss_scale():
+    """Adam-style preconditioning divides by the RMS gradient, so scaling the loss by a
+    constant must leave the trajectory unchanged. Dividing by the fourth root of the second
+    moment instead (the old bug) makes the step grow with the square root of the gradient."""
+    torch.manual_seed(0)
+    n, k = 16, 4
+    U0, _ = torch.linalg.qr(torch.randn(n, k, dtype=torch.float64))
+    target = torch.randn(n, k, dtype=torch.float64)
+
+    def run(scale):
+        U = nn.Parameter(U0.clone())
+        opt = StiefelAdam([U], lr=0.01, stiefel=True, eps=1e-30)
+        for _ in range(20):
+            opt.zero_grad()
+            (scale * ((U - target) ** 2).sum()).backward()
+            opt.step()
+        return U.detach()
+
+    assert torch.allclose(run(1.0), run(1e4), atol=1e-8)

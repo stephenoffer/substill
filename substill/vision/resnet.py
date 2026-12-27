@@ -65,7 +65,12 @@ def channel_variance_scores(
     n_batches: int = 8,
     device: str | torch.device | None = None,
 ) -> dict[str, dict[str, Tensor]]:
-    """Per-channel activation energy for each Bottleneck's ``conv1``/``conv2`` outputs.
+    """Per-channel activation energy for each Bottleneck's ``conv1``/``conv2`` channels.
+
+    A channel is scored where the next conv reads it, ``relu(bn(conv(x)))``: BatchNorm
+    renormalizes every channel, so the raw conv output's scale says nothing about what the
+    next layer receives (a channel scaled up by ``c`` with its BN statistics scaled to match
+    computes the same function but would score ``c^2`` higher before BN).
 
     Returns ``{block_name: {"conv1": scores(width,), "conv2": scores(width,)}}`` where a
     higher score means the channel carries more activation variance (the importance signal
@@ -80,13 +85,13 @@ def channel_variance_scores(
     hooks = []
     for name, blk in blocks:
         hooks.append(
-            blk.conv1.register_forward_hook(
-                lambda m, i, o, n=name: caps[n].__setitem__("conv1", o.detach())
+            blk.bn1.register_forward_hook(
+                lambda m, i, o, n=name: caps[n].__setitem__("conv1", o.detach().relu())
             )
         )
         hooks.append(
-            blk.conv2.register_forward_hook(
-                lambda m, i, o, n=name: caps[n].__setitem__("conv2", o.detach())
+            blk.bn2.register_forward_hook(
+                lambda m, i, o, n=name: caps[n].__setitem__("conv2", o.detach().relu())
             )
         )
     try:

@@ -19,9 +19,9 @@ PRA addresses this by periodically:
      the learned residual ``Δ = W_s - V_out_old^T W_T V_in_old`` rather
      than wiping it. The residual is rotated from the old basis to the
      new one with the closed-form transform derived below.
-  3. Rotating Adam first moment ``m`` the same way; resetting second
-     moment ``v`` (rotation does not preserve element-wise squares
-     cleanly, so we accept a fresh ``v`` rather than corrupt it).
+  3. Resetting Adam's moments ``m`` and ``v`` and its step count for each
+     re-projected parameter: ``v`` holds element-wise squares that a rotation
+     does not carry, so both moments restart rather than mix old coordinates.
 
 Math
 ----
@@ -210,7 +210,7 @@ def reabsorb_gpt2(
     Refreshes the teacher PCA on ``calib_batches``, then re-projects every
     absorbed weight in ``student`` from the old basis to the new one while
     preserving the learned residual ``Δ``. Optimizer state for each
-    re-projected parameter is rotated (m) and reset (v).
+    re-projected parameter is reset (both moments and the step count).
 
     Returns the new profile, which the caller should also push into the
     loss function via ``loss_fn.refresh_from_profile(new_profile)``.

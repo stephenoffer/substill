@@ -7,6 +7,10 @@
 - `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
   most steps skip rebuilding them. `V` still gets every step's exact gradient.
 - A comparison page, [docs/comparison.md](docs/comparison.md).
+- `narrow_mlp` narrows fused `gate_up_proj` MLPs (Phi-3 and Phi-4).
+- The junk survey covers 23 models: Gemma-2-9B, Gemma-3-1B, Phi-4-mini, the mixture-of-experts
+  OLMoE-1B-7B and Qwen1.5-MoE-A2.7B, Swin-B, DeiT-B and CLIP ViT-B/16 join the original 15.
+  Single-weight pruning reaches every expert. Gemma windows start with BOS, as Gemma expects.
 - MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
   `refit_writer`, `narrow_mlp`.
 - `substill.experimental`, for tools that may change in any release: shared-query attention routes
@@ -20,6 +24,17 @@
 
 ### Changed
 
+- `kd="distillm_skl"` and `kd="distillm_srkl"` give DistiLLM's skew KL and skew reverse KL.
+  `kd="skew_kl"` stays `KL(p_s || 0.1 p_t + 0.9 p_s)`, which is neither and is bounded by 0.105
+  nats per token; the docs had called it DistiLLM's.
+- `quantize_student(scheme="awq")` no longer protects channels, and warns. It ranked a profile's
+  *output* channels and kept those indices as *input* columns; AWQ needs input-channel
+  statistics, which a profile does not record.
+- `build_narrow_gpt2` keeps the teacher's head width when `k` is a multiple of it, so absorbed
+  heads are whole teacher heads; otherwise it warns. The `whiten` residual basis is gone: it
+  returned exactly the `pca` subspace.
+- `channel_variance_scores` (ResNet) scores channels after BatchNorm and ReLU, where the next
+  conv reads them.
 - LRD updates `V` every 4 steps by default (`v_every=4`), and the default `V` step is
   `0.002 * sqrt(v_every)` (0.004). Runs take 14–23% less time. At equal GPU time perplexity is
   better on all four teachers measured (160M to 1.3B, by up to 7%), and LRD now beats
@@ -56,6 +71,22 @@
 
 ### Fixed
 
+- `StiefelAdam` divided its momentum by the fourth root of the second moment instead of the
+  square root, so its step grew with the square root of the gradient's scale.
+- `SVDAnalyzer(noise_model="mp")` estimated the noise level from the lower half's median over the
+  bulk's midpoint, which placed the Gavish-Donoho threshold inside the noise bulk; it now uses
+  the median eigenvalue over the Marchenko-Pastur median.
+- `RRNorm.calibrate_scale` set `c = rms_t / rms_s`, the inverse of the gain the absorbed weights
+  need.
+- Behavioral rank averaged per-batch KL means, so small batches weighed as much as large ones;
+  it now pools `sum w KL / sum w` over every calibration token.
+- Functional scores of sliced branches (GPT-2's fused `c_attn`) were always zero: the gradient
+  hook sat on a slice nothing read. Scores no longer shrink with the batch's token count.
+- `cka_distance` overflowed float32 for large activations; `FactoredLinear.from_teacher` crashed
+  on a biased teacher with fewer output directions; `GatedFactoredLinear.cost` charged
+  `d_in + d_out` per column instead of the `k_out` weights a column holds; the semi-orthogonal
+  projector fell back to an unconstrained one when it was tall; refreshing a folded branch
+  dropped the fold's rotation; `gqa_config_from_model` ignored `config.head_dim`.
 - LRD students of Llama-3.x teachers lost the teacher's RoPE scaling.
 - LRD failed on PyTorch older than 2.6 (`functional_call() missing 1 required positional
   argument`).

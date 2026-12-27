@@ -39,9 +39,9 @@ def test_gated_factored_linear_fold_matches_soft_forward():
     x = torch.randn(5, k)
     lin = gated.fold(harden=False)
     assert torch.allclose(gated(x), lin(x), atol=1e-4)
-    # cost is one (d_in+d_out) entry per latent column.
+    # Closing a latent column removes one column of the folded Linear(k, k): k weights.
     assert gated.cost().shape == (k,)
-    assert float(gated.cost()[0]) == float(d_in + d_out)
+    assert float(gated.cost()[0]) == float(lin.weight.shape[0])
 
 
 def test_pipeline_diff_rank_trains_hardens_and_folds():

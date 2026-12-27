@@ -149,11 +149,15 @@ def main():
     p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--batch", type=int, default=4)
     p.add_argument("--seq", type=int, default=1024)
+    p.add_argument("--accum", type=int, default=1, help="micro-batches per step (memory only)")
     p.add_argument("--vocab-docs", type=int, default=100_000)
     p.add_argument("--mc", type=int, default=1000)
     p.add_argument("--ppl-windows", type=int, default=64)
     p.add_argument("--eval-seq", type=int, default=2048)
+    p.add_argument("--seed", type=int, default=0, help="training data order and init RNG")
     args = p.parse_args()
+    if args.batch % args.accum:
+        p.error("--batch must be a multiple of --accum")
     tic = time.monotonic()
     setup = argparse.Namespace(
         seq=args.eval_seq, calib=128, ppl_windows=args.ppl_windows, mc=args.mc, batch=4
@@ -176,13 +180,20 @@ def main():
     state["head_scores"] = [
         unit_scores(s, g) for s, g in zip(heads, state["head_grams"], strict=True)
     ]
+    # The float64 Grams stay on the CPU through training: Qwen2.5-1.5B's MLP Grams alone are
+    # 18 GB, which with a dense student and its optimizer does not fit a 48 GB GPU. The refit
+    # reads a Gram wherever it is, so results do not change.
+    for key in ("mlp_grams", "head_grams"):
+        state[key] = [g.cpu() for g in state[key]]
+    torch.cuda.empty_cache()
     state["calib"] = evaluate.data["calib"]
     state["influence"] = block_influence(model, evaluate.data["calib"][:32], 4)
     rows = model.get_input_embeddings().weight.shape[0]
     counts, _ = token_counts(tok, args.vocab_docs)
     keep = torch.zeros(rows, dtype=torch.bool)
     keep[: len(counts)] = counts[:rows] > 0
-    keep[torch.tensor(tok.all_special_ids)] = True
+    # Gemma 3 lists special tokens (image tokens) past its embedding rows; they have none.
+    keep[torch.tensor([i for i in tok.all_special_ids if i < len(keep)], dtype=torch.long)] = True
     state.update(keep=keep, eos=tok.eos_token_id)
     tied = model.get_output_embeddings().weight is model.get_input_embeddings().weight
     state["vocab_removed"] = int((~keep).sum()) * model.config.hidden_size * (1 if tied else 2)
@@ -192,7 +203,7 @@ def main():
     drop = (~keep).to(DEV)
     rec["runs"] = []
     for arm in args.arms:
-        torch.manual_seed(0)
+        torch.manual_seed(args.seed)
         student, removed, hooks, info = build(arm, teacher, state, args, total)
         vocab = "vocab" in arm
 

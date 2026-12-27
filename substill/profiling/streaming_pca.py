@@ -141,9 +141,9 @@ class StreamingPCA:
     def top_k(self) -> tuple[Tensor, Tensor]:
         """Return ``(basis, eigenvalues)`` with shapes ``(C, k)`` / ``(k,)``.
 
-        Eigenvalues are sorted descending. For ``"oja"`` the eigenvalue
-        estimate is the diagonal of ``U^T E[X^T X] U`` computed from
-        the current Oja state, so it is only approximate.
+        Eigenvalues are sorted descending. ``"oja"`` keeps no covariance, so it
+        returns ones in place of eigenvalues; use ``"exact"`` or ``"randomized"``,
+        or project a calibration batch onto the basis, when they matter.
         """
         if self.backend == "exact":
             cov = self._acc.finalize().to(self.device).to(self.dtype)

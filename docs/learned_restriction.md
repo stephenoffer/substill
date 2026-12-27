@@ -441,21 +441,38 @@ ResNet50 → 0.5-width bottlenecks (~2.3×, 10.35M params), CIFAR-10, teacher to
 | variance selection (substill.vision baseline) | **0.8201 ± 0.0170** |
 | KD-driven selection (ours) | 0.8125 ± 0.0218 |
 
+**Rerun (Dec 2026)** after channel scoring moved after BatchNorm and ReLU. The 0.7908 teacher
+checkpoint was gone, so this trains a new one (8 epochs, top1 0.8880) and reruns every arm
+against it, plus the old pre-BatchNorm scoring as a control, n=2
+(`runs/resnet_kd_select_teacher888_s01.json`):
+
+| arm | top1 |
+|---|---|
+| random init | 0.8409 ± 0.0030 |
+| variance selection, old scoring | 0.8584 ± 0.0051 |
+| variance selection, new scoring | **0.8604 ± 0.0091** |
+| KD-driven selection | 0.8332 ± 0.0045 |
+
+Against the stronger teacher the restriction's lead over random init shrinks from ~8 points to
+~2, the scoring change is within noise, and KD-driven selection falls *below* random init. The
+conclusions below hold in direction; the "~8 points" and the tie are specific to the weak
+teacher.
+
 Two things, and together they are the cleanest evidence in this document for *where the LRD win
 lives*:
 
-1. **The restriction principle transfers.** Both selection methods beat random init by ~8
-   points. Absorbing the teacher into a kept-channel subspace and distilling is a large, real
+1. **The restriction principle transfers.** Variance selection beats random init by ~8
+   points against the weak teacher and ~2 against the strong one. Absorbing the teacher into a kept-channel subspace and distilling is a large, real
    win in vision too.
-2. **KD-driven selection ties variance selection** (0.8125 vs 0.8201, bars overlapping). This
-   is *not* a failure; it is exactly what `init_findings.md` §2/§9 reports on transformers:
+2. **KD-driven selection does not beat variance selection** (0.8125 vs 0.8201 with the weak
+   teacher; 0.8332 vs 0.8604 with the strong one). This is *not* a surprise; it is exactly what `init_findings.md` §2/§9 reports on transformers:
    **selection criteria are interchangeable; importance ranking never beats an arbitrary or
    variance choice.** The LRD win on transformers was never the *selection*. It was the
    **rotation** (a dense trainable `V`), which no channel-selection can express, KD-driven or
    not, and which ReLU makes illegal in a CNN.
 
 So vision confirms the half of the story that survives without a rotation-equivariant stream
-(restriction ≫ random) and, by tying, confirms the other half by elimination: the 6σ gain in §2
+(restriction > random) and, by KD selection not helping, confirms the other half by elimination: the 6σ gain in §2
 comes from rotating the residual subspace, not from choosing which coordinates to keep. Run with
 `scripts/vision/resnet_kd_select.py`; invariants pinned by `tests/vision/test_vision_gated.py`.
 

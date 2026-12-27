@@ -10,9 +10,13 @@ bottleneck's inner channels by **variance** — a surrogate, exactly the kind
 `docs/init_findings.md` §2/§9 found never beats an arbitrary choice on transformers. The
 un-surrogated move is to choose the channels **against the KD loss, through the whole
 network**: put a soft gate on every inner channel, train the gates (and the weights) against
-KD under a channel budget, then harden to the same width the variance baseline uses. Selection
-commutes with ReLU exactly, so hardening is function-preserving on the kept channels — the CNN
-counterpart of `RestrictedLlama.fold()`.
+KD under a channel budget, then harden to the same width the variance baseline uses.
+
+Hardening uses the gates only to *rank* channels: the student is rebuilt from the teacher's
+weights at the top-ranked channels and fine-tuned. It is not the gated network with its
+dropped gates set to zero, because the kept gates' soft values (``sigmoid`` in (0, 1)) and
+the phase-1 weights are not carried over; so, unlike `RestrictedLlama.fold()`, hardening does
+not preserve the trained function.
 
 This is to variance-selection what LRD is to PCA: the compression decision is made by the
 distillation objective itself, not by a proxy computed before training.

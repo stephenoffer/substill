@@ -106,7 +106,8 @@ def vocab_study(model, evaluate, base, args):
     rows = model.get_input_embeddings().weight.shape[0]
     counts = F.pad(counts, (0, max(0, rows - len(counts))))[:rows]
     keep = counts > 0
-    keep[torch.tensor(tok.all_special_ids, dtype=torch.long)] = True
+    # Gemma 3 lists special tokens (image tokens) past its embedding rows; they have none.
+    keep[torch.tensor([i for i in tok.all_special_ids if i < len(keep)], dtype=torch.long)] = True
     per_row, tied = embedding_rows(model)
 
     held = [windows.reshape(-1)]
@@ -226,8 +227,10 @@ def restore_heads(sites, saved):
 
 def head_study(model, evaluate, base, run_calibration):
     sites = attention_sites(model)
-    if type(model).__name__.startswith("Olmo2"):  # q_norm spans all heads together
-        return {"skipped": "OLMo-2 normalizes queries across heads; slicing heads changes it"}, None
+    if type(model).__name__.startswith(("Olmo2", "Olmoe")):  # q_norm spans all heads together
+        return {"skipped": "OLMo normalizes queries across heads; slicing heads changes it"}, None
+    if not sites:  # e.g. Phi-3/4, which fuse q, k and v into one qkv_proj
+        return {"skipped": "no separate q_proj/o_proj to slice heads from"}, None
     grams_ = grams(sites, run_calibration)
     scores = [unit_scores(s, gr) for s, gr in zip(sites, grams_, strict=True)]
     saved, total, runs = snapshot_heads(sites), count(model), []

@@ -233,7 +233,9 @@ class StiefelAdam(Optimizer):
         R_norm = R_hat / R_hat.mean().clamp_min(eps)
         scale = torch.sqrt(R_norm.unsqueeze(1) * C_hat.unsqueeze(0).clamp_min(eps))
 
-        M_scaled = M / scale.clamp_min(eps).sqrt().clamp_min(eps)
+        # ``scale`` is already the RMS estimate sqrt(V); dividing by it once makes the step
+        # independent of the gradient's scale, as in Adam.
+        M_scaled = M / (scale + eps)
         # Re-tangent after scaling (scale doesn't preserve tangent in general).
         M_scaled = _project_tangent(M_scaled, p)
 

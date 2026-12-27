@@ -207,7 +207,11 @@ def calib_forward(model, batch, device, **kwargs):
 
 @torch.no_grad()
 def llama_residual_second_moment(teacher, calib, *, device=None) -> Tensor:
-    """``E[h h^T]`` pooled over every residual state (all ``hidden_states``)."""
+    """``E[h h^T]`` pooled over all of Hugging Face's ``hidden_states``.
+
+    The last entry is the output of the final norm (folded to a scalar gain by
+    ``gamma_fold_llama``), not of the last block, so that block's raw output is not pooled.
+    """
     dev = resolve_device(teacher, device)
     d = int(teacher.config.hidden_size)
     acc = torch.zeros(d, d, dtype=torch.float64, device=accum_device(dev))
@@ -333,11 +337,14 @@ def rms_gain(S: Tensor, V: Tensor) -> float:
 
     The student normalizes by ``rms(V^T h) = ||V^T h|| / sqrt(k)``; the absorbed weights
     were derived assuming the input is ``V^T (h / rms(h))``, i.e. ``V^T h * sqrt(d)/||h||``.
-    The two differ by ``sqrt(d/k) * ||V^T h|| / ||h||``, which is ``sqrt(d/k) * sqrt(rho)``
-    for retained energy fraction ``rho``. That factor is a per-token scalar only to the
-    extent that ``rho`` varies token to token; its mean is exactly what a scale-only norm
-    can absorb, so we put it there. Applied identically to every basis, so it cannot
-    favor one.
+    The two differ by ``sqrt(d/k) * ||V^T h|| / ||h||``, a per-token factor
+    ``sqrt(d/k) * sqrt(rho_t)`` with ``rho_t`` the token's retained energy fraction. A
+    scale-only norm can hold one constant, and this returns ``sqrt(d/k) * sqrt(rho)`` with
+    ``rho = tr(V^T S V) / tr(S)`` the *pooled* fraction: an energy-weighted average, so
+    high-norm tokens count more than in the per-token mean of ``sqrt(rho_t)``. The two agree
+    when ``rho_t`` barely varies; where a few tokens carry outsized norms (llama-160m's
+    layer-6 input) the pooled gain is a few percent larger. Applied identically to every
+    basis, so it cannot favor one.
     """
     d, k = V.shape
     rho = float(torch.trace(V.T @ S @ V) / torch.trace(S).clamp_min(1e-12))
