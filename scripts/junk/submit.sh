@@ -6,6 +6,8 @@
 #   bash scripts/junk/submit.sh openvla g6e.4xlarge openvla
 #   bash scripts/junk/submit.sh vitb-rec g6e.4xlarge recover <timm or tv_ model> [--keep ...]
 #   bash scripts/junk/submit.sh llama8b-dead g6e.4xlarge dead NousResearch/Meta-Llama-3.1-8B
+#   bash scripts/junk/submit.sh topo-llama1b g6e.4xlarge topology unsloth/Llama-3.2-1B
+#   bash scripts/junk/submit.sh grow-llama1b g6e.4xlarge grow unsloth/Llama-3.2-1B --target 0.7
 #
 # Set JUNK_GRAM_GB to fit the Gram matrices on a smaller GPU (default 18 GB of float64).
 # The working tree is uploaded (not .git). The result JSON is printed to the job log between
