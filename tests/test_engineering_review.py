@@ -663,7 +663,10 @@ def test_b41_identical_constant_samples_are_not_significant():
 
 
 def outputs_by_layer(model, calib, batch):
-    """Each decoder layer's output per batch from the unmodified forward: ``out[layer][b]``."""
+    """Each decoder layer's output per batch from the unmodified forward: ``out[layer][b]``.
+
+    The model runs without its KV cache, as :func:`layer_inputs` runs it.
+    """
     layers = model.get_decoder().layers
     out = [[] for _ in layers]
     hooks = [
@@ -674,7 +677,7 @@ def outputs_by_layer(model, calib, batch):
     ]
     try:
         for b in range(0, len(calib), batch):
-            model(calib[b : b + batch])
+            model(calib[b : b + batch], use_cache=False)
     finally:
         for h in hooks:
             h.remove()
@@ -697,7 +700,6 @@ def mixed_attention(kind):
             head_dim=8,
             sliding_window=3,
             layer_types=["sliding_attention", "full_attention"],
-            use_cache=False,
         )
     ).eval()
 
@@ -774,6 +776,8 @@ def test_b46_a_replay_that_cannot_match_stops_before_pruning():
 
     def drift(_m, _a, out):  # a layer that depends on something the capture cannot see
         calls.append(1)
+        if isinstance(out, tuple):  # older transformers (4.46) return (hidden_states, ...)
+            return (out[0] + len(calls), *out[1:])
         return out + len(calls)
 
     m.model.layers[1].register_forward_hook(drift)
