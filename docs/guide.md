@@ -216,7 +216,8 @@ Each figure is a mean over runs: two, ten and three on Qwen (58.1–59.1%, 62.3�
 66.2–68.4%), two, seven and three on Llama (56.1–56.2%, 57.4–58.9%, 59.4–62.4%); the last row's
 three runs use different orders of the training data. WikiText-2 perplexity falls with every
 row, and no two rows' ranges overlap (Qwen 29.1, 26.6–27.6, 24.3–24.5; Llama 26.4,
-25.2–25.4, 23.6–23.7).
+25.2–25.4, 23.6–23.7). At 50% and 60% removed, the budget per layer also beat equal cuts in each of
+four single runs on these two models, by 2.7 to 5.4 points, with lower perplexity in each.
 
 ## Vision (ResNet)
 

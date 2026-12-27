@@ -79,7 +79,9 @@ points lower on Qwen, level on Llama, one run each), holding weights near the te
 low-rank plus sparse, loss-prioritized data, and distilling on the teacher's own text.
 
 Worth pursuing next, in order:
-1. The same recipe at 50% and 60%, and on a third model family (the replicates are done).
+1. The same recipe on a third model family (Gemma-3-1B, running). At 50% and 60% it passes:
+   +2.7 to +5.4 points over equal cuts in four single runs, perplexity lower in each
+   (`experiments/refine`).
 2. Its bit budget: at equal storage, 4-bit quantization beats 70% pruning, and 30–50% pruning
    plus 4 bits is the frontier (`experiments/quantal`). The per-layer budget may move that
    frontier; untested.

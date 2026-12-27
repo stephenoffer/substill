@@ -69,3 +69,18 @@ each layer starting 20 points below its target.
   averaged over the two models, and perplexity separated completely.)
 - Third family: on Gemma-3-1B at 70%, `gradual-alloc` beats `gradual` from the same job by more
   than 1.5 points of quality, with lower perplexity.
+
+**Result, lower sparsities (2026-12-27): passes.** Quality kept (WikiText-2 perplexity):
+
+| Model, removed | `gradual` | `gradual-alloc` | Gain |
+|---|---:|---:|---:|
+| Qwen2.5-0.5B, 50% | 94.3% (15.8) | 99.7% (15.3) | +5.4 |
+| Qwen2.5-0.5B, 60% | 81.6% (19.3) | 85.6% (18.2) | +4.1 |
+| Llama-3.2-1B, 50% | 87.6% (13.3) | 90.3% (13.0) | +2.7 |
+| Llama-3.2-1B, 60% | 74.8% (17.2) | 78.0% (16.5) | +3.1 |
+
+The per-layer budget wins every pair, by +3.8 on average (the bar was 1), with lower
+perplexity in every pair. One run each; on Qwen a single run's noise is about 1.6 points, so
+each pair alone is suggestive, but four wins of 2.7–5.4 points out of four are not noise. At
+50%, Qwen2.5-0.5B with the budget scores within 0.4 points of the original on the benchmarks,
+though its perplexity is still 15.3 against 12.5.

@@ -13,8 +13,8 @@ layer to its own sparsity, with the same per-row refit as before.
 Measured (no training, every decoder linear layer, against
 ``prune_weights`` at one sparsity everywhere, ``spread=0.1``): quality kept rose at 50%, 60%
 and 70% removed on Qwen2.5-0.5B (+1.0, +3.9, +14.5 points; at 70% perplexity 163 to 82),
-Llama-3.2-1B (+3.3, +4.7, +4.6) and Llama-3.1-8B (+3.1, +2.0, +6.1), and a little on
-Gemma-3-1B (+0.8, +0.6, +2.3, with perplexity 70.0 to 71.2 at 70%). It lost on Qwen2.5-7B at
+Llama-3.2-1B (+3.3, +4.7, +4.6), Llama-3.1-8B (+3.1, +2.0, +6.1) and Gemma-3-1B (+0.5,
++3.1, +3.8; at 70% perplexity 65.0 to 61.1). It lost on Qwen2.5-7B at
 70% (-3.3 points, perplexity 20.6 to 23.3) after gaining at 50% and 60% (+0.4, +2.8), and on
 Llama-3.2-1B at 80% (-0.6, though perplexity fell from 484 to 286). Weighting by input
 energy alone, without the loss gradient, loses: the gradient is what carries the information.
@@ -23,8 +23,10 @@ The per-layer targets help most as the targets of
 :class:`~substill.compression.gradual.GradualPruner`: pruned gradually during 3,000 steps of
 distillation to 70% overall, Qwen2.5-0.5B kept 67.0% of its quality and Llama-3.2-1B 60.9%
 (means over three orders of the training data), against 65.0% and 58.1% with every layer at
-70% (ten and seven runs), with lower perplexity in every run. Letting layers move further
-(``spread=0.25``) did not help further (+1.7 and -1.6 points, one run each).
+70% (ten and seven runs), with lower perplexity in every run. At 50% and 60% removed it beat
+equal targets by 2.7 to 5.4 points in each of four single runs on the two models, with lower
+perplexity in each. Letting layers move further (``spread=0.25``) did not help further (+1.7
+and -1.6 points, one run each).
 
 Example::
 
