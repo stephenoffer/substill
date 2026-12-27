@@ -84,3 +84,8 @@ perplexity in every pair. One run each; on Qwen a single run's noise is about 1.
 each pair alone is suggestive, but four wins of 2.7–5.4 points out of four are not noise. At
 50%, Qwen2.5-0.5B with the budget scores within 0.4 points of the original on the benchmarks,
 though its perplexity is still 15.3 against 12.5.
+
+**Result, third family (2026-12-27): passes.** Gemma-3-1B at 70% removed: `gradual` 60.4%
+(perplexity 21.3), `gradual-alloc` 63.1% (20.8), +2.7 points with lower perplexity (the bar
+was 1.5). One run; Gemma's run-to-run noise is not measured. After the 50% starting cut,
+before training, the two arms were 78.8% and 79.7%.
