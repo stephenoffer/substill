@@ -11,6 +11,23 @@ stable. `substill.experimental` may change in any release, and any other submodu
 without notice. A renamed or removed stable name keeps working for at least
 one minor release with a `DeprecationWarning`.
 
+## Prune any network
+
+Zero weights in any network built from linear, convolutional, transposed convolutional,
+attention, recurrent or stacked-expert layers, then prune further while distilling
+([guide](guide.md#any-network-prune-then-prune-while-distilling)).
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.prune
+   substill.prune_while_distilling
+   substill.Pruned
+   substill.Distilled
+```
+
 ## Learned Restriction Distillation (recommended)
 
 ```{eval-rst}

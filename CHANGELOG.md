@@ -4,6 +4,18 @@
 
 ### Added
 
+- `substill.prune` and `substill.prune_while_distilling`: the per-layer budget, refitted cut and
+  gradual pruning in one call each, for any network built from `nn.Linear`, Hugging Face's
+  `Conv1D`, `nn.Conv1d/2d/3d` (grouped and depthwise included), `nn.ConvTranspose1d/2d/3d`,
+  `nn.MultiheadAttention`, `nn.RNN/LSTM/GRU` and their cells, or stacked expert weights. The
+  output head and a convolutional input stem stay dense by default. The report lists the
+  matrices the calibration data never reached and the weights no supported layer holds. Tested
+  on small MLP, CNN, LSTM, transformer-encoder, ViT, GPT-2, Llama, Mamba, Whisper and Mixtral
+  models.
+- `substill.compression.matrices`: each layer's weight as `(blocks, out, in)` matrices, and
+  `watch` to see what each one multiplies. `register` adds a custom module whose weights go
+  through `F.linear`, and `uncovered` lists the parameters nothing covers.
+- `GradualPruner` and `OutputSensitivity` take any of those layers, not just `nn.Linear`.
 - `substill.compression.allocation`: a pruning budget per layer from the loss. `OutputSensitivity`
   records the loss gradient at every layer output, `loss_saliency` estimates what zeroing each
   weight costs, and `layer_sparsities` sets one threshold for the whole model, each layer within
@@ -12,7 +24,8 @@
   signal each weight carries on the training batches; cut weights stay at zero, optimizer state
   included. With per-layer budgets, at 70% removed after 3,000 distillation steps, Qwen2.5-0.5B
   keeps 67.0% of its quality and Llama-3.2-1B 60.9% on average, against 58.6% and 56.2% for prune
-  once, then distill ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
+  once, then distill. On Gemma-3-1B, in one run each, the budget keeps 63.1% against 60.4% for
+  equal cuts ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
 - `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
   most steps skip rebuilding them. `V` still gets every step's exact gradient.
 - A comparison page, [docs/comparison.md](docs/comparison.md).
@@ -32,6 +45,14 @@
 - Learned Restriction Distillation (LRD) honours `attention_mask` in calibration and training.
 
 ### Changed
+
+- `prune_weights(how="refit")` ends each row as whichever writes the layer's output better on
+  the calibration data, by the refit's own damped objective: the refitted row, or the same row
+  cut by `W_ij^2 A_jj` with no refit. When a layer's inputs satisfy a linear constraint (a
+  LayerNorm with zero bias makes each input vector sum to zero), the refit had come out worse
+  than magnitude pruning on narrow layers. On Qwen2.5-0.5B's first, middle and last decoder
+  layers, 12 of 38,016 rows change at 50% removed and 144 at 70%, almost all in the first
+  layer's attention output projection.
 
 - `kd="distillm_skl"` and `kd="distillm_srkl"` give DistiLLM's skew KL and skew reverse KL.
   `kd="skew_kl"` stays `KL(p_s || 0.1 p_t + 0.9 p_s)`, which is neither and is bounded by 0.105

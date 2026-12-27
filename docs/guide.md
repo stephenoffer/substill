@@ -1,9 +1,10 @@
 # User guide
 
-`substill` offers four entry points. Use **LRD** for Llama-family decoders; it is the
+`substill` offers five entry points. Use **LRD** for Llama-family decoders; it is the
 verified method and the one to reach for by default. Use **MLP narrowing** to shrink the MLPs
-of any other transformer, such as a vision-language-action policy. Use **`substill.vision`**
-for ResNet classifiers. The older **FSD/CPSD pipeline** is still here for reference, but its headline
+of any other transformer, such as a vision-language-action policy. Use **`substill.prune`**
+and **`substill.prune_while_distilling`** to zero weights in any network. Use
+**`substill.vision`** for ResNet classifiers. The older **FSD/CPSD pipeline** is still here for reference, but its headline
 numbers did not survive re-measurement, so don't build on it without reading the
 [audit](init_findings.md) first.
 
@@ -135,6 +136,68 @@ teacher's denoising velocity) gave a policy 39% smaller whose actions stay close
 original's. The recipe is `scripts/capacity/vla_compress.py`; the numbers are in the
 [capacity audit](capacity_audit.md).
 
+## Any network: prune, then prune while distilling
+
+`substill.prune` zeros weights in place, in one shot. `substill.prune_while_distilling` returns
+a pruned copy, trained to match the original while the last weights are cut. Both take the
+model and a list (or `DataLoader`) of calibration batches, and run the same three steps:
+
+1. **A share per layer.** With a `loss`, a few backward passes through the original estimate what
+   zeroing each weight would cost, and one threshold over the whole model gives each layer its
+   share, within `spread` (0.1) of the target. Without one, every layer gets the same share.
+2. **A refitted cut.** Layers are pruned in the order the forward pass reaches them, each on
+   inputs that have come through the layers already pruned. Each row keeps the weights that
+   write the most signal, and the rest are refitted to keep its output.
+3. **The rest during training** (`prune_while_distilling` only). The copy is cut to
+   `start_gap` (0.2) below each layer's target, then trained to match the original while
+   `GradualPruner` removes the rest over the first `ramp` (60%) of the steps.
+
+```python
+import torch.nn.functional as F
+import substill
+
+report = substill.prune(model, calib, sparsity=0.5)  # in place
+print(f"{report.overall:.0%} zeroed; dense: {report.dense}; not reached: {report.unseen}")
+
+result = substill.prune_while_distilling(
+    model, calib, train_loader, sparsity=0.7, steps=3000, lr=1e-5,
+    loss=lambda m, batch: F.cross_entropy(m(batch[0]), batch[1]),  # optional: a share per layer
+)
+student = result.student  # the original model is unchanged
+```
+
+A batch can be a dict (passed by name), a tensor, or a tuple such as `(images, labels)` or
+`(input_ids, attention_mask)`; for anything else, pass `forward=lambda model, batch: ...`. The
+default distillation loss is forward KL between the two models' logits, which fits classifiers
+and language models. For other outputs, such as a segmentation map or an embedding, pass
+`kd=lambda student_out, teacher_out, batch: ...`.
+
+**What it prunes.** Every weight matrix that the forward pass reaches through one of these
+layers:
+
+| Layer | One matrix is | It multiplies |
+|---|---|---|
+| `nn.Linear`, Hugging Face `Conv1D` | `out × in` | the input |
+| `nn.Conv1d`, `Conv2d`, `Conv3d` | `out/groups × (in/groups · kernel)`, one per group | each input patch |
+| `nn.ConvTranspose1d`, `2d`, `3d` | `(out/groups · kernel) × in/groups`, one per group | each input position |
+| `nn.MultiheadAttention` | query, key, value and output projections | their inputs |
+| `nn.RNN`, `nn.LSTM`, `nn.GRU` and cells | each layer's and direction's input and hidden weights | each step's input and previous state |
+| a 3-D parameter of any other module, such as fused experts | `out × in`, one per expert | what `F.linear` multiplies by that expert |
+
+The output head (the last matrix reached) and a convolutional input stem (the first, if it is a
+convolution) stay dense unless you pass `layers`. The report names the matrices the calibration
+data never reached, which are left alone, and in `uncovered` the parameters no supported layer
+holds. A custom module that sends its weights through `torch.nn.functional.linear` can be added
+with `substill.compression.matrices.register`. A module that uses a layer's weight directly,
+as Hugging Face's Mamba does with `dt_proj.weight`, leaves that layer unreached. Hugging Face
+mixture-of-experts models are switched to their one-expert-at-a-time path while substill runs,
+so each expert is pruned on the tokens routed to it.
+
+**How much calibration data.** A layer's refit is only as good as its view of the layer's inputs.
+Give it more input vectors than the layer has inputs (tokens, or image positions for a
+convolution): a 4,864-wide down-projection needs more than 4,864 calibration tokens. With
+fewer, the refit fits the calibration data and loses part of its advantage on new data.
+
 ## Single weights (any linear layer)
 
 Language models use nearly all of their MLP units, but not all of their weights. Score each
@@ -217,7 +280,13 @@ Each figure is a mean over runs: two, ten and three on Qwen (58.1–59.1%, 62.3�
 three runs use different orders of the training data. WikiText-2 perplexity falls with every
 row, and no two rows' ranges overlap (Qwen 29.1, 26.6–27.6, 24.3–24.5; Llama 26.4,
 25.2–25.4, 23.6–23.7). At 50% and 60% removed, the budget per layer also beat equal cuts in each of
-four single runs on these two models, by 2.7 to 5.4 points, with lower perplexity in each.
+four single runs on these two models, by 2.7 to 5.4 points, with lower perplexity in each. On
+Gemma-3-1B at 70% removed, in one run each with gradient accumulation over two batches, the
+budget per layer keeps 63.1% against 60.4% for equal cuts (perplexity 20.8 against 21.3).
+
+`substill.prune_while_distilling` runs this recipe in one call (see
+[Any network](#any-network-prune-then-prune-while-distilling)); the numbers above come from
+`experiments/refine`, which calls the same building blocks.
 
 ## Vision (ResNet)
 

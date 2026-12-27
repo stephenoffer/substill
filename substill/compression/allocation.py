@@ -45,6 +45,7 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor, nn
 
+from substill.compression.matrices import Matrix, as_matrices, watch
 from substill.util.device import accum_device
 
 
@@ -60,84 +61,111 @@ class OutputSensitivity:
     By default every position counts. To leave out padding, set :attr:`mask` to the batch's
     ``(batch, seq)`` attention mask before its forward pass: both statistics then count the
     same positions. A zero gradient is not evidence of padding (a real token can have one), so
-    nothing is inferred from it.
+    nothing is inferred from it. The mask applies to linear layers, whose rows are the batch's
+    positions; with it set, any other layer raises.
+
+    Any layer :mod:`~substill.compression.matrices` describes can be measured: pass modules
+    (each stands for the matrices :func:`~substill.compression.matrices.find` gives it, one
+    for a linear layer or a convolution) or :class:`~substill.compression.matrices.Matrix`
+    objects. For a matrix of several blocks (a grouped convolution's groups, packed attention
+    projections) the statistics come per block, ``(groups, rows)`` and ``(groups, cols)``; for a
+    single block they are vectors.
     """
 
-    def __init__(self, linears: Sequence[nn.Linear]):
-        self.linears = list(linears)
-        n = len(self.linears)
-        self.total: list[Tensor | None] = [None] * n
-        self.count = [0] * n
-        self.energy: list[Tensor | None] = [None] * n
-        self.rows = [0] * n
+    def __init__(self, linears: Sequence[nn.Module | Matrix]):
+        self.matrices = as_matrices(linears)
+        self.total = [torch.zeros(m.groups, m.rows, dtype=torch.float64) for m in self.matrices]
+        self.count = [torch.zeros(m.groups, dtype=torch.int64) for m in self.matrices]
+        self.energy = [torch.zeros(m.groups, m.cols, dtype=torch.float64) for m in self.matrices]
+        self.rows = [torch.zeros(m.groups, dtype=torch.int64) for m in self.matrices]
         self.mask: Tensor | None = None
-        self._handles = []
+        self._watch = None
 
-    def _hook(self, i: int):
-        def on_grad(g: Tensor, keep: Tensor | None) -> None:
-            g = g.detach().reshape(-1, g.shape[-1]).float()
-            g = g if keep is None else g[keep]
-            s = g.square().sum(0).to(accum_device(g.device), torch.float64)
-            self.total[i] = s if self.total[i] is None else self.total[i] + s
-            self.count[i] += len(g)
+    def _call(self, i: int, g0: int, x: Tensor, out: Tensor | None, rows_of) -> None:
+        x = x.detach().float()
+        keep = None
+        if self.mask is not None:  # bound now: the backward runs after the mask moves on
+            if self.matrices[i].extract is None or self.matrices[i].groups > 1:
+                raise ValueError(
+                    f"mask applies to linear layers, and {self.matrices[i].name} is not one"
+                )
+            keep = self.mask.reshape(-1).to(x.device).bool()
+            if len(keep) != x.shape[1]:
+                raise ValueError(
+                    f"mask covers {len(keep)} positions but layer {i} saw {x.shape[1]} rows"
+                )
+            x = x[:, keep]
+        self._add(self.energy, self.rows, i, g0, x)
+        if out is not None and out.requires_grad:
+            rows = slice(None) if keep is None else keep
+            out.register_hook(
+                lambda g: self._add(
+                    self.total, self.count, i, g0, rows_of(g.detach()).float()[:, rows]
+                )
+            )
 
-        def hook(module, args, out):
-            x = args[0].detach().reshape(-1, args[0].shape[-1]).float()
-            keep = None
-            if self.mask is not None:  # bound now: the backward runs after the mask moves on
-                keep = self.mask.reshape(-1).to(x.device).bool()
-                if len(keep) != len(x):
-                    raise ValueError(
-                        f"mask covers {len(keep)} positions but layer {i} saw {len(x)} rows"
-                    )
-                x = x[keep]
-            e = x.square().sum(0).to(accum_device(x.device), torch.float64)
-            self.energy[i] = e if self.energy[i] is None else self.energy[i] + e
-            self.rows[i] += len(x)
-            if out.requires_grad:
-                out.register_hook(lambda g: on_grad(g, keep))
-
-        return hook
+    @staticmethod
+    def _add(sums: list[Tensor], counts: list[Tensor], i: int, g0: int, v: Tensor) -> None:
+        """Add ``v``'s squares, ``(blocks, n, size)``, to blocks ``g0, ...`` of entry ``i``."""
+        s = v.square().sum(1).to(accum_device(v.device), torch.float64)
+        if sums[i].device != s.device:
+            sums[i] = sums[i].to(s.device)
+        sums[i][g0 : g0 + len(s)] += s
+        counts[i][g0 : g0 + len(s)] += v.shape[1]
 
     def __enter__(self) -> OutputSensitivity:
-        self._handles = [m.register_forward_hook(self._hook(i)) for i, m in enumerate(self.linears)]
+        self._watch = watch(self.matrices, self._call)
         return self
 
     def __exit__(self, *exc) -> None:
-        for h in self._handles:
-            h.remove()
-        self._handles = []
+        if self._watch is not None:
+            self._watch.remove()
+            self._watch = None
+
+    def _mean(self, sums: list[Tensor], counts: list[Tensor], i: int, what: str) -> Tensor:
+        if not counts[i].any():
+            raise ValueError(what)
+        mean = sums[i] / counts[i].clamp(min=1).to(sums[i].device)[:, None]
+        return mean[0] if len(mean) == 1 else mean
 
     def sensitivity(self, i: int) -> Tensor:
-        """``E[(dL/dy)^2]`` per output of layer ``i``.
+        """``E[(dL/dy)^2]`` per output of layer ``i``; zero in a block no pass reached.
 
         Raises:
             ValueError: If no backward pass reached layer ``i``.
         """
-        if self.total[i] is None or not self.count[i]:
-            raise ValueError(f"no gradient reached layer {i}: did the loss go backward?")
-        return self.total[i] / self.count[i]
+        return self._mean(
+            self.total, self.count, i, f"no gradient reached layer {i}: did the loss go backward?"
+        )
 
     def input_energy(self, i: int) -> Tensor:
-        """``E[x^2]`` per input of layer ``i``.
+        """``E[x^2]`` per input of layer ``i``; zero in a block no pass reached.
 
         Raises:
             ValueError: If no forward pass reached layer ``i``.
         """
-        if self.energy[i] is None or not self.rows[i]:
-            raise ValueError(f"no input reached layer {i}")
-        return self.energy[i] / self.rows[i]
+        return self._mean(self.energy, self.rows, i, f"no input reached layer {i}")
+
+    def saliency(self, i: int) -> Tensor:
+        """:func:`loss_saliency` of matrix ``i``, shaped ``(groups, rows, cols)``."""
+        mat = self.matrices[i]
+        s, e = self.sensitivity(i), self.input_energy(i)
+        if mat.groups == 1:
+            s, e = s[None], e[None]
+        return loss_saliency(mat.weight(), s, e)
 
 
 def loss_saliency(weight: Tensor, sensitivity: Tensor, energy: Tensor) -> Tensor:
     """Estimated loss increase from zeroing each weight alone, ``s_i E[x_j^2] W_ij^2 / 2``.
 
     The diagonal (Fisher) estimate: the loss gradient at output ``i`` times what weight ``ij``
-    wrote there, squared, with the two treated as independent. Shaped like ``weight``.
+    wrote there, squared, with the two treated as independent. Shaped like ``weight``, which
+    may be a stack of blocks ``(..., rows, cols)`` with statistics ``(..., rows)`` and
+    ``(..., cols)``.
     """
     dev = weight.device
     s, e = sensitivity.to(dev, torch.float32), energy.to(dev, torch.float32)
-    return 0.5 * s[:, None] * e[None, :] * weight.float().square()
+    return 0.5 * s[..., :, None] * e[..., None, :] * weight.float().square()
 
 
 @torch.no_grad()

@@ -39,6 +39,29 @@ def test_refit_beats_choice_alone_and_magnitude():
     assert errs["refit"] < errs["energy"] < errs["magnitude"] < errs["random"]
 
 
+@pytest.mark.parametrize("pattern", [{"sparsity": 0.5}, {"n": 2, "m": 4}])
+def test_a_singular_gram_does_not_leave_the_refit_worse_than_a_plain_cut(pattern):
+    # A LayerNorm with zero bias centres its output: every input vector sums to zero and the
+    # Gram matrix is singular. The block's mask, chosen before the updates, then fit the
+    # updated weights badly enough to lose to a magnitude cut.
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(80, 16, generator=g) @ torch.randn(16, 16, generator=g)
+    x = x - x.mean(1, keepdim=True)
+    w = torch.randn(48, 16, generator=g)
+    gram = x.T @ x
+    refit = prune_weights(w, gram, how="refit", **pattern)
+    plain = prune_weights(w, gram, how="energy", **pattern)
+    magnitude = prune_weights(w, gram, how="magnitude", **pattern)
+    damped = gram + 0.01 * gram.diagonal().mean() * torch.eye(16)
+
+    def cost(new):
+        d = new - w
+        return ((d @ damped) * d).sum(1)
+
+    assert (cost(refit) <= cost(plain) * (1 + 1e-5)).all()
+    assert error(x, w, refit) < error(x, w, magnitude)
+
+
 def test_weights_on_a_dead_input_go_first():
     x, w, gram = data()
     x[:, 10] = 0

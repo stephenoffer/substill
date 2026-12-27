@@ -65,6 +65,7 @@ from .builders import build_student
 from .compression.absorbed_init import absorbed_linear_init
 from .compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
 from .compression.quantization import QuantizationReport, qad_finetune, quantize_student
+from .compression.recipe import Distilled, Pruned, prune, prune_while_distilling
 from .compression.width_pruner import (
     StudentConfig,
     plan_progressive_stages,
@@ -119,6 +120,11 @@ from .training.teacher_correction import correct_teacher
 from .util.zero_rows import freeze_zero_embedding_rows
 
 __all__ = [
+    # --- Prune any network, then prune while distilling (docs/guide.md) ---
+    "prune",
+    "prune_while_distilling",
+    "Pruned",
+    "Distilled",
     # --- LRD: the verified, recommended method (docs/learned_restriction.md) ---
     "learned_restriction_distill",
     "LearnedRestriction",

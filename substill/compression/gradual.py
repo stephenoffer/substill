@@ -16,6 +16,11 @@ keeps them all, and the other rows hold the difference). Cut weights stay at zer
 gradients are masked, they are set back to zero after every step, and the optimizer's
 per-weight state for them is cleared.
 
+Any layer :mod:`~substill.compression.matrices` describes can be pruned this way: a
+convolution's rows are its output channels and its inputs are patches, an attention module's
+projections and a recurrent layer's gates are pruned like linear layers (the recurrent layer
+then trains through a slower step-by-step forward, see :class:`~.matrices.watch`).
+
 Measured (3,000 steps of forward-KL distillation to 70% of every decoder linear layer's
 weights removed, from 50%; the user guide has the setup): against pruning to 70% once and then
 distilling with the same steps, quality kept rose from 58.1-59.1% to 62.3-67.2% on
@@ -44,6 +49,8 @@ from collections.abc import Sequence
 
 import torch
 from torch import Tensor, nn
+
+from substill.compression.matrices import Matrix, as_matrices, watch
 
 
 def cubic_sparsity(step: int, ramp: int, start: float, target: float) -> float:
@@ -83,9 +90,12 @@ class GradualPruner:
 
     Args:
         linears: The layers to prune, already pruned to their starting sparsity (their zero
-            weights are the starting mask).
-        sparsity: Each layer's final share of zero weights: one value for all, or one per
-            layer (for example from :func:`~substill.compression.allocation.layer_sparsities`).
+            weights are the starting mask): modules, whose weight matrices
+            :func:`~substill.compression.matrices.find` gives (one for a linear layer or a
+            convolution, several for attention or a recurrent layer), or
+            :class:`~substill.compression.matrices.Matrix` objects.
+        sparsity: Each matrix's final share of zero weights: one value for all, or one per
+            matrix (for example from :func:`~substill.compression.allocation.layer_sparsities`).
         steps: Optimizer steps in the whole run.
         ramp: Share of ``steps`` spent pruning; the masks are fixed after it.
         every: Steps between cuts.
@@ -102,7 +112,7 @@ class GradualPruner:
 
     def __init__(
         self,
-        linears: Sequence[nn.Linear],
+        linears: Sequence[nn.Module | Matrix],
         sparsity: float | Sequence[float],
         steps: int,
         *,
@@ -110,24 +120,24 @@ class GradualPruner:
         every: int = 100,
         start: float | Sequence[float] | None = None,
     ):
-        self.linears = list(linears)
-        n = len(self.linears)
+        self.matrices = as_matrices(linears)
+        n = len(self.matrices)
         if not n:
             raise ValueError("no layers to prune")
         if steps < 1 or every < 1 or not 0 < ramp <= 1:
             raise ValueError(
                 f"need steps >= 1, every >= 1, 0 < ramp <= 1; got {steps}, {every}, {ramp}"
             )
-        if len({id(lin.weight) for lin in self.linears}) != n:
+        if len({id(m.param) for m in self.matrices}) != n:
             raise ValueError("a weight appears twice among the layers; prune each weight once")
-        frozen = [i for i, lin in enumerate(self.linears) if not lin.weight.requires_grad]
+        frozen = [i for i, m in enumerate(self.matrices) if not m.param.requires_grad]
         if frozen:
             raise ValueError(
                 f"layer {frozen[0]}'s weight does not require grad; a frozen weight cannot be "
                 f"trained while it is pruned"
             )
         self.targets = self._per_layer(sparsity, n, "sparsity")
-        self.masks = [lin.weight != 0 for lin in self.linears]
+        self.masks = [m.param != 0 for m in self.matrices]
         if start is None:
             self.starts = [1 - m.float().mean().item() for m in self.masks]
         else:
@@ -139,15 +149,15 @@ class GradualPruner:
         self.every = every
         self.t = 0
         self.log: list[dict] = []
-        self.energy = [
-            torch.zeros(lin.in_features, device=lin.weight.device) for lin in self.linears
+        self.energy = [  # E[x^2] per block and input, summed since the last cut
+            torch.zeros(m.groups, m.cols, device=m.param.device) for m in self.matrices
         ]
         self._optimizer = None  # the last optimizer whose state for cut weights was cleared
         self._handles = []
         try:
-            for i, lin in enumerate(self.linears):
-                self._handles.append(lin.register_forward_pre_hook(self._record(i)))
-                self._handles.append(lin.weight.register_hook(self._mask_grad(i)))
+            self._handles.append(watch(self.matrices, self._record))
+            for i, m in enumerate(self.matrices):
+                self._handles.append(m.param.register_hook(self._mask_grad(i)))
         except BaseException:
             self.remove()
             raise
@@ -167,13 +177,11 @@ class GradualPruner:
             raise ValueError(f"{name} needs one value per layer: {n}, got {len(value)}")
         return value
 
-    def _record(self, i: int):
-        def hook(module, args):
-            if module.training:
-                x = args[0].detach()
-                self.energy[i] += x.float().square().reshape(-1, x.shape[-1]).sum(0)
-
-        return hook
+    def _record(self, i: int, g0: int, x: Tensor, _y, _rows_of) -> None:
+        if self.matrices[i].module.training:
+            x = x.detach().float()
+            e = x[0].square().sum(0)[None] if len(x) == 1 else x.square().sum(1)
+            self.energy[i][g0 : g0 + len(e)] += e
 
     def _mask_grad(self, i: int):
         return lambda g: g.masked_fill(~self.masks[i], 0)
@@ -193,14 +201,19 @@ class GradualPruner:
         cut = self.t == self.ramp or (self.t < self.ramp and self.t % self.every == 0)
         clear = optimizer is not None and (cut or optimizer is not self._optimizer)
         kept = total = 0
-        for i, lin in enumerate(self.linears):
-            w = lin.weight
+        for i, mat in enumerate(self.matrices):
+            w = mat.param
             if cut:
                 sparsity = cubic_sparsity(self.t, self.ramp, self.starts[i], self.targets[i])
-                keep = max(1, round((1 - sparsity) * lin.in_features))
-                self.masks[i] = keep_most_active(
-                    self.masks[i], w.abs() * self.energy[i].sqrt(), keep
+                keep = max(1, round((1 - sparsity) * mat.cols))
+                rows = mat.groups * mat.rows  # every block row is a row
+                scale = self.energy[i].sqrt()  # a block no input reached: by magnitude
+                scale = torch.where(scale.sum(-1, keepdim=True) > 0, scale, 1.0)
+                act = mat.view(w.abs()) * scale[:, None, :]
+                mask = keep_most_active(
+                    mat.view(self.masks[i]).reshape(rows, -1), act.reshape(rows, -1), keep
                 )
+                self.masks[i] = mat.unview(mask.reshape(mat.groups, mat.rows, -1))
                 self.energy[i].zero_()
                 kept += int(self.masks[i].sum())
                 total += self.masks[i].numel()
@@ -216,7 +229,7 @@ class GradualPruner:
 
     def remove(self) -> None:
         """Remove the hooks; the weights keep their zeros."""
-        for h in self._handles:
+        for h in reversed(self._handles):
             h.remove()
         self._handles = []
 

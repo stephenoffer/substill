@@ -16,6 +16,11 @@ calibration data (:class:`~substill.compression.mlp_width.GramRecorder` records 
 Zeroed weights save memory and compute only with sparse storage or kernels. ``n:m`` sparsity
 (at most ``n`` nonzeros in every ``m`` consecutive inputs, e.g. 2:4) is the pattern GPUs run
 faster.
+
+Every function here also takes a stack of matrices, ``(..., out, in)`` with Gram matrices
+``(..., in, in)``, and prunes each one on its own: the blocks of a grouped convolution or of
+packed attention projections (:class:`~substill.compression.matrices.Matrix` gives any layer's
+weight in that form).
 """
 
 from __future__ import annotations
@@ -26,21 +31,22 @@ from torch import Tensor
 
 def weight_energy(weight: Tensor, gram: Tensor) -> Tensor:
     """The output energy each weight writes, ``W_ij^2 A_jj``, shaped like ``weight``."""
-    return weight.float().square() * gram.diagonal().float().to(weight.device)
+    diag = gram.diagonal(dim1=-2, dim2=-1).float().to(weight.device)
+    return weight.float().square() * diag[..., None, :]
 
 
 def _mask_rows(score: Tensor, k: int, n: int, m: int) -> Tensor:
     """True where a weight is removed: the lowest ``k`` of each row, or n:m groups."""
     if m:
-        groups = score.reshape(score.shape[0], -1, m)
+        groups = score.reshape(*score.shape[:-1], -1, m)
         drop = groups.topk(m - n, dim=-1, largest=False).indices
         return (
             torch.zeros_like(groups, dtype=torch.bool).scatter_(-1, drop, True).reshape(score.shape)
         )
     if k == 0:
         return torch.zeros_like(score, dtype=torch.bool)
-    drop = score.topk(k, dim=1, largest=False).indices
-    return torch.zeros_like(score, dtype=torch.bool).scatter_(1, drop, True)
+    drop = score.topk(k, dim=-1, largest=False).indices
+    return torch.zeros_like(score, dtype=torch.bool).scatter_(-1, drop, True)
 
 
 @torch.no_grad()
@@ -54,15 +60,17 @@ def prune_weights(
     how: str = "refit",
     seed: int = 0,
 ) -> Tensor:
-    """Zero weights of ``weight`` (``out x in``); returns the new weight, same dtype and device.
+    """Zero weights of ``weight`` (``out x in``, or a stack of them); returns the new weight.
+
+    The result has ``weight``'s shape, dtype and device.
 
     Every row loses exactly ``int(sparsity * in)`` weights (or keeps ``n`` of every ``m``), and
     ``sparsity=0`` returns an unchanged copy.
 
     Args:
         weight: The layer's weight.
-        gram: The ``(in, in)`` Gram matrix of its input. Not used by ``how="magnitude"`` or
-            ``"random"``.
+        gram: The ``(in, in)`` Gram matrix of its input (one per matrix of a stack). Not used
+            by ``how="magnitude"`` or ``"random"``.
         sparsity: Fraction of each row's weights to zero (ignored when ``m`` is set).
         n: With ``m``, the most nonzero weights kept in each group of ``m``.
         m: Group width for n:m sparsity (0: unstructured, by ``sparsity``).
@@ -77,7 +85,7 @@ def prune_weights(
     """
     if not 0 <= sparsity < 1:
         raise ValueError("sparsity must be in [0, 1)")
-    if m and (weight.shape[1] % m or not 0 < n < m):
+    if m and (weight.shape[-1] % m or not 0 < n < m):
         raise ValueError("n:m needs 0 < n < m and m dividing the input width")
     if how == "refit":
         return prune_refit(weight, gram, sparsity, n=n, m=m)
@@ -90,30 +98,36 @@ def prune_weights(
         score = torch.rand(weight.shape, generator=g).to(weight.device)
     else:
         raise ValueError(f"unknown how: {how!r}")
-    return weight.masked_fill(_mask_rows(score, int(sparsity * weight.shape[1]), n, m), 0)
+    return weight.masked_fill(_mask_rows(score, int(sparsity * weight.shape[-1]), n, m), 0)
 
 
 def _score(W: Tensor, d: Tensor, dead: Tensor) -> Tensor:
     """OBS removal cost ``W_ij^2 / d_j^2``; an input that never fired costs nothing to cut."""
-    return (W.square() / d.square()).masked_fill(dead, 0)
+    return (W.square() / d.square()[:, None, :]).masked_fill(dead[:, None, :], 0)
 
 
 def _inverse_cholesky(H: Tensor, damp: float) -> Tensor:
-    """Upper Cholesky factor of ``(H + damp * mean(diag) I)^-1``, in float64.
+    """Upper Cholesky factor of ``(H + damp * mean(diag) I)^-1``, per matrix of a stack ``H``.
 
     A wide layer's Gram matrix can be too ill-conditioned for float32 (Qwen2.5-7B's
-    18,944-wide down-projection was); if float64 fails too, the damping grows tenfold.
+    18,944-wide down-projection was); where float64 fails too, the damping grows tenfold.
     """
+    if H.dim() == 2:
+        return _inverse_cholesky(H[None], damp)[0]
     H64 = H.double()
-    mean = H64.diagonal().mean()
+    mean = H64.diagonal(dim1=-2, dim2=-1).mean(-1)
+    eye = torch.eye(H.shape[-1], dtype=H64.dtype, device=H64.device)
+    out, todo = torch.empty_like(H64), torch.arange(len(H64), device=H64.device)
     for scale in (1, 10, 100):
         L, info = torch.linalg.cholesky_ex(
-            H64 + scale * damp * mean * torch.eye(len(H64), dtype=H64.dtype, device=H64.device)
+            H64[todo] + (scale * damp * mean[todo])[:, None, None] * eye
         )
-        if info == 0:
-            U, info = torch.linalg.cholesky_ex(torch.cholesky_inverse(L), upper=True)
-            if info == 0:
-                return U.to(H.dtype)
+        U, info_u = torch.linalg.cholesky_ex(torch.cholesky_inverse(L), upper=True)
+        ok = (info == 0) & (info_u == 0)
+        out[todo[ok]] = U[ok]
+        todo = todo[~ok]
+        if not len(todo):
+            return out.to(H.dtype)
     raise torch.linalg.LinAlgError("Gram matrix is not positive definite even with 100x damping")
 
 
@@ -135,11 +149,21 @@ def prune_refit(
     ``int(sparsity * in)`` cuts, ``floor(K * end / in) - floor(K * start / in)``, so the shares
     add up to exactly that count for any block size. An input that never fired in calibration
     (``A_jj = 0``) writes nothing, so its weights are cut first; beyond the budget they are left
-    as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting.
+    as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting. A
+    stack ``(..., out, in)`` with Gram matrices ``(..., in, in)`` is pruned matrix by matrix, in
+    one batched pass.
+
+    A block's mask is chosen before its updates move the weights. Where ``A`` is singular or
+    nearly so (a LayerNorm whose bias is zero centres its output, so each input vector sums to
+    zero), the first update can move the later weights so far that the mask no longer fits
+    them. So each row ends as whichever does better on the damped objective the refit
+    minimizes, ``(w - W) (A + damp * mean(diag) I) (w - W)^T``: the refitted row, or the row
+    with its lowest ``W_ij^2 A_jj`` cut and nothing refitted. On layers a few hundred inputs
+    wide or more, the refitted row wins.
     """
     if block < 1:
         raise ValueError(f"block must be >= 1, got {block}")
-    cols = weight.shape[1]
+    cols = weight.shape[-1]
     if m:
         if cols % m or not 0 < n < m:
             raise ValueError("n:m needs 0 < n < m and m dividing the input width")
@@ -149,34 +173,45 @@ def prune_refit(
     elif sparsity == 0:
         return weight.detach().clone()
     dev = weight.device
-    W = weight.detach().to(dev, torch.float32).clone()
+    W0 = weight.detach().to(dev, torch.float32).reshape(-1, *weight.shape[-2:])
+    W = W0.clone()
     cuts = int(sparsity * cols)
-    H = gram.to(dev, torch.float32).clone()
+    H = gram.to(dev, torch.float32).reshape(-1, cols, cols).clone()
+    energy = H.diagonal(dim1=-2, dim2=-1).clone()
     # Inputs that never fire: their weights write nothing, and once H has no off-diagonal
     # entries for them their removal moves no other weight.
-    dead = H.diagonal() == 0
-    H[dead, dead] = 1
+    dead = H.diagonal(dim1=-2, dim2=-1) == 0
+    H.diagonal(dim1=-2, dim2=-1)[dead] = 1
     Hinv = _inverse_cholesky(H, damp)
     for i1 in range(0, cols, block):
         i2 = min(i1 + block, cols)
-        W1, Hinv1 = W[:, i1:i2].clone(), Hinv[i1:i2, i1:i2]
+        W1, Hinv1 = W[..., i1:i2].clone(), Hinv[:, i1:i2, i1:i2]
         err = torch.zeros_like(W1)
-        d = Hinv1.diagonal()
-        dead1 = dead[i1:i2]
+        d = Hinv1.diagonal(dim1=-2, dim2=-1)
+        dead1 = dead[:, i1:i2]
         k = cuts * i2 // cols - cuts * i1 // cols
         mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
         for i in range(i2 - i1):
             if m and i % m == 0:  # scored on the weights as the earlier columns left them
-                part = _score(W1[:, i : i + m], d[i : i + m], dead1[i : i + m])
+                part = _score(W1[..., i : i + m], d[:, i : i + m], dead1[:, i : i + m])
                 piece = _mask_rows(part, 0, n, m)
                 mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
-                mask[:, i : i + m] = piece
-            w = W1[:, i]
-            q = w.masked_fill(mask[:, i], 0)
-            e = (w - q) / d[i]
-            W1[:, i:] -= e[:, None] * Hinv1[i, i:][None, :]
-            W1[:, i] = q
-            err[:, i] = e
-        W[:, i1:i2] = W1
-        W[:, i2:] -= err @ Hinv[i1:i2, i2:]
-    return W.to(weight.dtype)
+                mask[..., i : i + m] = piece
+            w = W1[..., i]
+            q = w.masked_fill(mask[..., i], 0)
+            e = (w - q) / d[:, i, None]
+            W1[..., i:] -= e[..., None] * Hinv1[:, None, i, i:]
+            W1[..., i] = q
+            err[..., i] = e
+        W[..., i1:i2] = W1
+        W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
+    plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
+    H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * energy.mean(-1, keepdim=True))
+    worse = _cost(W - W0, H) > _cost(plain - W0, H)
+    W = torch.where(worse[..., None], plain, W)
+    return W.reshape(weight.shape).to(weight.dtype)
+
+
+def _cost(d: Tensor, H: Tensor) -> Tensor:
+    """``d_r H d_r^T`` for each row ``d_r`` of each matrix of a stack."""
+    return ((d @ H) * d).sum(-1)
