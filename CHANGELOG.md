@@ -148,7 +148,8 @@
     embeddings, so its refit and energy results were computed on a wrong replay; Gemma 2 was
     unaffected at the survey's 2,048-token windows, inside its 4,096-token sliding window. Each
     layer now replays its own arguments, and the run stops if the replay differs from the
-    forward pass.
+    forward pass. Rerun, Gemma-3-1B keeps 79% at half its weights as before; 2:4 rises from
+    56% to 57% and 70% from 34% to 36%.
   - `experiments/quantal` charged group scales only for each group's surviving share:
     `g50-q4` is 3.13 bits per weight, not 3.06, and `g70-q4` 2.33, not 2.24.
   - `welch` in `scripts/analysis/lrd_stats.py` called identical constant samples significant.
