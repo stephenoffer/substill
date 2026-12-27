@@ -89,3 +89,13 @@ though its perplexity is still 15.3 against 12.5.
 (perplexity 21.3), `gradual-alloc` 63.1% (20.8), +2.7 points with lower perplexity (the bar
 was 1.5). One run; Gemma's run-to-run noise is not measured. After the 50% starting cut,
 before training, the two arms were 78.8% and 79.7%.
+
+## Phase 3: Gemma-3-1B replicates (`ref4-*`)
+
+Two more orders of the training data (`--seed 1`, `--seed 2`) for the Gemma-3-1B pair above,
+both arms in each job. These run on commit 9dcb0ff, where `prune_weights(how="refit")` keeps
+a row's no-refit cut when that scores lower on the refit's own objective (a few rows per
+model change); both arms in a job share it, so each pair is like for like.
+
+**Rule (fixed before the runs):** over the three data orders, `gradual-alloc` beats `gradual`
+by more than 1.5 points of quality on average, with lower perplexity in every pair.
