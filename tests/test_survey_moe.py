@@ -37,6 +37,13 @@ SMALL = {
 def test_unfused_experts_compute_the_same_model(config):
     torch.manual_seed(0)
     model = transformers.AutoModelForCausalLM.from_config(config()).eval()
+    fused = any(
+        isinstance(getattr(m, "gate_up_proj", None), torch.nn.Parameter)
+        and m.gate_up_proj.dim() == 3
+        for m in model.modules()
+    )
+    if not fused:  # transformers before 5 keeps each expert as its own linear layers
+        pytest.skip("this transformers version does not fuse experts: nothing to unfuse")
     x = torch.randint(0, 64, (2, 12))
     with torch.no_grad():
         want = model(x).logits
