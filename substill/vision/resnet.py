@@ -120,6 +120,19 @@ def channel_variance_scores(
 
 
 @torch.no_grad()
+def _bn_like(src: nn.BatchNorm2d, width: int, like: dict) -> nn.BatchNorm2d:
+    """An empty ``BatchNorm2d`` of ``width`` channels with ``src``'s options and mode."""
+    bn = nn.BatchNorm2d(
+        width,
+        eps=src.eps,
+        momentum=src.momentum,
+        affine=src.affine,
+        track_running_stats=src.track_running_stats,
+        **like,
+    )
+    return bn.train(src.training)
+
+
 def _copy_bn_slice(src: nn.Module, dst: nn.Module, idx: Tensor) -> None:
     """Slice a BatchNorm2d's per-channel buffers/params onto ``idx`` channels."""
     for attr in ("weight", "bias", "running_mean", "running_var"):
@@ -179,7 +192,7 @@ def build_resnet_student(
             bias=c1.bias is not None,
             **like,
         )
-        new_bn1 = nn.BatchNorm2d(s_width, eps=t_blk.bn1.eps, momentum=t_blk.bn1.momentum, **like)
+        new_bn1 = _bn_like(t_blk.bn1, s_width, like)
         new_c2 = nn.Conv2d(
             s_width,
             s_width,
@@ -190,7 +203,7 @@ def build_resnet_student(
             bias=c2.bias is not None,
             **like,
         )
-        new_bn2 = nn.BatchNorm2d(s_width, eps=t_blk.bn2.eps, momentum=t_blk.bn2.momentum, **like)
+        new_bn2 = _bn_like(t_blk.bn2, s_width, like)
         new_c3 = nn.Conv2d(
             s_width,
             c3.out_channels,
@@ -210,6 +223,8 @@ def build_resnet_student(
             _copy_bn_slice(t_blk.bn2, new_bn2, idx2)
             absorbed_linear_init(c3, new_c3, V_in=E2, V_out=None)
 
+        for old, new in ((c1, new_c1), (c2, new_c2), (c3, new_c3)):
+            new.train(old.training)  # an eval-mode teacher gives an eval-mode student
         s_blk.conv1, s_blk.bn1 = new_c1, new_bn1
         s_blk.conv2, s_blk.bn2 = new_c2, new_bn2
         s_blk.conv3 = new_c3

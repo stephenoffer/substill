@@ -32,7 +32,16 @@ from ..compression.diff_rank import RankBudgetController
 from ..compression.quantization import check_bits, qad_finetune, quantize_student
 from ..losses.generative_kd import KDLoss, kd_loss
 from ..losses.subspace import F_ASDLoss, Objective, Schedule, default_schedule
-from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
+from ..util.batches import (
+    IGNORE_INDEX,
+    attention_mask_of,
+    labels_of,
+    logits_of,
+    next_token_mask,
+    run,
+    shift_ce,
+    to_device,
+)
 from ..util.device import resolve_device
 from ..util.validation import check_choice
 from ..util.zero_rows import freeze_zero_embedding_rows
@@ -385,9 +394,10 @@ def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, tempe
 
     labels = labels_of(batch)
     task = shift_ce(s_logits, labels) if labels is not None else torch.zeros((), device=device)
-    mask = None
-    if isinstance(batch, dict) and "attention_mask" in batch:
-        mask = batch["attention_mask"][..., 1:].to(s_logits.dtype)
+    # Tuple and mapping batches mask alike: score position t only when it and t+1 are real.
+    mask = next_token_mask(batch)
+    if mask is not None:
+        mask = mask[..., : s_logits.shape[1] - 1]
     kd = kd_loss(kd_kind)(
         s_logits[:, :-1].contiguous(),
         t_logits[:, :-1].contiguous(),
@@ -515,8 +525,13 @@ def _rollout_to_batch(r: RolloutBatch | None) -> dict | None:
 
 
 def _eval_ppl(model, loader, device) -> float:
+    """Perplexity over every scored target: ``exp(sum NLL / count)``; NaN if there is none.
+
+    A target counts when it and the position predicting it are real tokens (see
+    :func:`~substill.util.batches.labels_of`), so padding never enters, on either side.
+    """
     model.eval()
-    total_loss = 0.0
+    total_nll = 0.0
     total_tokens = 0
     with torch.no_grad():
         for batch in loader:
@@ -524,13 +539,23 @@ def _eval_ppl(model, loader, device) -> float:
             labels = labels_of(batch)
             if labels is None:
                 continue
-            loss = shift_ce(logits_of(run(model, batch)), labels)
-            n = int((labels[..., 1:] != IGNORE_INDEX).sum())
-            total_loss += float(loss.item()) * n
+            targets = labels[..., 1:]
+            n = int((targets != IGNORE_INDEX).sum())
+            if n == 0:  # nothing to score here; a mean over it would be NaN
+                continue
+            logits = logits_of(run(model, batch))[..., :-1, :]
+            total_nll += float(
+                F.cross_entropy(
+                    logits.reshape(-1, logits.shape[-1]).float(),
+                    targets.reshape(-1),
+                    ignore_index=IGNORE_INDEX,
+                    reduction="sum",
+                )
+            )
             total_tokens += n
     if total_tokens == 0:
         return float("nan")
-    return float(torch.exp(torch.tensor(total_loss / total_tokens)).item())
+    return float(torch.exp(torch.tensor(total_nll / total_tokens)).item())
 
 
 def _eval_kl(
@@ -541,7 +566,11 @@ def _eval_kl(
     *,
     direction: str = "forward",
 ) -> float:
-    """Token-averaged KL between teacher and student logits.
+    """Token-averaged KL between teacher and student logits, over every real position.
+
+    Each real position's distribution counts, including the last one's (which predicts past
+    the batch); training's KD scores only positions whose next token is real. Padding is left
+    out the same way for mapping and tuple batches.
 
     ``direction="forward"`` is ``KL(teacher || student)``; ``"reverse"`` is
     ``KL(student || teacher)``. PPL alone doesn't tell you whether
@@ -558,9 +587,9 @@ def _eval_kl(
             batch = to_device(batch, device)
             t_logits = logits_of(run(teacher, batch))
             s_logits = logits_of(run(student, batch))
-            mask = batch.get("attention_mask") if isinstance(batch, dict) else None
-            t_logp = F.log_softmax(t_logits, dim=-1)
-            s_logp = F.log_softmax(s_logits, dim=-1)
+            mask = attention_mask_of(batch)
+            t_logp = F.log_softmax(t_logits.float(), dim=-1)
+            s_logp = F.log_softmax(s_logits.float(), dim=-1)
             if direction == "forward":
                 kl = (t_logp.exp() * (t_logp - s_logp)).sum(-1)
             elif direction == "reverse":

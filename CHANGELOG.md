@@ -109,6 +109,49 @@
 - Padding was counted in labels and perplexity, and tuple batches trained with no task loss.
 - `distill()` never put the student in train mode.
 - `quantize_student` failed on bf16 and fp16 models with biased linear layers.
+- From an engineering review of 0.5.0 (tests in `tests/test_engineering_review.py`):
+  - `layer_sparsities` missed its target when saliencies tied and could remove every weight of
+    a row; it now meets the target and keeps a weight in every row.
+  - `GradualPruner` skipped the last cut when the ramp did not end on a multiple of `every`,
+    revived cut weights in a row with too few live ones, and let cut weights regrow through
+    optimizer momentum or when no optimizer was passed. A rejected pruner leaves no hooks.
+  - `prune_weights(how="refit")` let `n:m` groups straddle blocks, removed a count per row that
+    depended on the block size, and changed weights at zero sparsity.
+  - `refit_writer` gave NaN for units that never fired. `narrow_mlp` accepted repeated or
+    out-of-range units, made frozen layers trainable and put them in train mode, and could
+    narrow one projection before failing on the next.
+  - The KD losses scored a bf16 or fp16 copy of a distribution as different from itself.
+  - LRD rejects, before training, a batch with nothing to predict, ids outside the vocabulary,
+    calibration that is all padding, an FFN wider than the teacher's and a bias in any layer. A
+    failed `fit()` leaves no cached restriction or pending gradient, `load_student_residual`
+    refreshes a cached restriction, and `fit()` reads no data at `steps=0` and never reads a
+    loader past `buffer_cap`.
+  - `eval_mode` put every submodule back in train mode on exit, whatever its mode before.
+  - Rollouts marked a prompt's left padding and the filler after EOS as real tokens, and left
+    the student in eval mode.
+  - `distill()` evaluation counted padding, averaged perplexity per batch and gave NaN for a
+    batch with no target; tuple batches trained KD on padding. `correct_teacher` dropped a
+    final partial accumulation group.
+  - Profiling: input-side branches (`hook_point="input"`) were profiled at the output; padding
+    was profiled; a branch that failed to resolve left the others hooked; behavioral rank could
+    stop above the smallest rank within tolerance; variance ranks depended on the activations'
+    scale. `capture()` of a narrower GPT-2 student used the teacher's `c_attn` slices.
+  - `GatedFactoredLinear.harden()` counted a rank different from what `fold()` kept.
+  - `quantize_student` on a bare linear layer reported it replaced and left it unchanged; it
+    now raises and asks for a wrapper.
+  - The legacy Llama builder rotated the residual stream at full width, split grouped-query
+    heads, and chose gate and up units separately; a full-width student is now the teacher.
+  - ResNet surgery put an eval-mode teacher's new layers in train mode and dropped BatchNorm
+    options; gated ResNet blocks turned bf16 activations into float32.
+  - The junk survey and the experiments replayed layer 0's attention arguments in every layer.
+    Gemma 3 alternates sliding-window and full attention, with different masks and rotary
+    embeddings, so its refit and energy results were computed on a wrong replay; Gemma 2 was
+    unaffected at the survey's 2,048-token windows, inside its 4,096-token sliding window. Each
+    layer now replays its own arguments, and the run stops if the replay differs from the
+    forward pass.
+  - `experiments/quantal` charged group scales only for each group's surviving share:
+    `g50-q4` is 3.13 bits per weight, not 3.06, and `g70-q4` 2.33, not 2.24.
+  - `welch` in `scripts/analysis/lrd_stats.py` called identical constant samples significant.
 
 ### Security
 

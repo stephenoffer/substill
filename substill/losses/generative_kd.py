@@ -32,19 +32,28 @@ SkewDirection = Literal["student_to_mix", "teacher_to_mix"]
 
 
 def _log_probs(logits: Tensor, temperature: float) -> Tensor:
-    if not temperature > 0:
-        raise ValueError(f"temperature must be > 0, got {temperature}")
+    """Log-softmax of ``logits / temperature``, in at least float32.
+
+    Half-precision softmaxes round: a BF16 teacher and an FP32 student holding the same
+    distribution would otherwise score a nonzero KL.
+    """
+    if not (math.isfinite(temperature) and temperature > 0):
+        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+    if logits.dtype in (torch.float16, torch.bfloat16):
+        logits = logits.float()
     return F.log_softmax(logits / temperature, dim=-1)
 
 
 def _masked_mean(per_tok: Tensor, mask: Tensor | None) -> Tensor:
+    """Mean of ``per_tok`` over the tokens ``mask`` weights; 0 (still in the graph) if none."""
+    if not per_tok.numel():
+        raise ValueError("no tokens to score: the logits have no positions")
     if mask is None:
         return per_tok.mean()
     if mask.shape != per_tok.shape:
         raise ValueError(f"mask shape {mask.shape} does not match token shape {per_tok.shape}")
-    m = mask.to(per_tok.dtype)
-    denom = m.sum().clamp_min(1e-8)
-    return (per_tok * m).sum() / denom
+    m = mask.to(per_tok.dtype)  # per_tok is float32 or wider, so the floor does not round to 0
+    return (per_tok * m).sum() / m.sum().clamp_min(1e-8)
 
 
 def forward_kl(
@@ -139,7 +148,7 @@ def _sequence_logprob(
     """
     if logits.shape[:2] != tokens.shape:
         raise ValueError(f"logits {logits.shape[:2]} vs tokens {tokens.shape} mismatch")
-    logp = F.log_softmax(logits, dim=-1)
+    logp = _log_probs(logits, 1.0)
     gather = logp.gather(-1, tokens.unsqueeze(-1)).squeeze(-1)
     if mask is not None:
         if mask.shape != gather.shape:

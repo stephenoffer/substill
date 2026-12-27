@@ -29,7 +29,7 @@ import torch
 from transformers import AutoTokenizer
 
 from scripts.junk.llm_recover import score
-from scripts.junk.llm_weights import layer_inputs, linears
+from scripts.junk.llm_weights import layer_inputs, linears, per_layer_kwargs
 from scripts.junk.recover import llm_trainer
 from scripts.junk.sweep import DEV, llm_setup
 from substill.compression.allocation import OutputSensitivity, layer_sparsities, loss_saliency
@@ -70,16 +70,18 @@ def prune_layers(model, xs, kw, sparsity):
     pruned, as ``scripts/junk/llm_weights.prune_model`` does.
     """
     it = iter(sparsity)
-    for layer in model.get_decoder().layers:
+    layers = model.get_decoder().layers
+    kws = per_layer_kwargs(kw, len(xs), len(layers))
+    for li, layer in enumerate(layers):
         lins = linears(layer)
         with GramRecorder(lins) as rec:
-            for x in xs:
-                layer(x, **kw)
+            for b, x in enumerate(xs):
+                layer(x, **kws[b][li])
         for lin, g in zip(lins, rec.gram, strict=True):
             lin.weight.copy_(prune_weights(lin.weight, g, next(it), how="refit"))
         del rec
         for i, x in enumerate(xs):
-            out = layer(x, **kw)
+            out = layer(x, **kws[i][li])
             xs[i] = out[0] if isinstance(out, tuple) else out
 
 

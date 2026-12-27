@@ -54,6 +54,11 @@ class OutputSensitivity:
     is squared and summed over every position, then averaged; gradients are only seen if the
     layer's output requires grad, so enable grad on the input embeddings when the weights are
     frozen.
+
+    By default every position counts. To leave out padding, set :attr:`mask` to the batch's
+    ``(batch, seq)`` attention mask before its forward pass: both statistics then count the
+    same positions. A zero gradient is not evidence of padding (a real token can have one), so
+    nothing is inferred from it.
     """
 
     def __init__(self, linears: Sequence[nn.Linear]):
@@ -63,22 +68,32 @@ class OutputSensitivity:
         self.count = [0] * n
         self.energy: list[Tensor | None] = [None] * n
         self.rows = [0] * n
+        self.mask: Tensor | None = None
         self._handles = []
 
     def _hook(self, i: int):
-        def on_grad(g: Tensor) -> None:
+        def on_grad(g: Tensor, keep: Tensor | None) -> None:
             g = g.detach().reshape(-1, g.shape[-1]).float()
+            g = g if keep is None else g[keep]
             s = g.square().sum(0).to(accum_device(g.device), torch.float64)
             self.total[i] = s if self.total[i] is None else self.total[i] + s
             self.count[i] += len(g)
 
         def hook(module, args, out):
             x = args[0].detach().reshape(-1, args[0].shape[-1]).float()
+            keep = None
+            if self.mask is not None:  # bound now: the backward runs after the mask moves on
+                keep = self.mask.reshape(-1).to(x.device).bool()
+                if len(keep) != len(x):
+                    raise ValueError(
+                        f"mask covers {len(keep)} positions but layer {i} saw {len(x)} rows"
+                    )
+                x = x[keep]
             e = x.square().sum(0).to(accum_device(x.device), torch.float64)
             self.energy[i] = e if self.energy[i] is None else self.energy[i] + e
             self.rows[i] += len(x)
             if out.requires_grad:
-                out.register_hook(on_grad)
+                out.register_hook(lambda g: on_grad(g, keep))
 
         return hook
 
@@ -97,7 +112,7 @@ class OutputSensitivity:
         Raises:
             ValueError: If no backward pass reached layer ``i``.
         """
-        if self.total[i] is None:
+        if self.total[i] is None or not self.count[i]:
             raise ValueError(f"no gradient reached layer {i}: did the loss go backward?")
         return self.total[i] / self.count[i]
 
@@ -107,7 +122,7 @@ class OutputSensitivity:
         Raises:
             ValueError: If no forward pass reached layer ``i``.
         """
-        if self.energy[i] is None:
+        if self.energy[i] is None or not self.rows[i]:
             raise ValueError(f"no input reached layer {i}")
         return self.energy[i] / self.rows[i]
 
@@ -135,9 +150,12 @@ def layer_sparsities(
     """Each layer's sparsity from one threshold on a saliency shared by every layer.
 
     Each layer's sparsity is the share of its saliencies below the threshold, clipped to
-    ``target +- spread``; the threshold is set so that the weights removed over all layers
-    are ``target`` of the total (to within the sampling). Large layers are estimated from a
-    random sample of ``sample`` saliencies.
+    ``target +- spread`` and to ``1 - 1/columns`` (every row keeps a weight, as
+    :class:`~substill.compression.gradual.GradualPruner` requires); the threshold is set so
+    that the weights removed over all layers are exactly ``target`` of the total. Where many
+    saliencies tie at the threshold (a constant or all-zero layer), the layers share out
+    only the part of the tie the target still needs. Large layers are estimated from a random
+    sample of ``sample`` saliencies.
 
     Args:
         saliencies: One tensor per layer, for example from :func:`loss_saliency`.
@@ -148,36 +166,62 @@ def layer_sparsities(
         seed: For the sampling.
 
     Raises:
-        ValueError: If ``target`` is outside [0, 1) or ``spread`` is negative.
+        ValueError: If ``target`` is outside [0, 1), ``spread`` is negative, a saliency is
+            empty or not finite, or the layers cannot remove ``target`` of their weights within
+            ``spread`` while every row keeps a weight.
     """
     if not 0 <= target < 1:
         raise ValueError(f"target must be in [0, 1), got {target}")
     if spread < 0:
         raise ValueError(f"spread must be >= 0, got {spread}")
+    if not saliencies or sample < 1:
+        raise ValueError("need at least one saliency and sample >= 1")
     g = torch.Generator().manual_seed(seed)
-    srt, sizes = [], []
+    srt, sizes, lo, hi = [], [], [], []
     for s in saliencies:
+        if not s.numel():
+            raise ValueError("every saliency must hold at least one weight")
         flat = s.detach().flatten()
         if flat.numel() > sample:
             flat = flat[torch.randint(flat.numel(), (sample,), generator=g).to(flat.device)]
-        srt.append(flat.float().cpu().sort().values)
+        flat = flat.float().cpu()
+        if not torch.isfinite(flat).all():
+            raise ValueError("saliencies must be finite")
+        srt.append(flat.sort().values)
         sizes.append(s.numel())
+        cap = 1 - 1 / s.shape[-1]  # the most a pruner removes while every row keeps a weight
+        lo.append(min(max(0.0, target - spread), cap))
+        hi.append(min(target + spread, cap))
     total = sum(sizes)
-    lo_s, hi_s = max(0.0, target - spread), min(1.0, target + spread)
 
-    def at(t: float) -> list[float]:
+    def share(fractions: list[float]) -> float:
+        return sum(n * f for n, f in zip(sizes, fractions, strict=True)) / total
+
+    if share(hi) < target - 1e-12:
+        raise ValueError(
+            f"cannot remove {target} of the weights: with spread={spread} and one weight kept "
+            f"per row, the layers can remove at most {share(hi):.6f}"
+        )
+
+    def at(t: Tensor, right: bool) -> list[float]:
+        """Each layer's share of saliencies below ``t`` (``right``: at or below), clipped."""
         return [
-            min(hi_s, max(lo_s, torch.searchsorted(v, torch.tensor(t)).item() / len(v)))
-            for v in srt
+            min(h, max(lo_, torch.searchsorted(v, t, right=right).item() / len(v)))
+            for v, lo_, h in zip(srt, lo, hi, strict=True)
         ]
 
-    every = torch.cat(srt)
-    lo, hi = every.min().item(), every.max().item()
-    for _ in range(100):  # the removed share rises with the threshold
-        mid = (lo + hi) / 2
-        share = sum(n * f for n, f in zip(sizes, at(mid), strict=True)) / total
-        lo, hi = (mid, hi) if share < target else (lo, mid)
-    return at(hi)
+    # The smallest sampled score whose removal, with everything below it, meets the target...
+    scores = torch.cat(srt).sort().values
+    a, b = 0, len(scores) - 1
+    while a < b:
+        mid = (a + b) // 2
+        a, b = (mid + 1, b) if share(at(scores[mid], right=True)) < target else (a, mid)
+    # ...of which only the part of its jump (one sample, or every saliency tied at it) that the
+    # target still needs is taken, in proportion across the layers holding it.
+    below, through = at(scores[a], right=False), at(scores[a], right=True)
+    s0, s1 = share(below), share(through)
+    part = 0.0 if s1 <= s0 else min(1.0, max(0.0, (target - s0) / (s1 - s0)))
+    return [x + part * (y - x) for x, y in zip(below, through, strict=True)]
 
 
 __all__ = ["OutputSensitivity", "layer_sparsities", "loss_saliency"]

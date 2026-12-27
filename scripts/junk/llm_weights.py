@@ -16,13 +16,12 @@ magnitude). Data and evaluation are scripts/junk/sweep.py's.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import time
 from pathlib import Path
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 from scripts.junk.llm_dead import quality
 from scripts.junk.sweep import DEV, count, llm_setup
@@ -32,26 +31,99 @@ from substill.compression.weight_prune import prune_weights
 SPARSITY = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7)
 
 
-class _Stop(Exception):
-    pass
-
-
 @torch.no_grad()
 def layer_inputs(model, calib, batch):
-    """The first decoder layer's inputs per batch, and the keyword arguments it is called with."""
-    layers, xs, kw = model.get_decoder().layers, [], {}
+    """Each batch's input to the first decoder layer, and the keyword arguments of every layer.
 
-    def grab(m, args, kwargs):
-        xs.append(args[0] if args else kwargs["hidden_states"])
-        kw.update({k: v for k, v in kwargs.items() if k != "hidden_states"})
-        raise _Stop
+    Returns ``(xs, kws)``: ``xs[b]`` is batch ``b``'s hidden state entering layer 0, and
+    ``kws[b][l]`` the keyword arguments the unmodified decoder passed layer ``l`` for it. They
+    differ by layer where the attention does (Gemma 2 and 3 alternate sliding-window and full
+    attention, with different masks and, on Gemma 3, different rotary embeddings) and by batch
+    where the shapes do (a shorter last batch), so replaying one layer's arguments everywhere
+    is wrong. Tensors equal across batches and layers are stored once. The decoder runs with
+    its KV cache off, whatever ``model.config.use_cache`` says.
 
-    h = layers[0].register_forward_pre_hook(grab, with_kwargs=True)
-    for i in range(0, len(calib), batch):
-        with contextlib.suppress(_Stop):
-            model.get_decoder()(calib[i : i + batch].to(DEV))
-    h.remove()
-    return xs, kw
+    Before returning, the first batch is replayed through every layer from what was captured
+    and checked against the forward pass (a random projection of each layer's output), so a
+    layer that depends on anything the capture misses stops the run before it prunes on a
+    wrong replay.
+
+    Raises:
+        RuntimeError: If the replay of a layer does not reproduce the forward pass.
+    """
+    decoder = model.get_decoder()
+    xs, kws, kept, sketches = [], [], [], []
+    proj = {}
+
+    def sketch(y):
+        """``y`` (``(..., hidden)``) projected to 8 random directions: what the check compares."""
+        y = (y[0] if isinstance(y, tuple) else y).float()
+        if y.device not in proj:
+            g = torch.Generator(device=y.device).manual_seed(0)
+            proj[y.device] = torch.randn(y.shape[-1], 8, generator=g, device=y.device)
+        return y @ proj[y.device]
+
+    def shared(v):
+        """``v``, or an equal tensor kept already, so a mask repeated per batch is stored once."""
+        if isinstance(v, tuple):
+            return tuple(shared(t) for t in v)
+        if not isinstance(v, Tensor):
+            return v
+        for t in kept:
+            if t is v or (
+                t.shape == v.shape and t.dtype == v.dtype and t.device == v.device and t.equal(v)
+            ):
+                return t
+        kept.append(v)
+        return v
+
+    def grab(i):
+        def hook(_m, args, kwargs):
+            if i == 0:
+                xs.append(args[0] if args else kwargs["hidden_states"])
+            kws[-1].append({k: shared(v) for k, v in kwargs.items() if k != "hidden_states"})
+
+        return hook
+
+    def keep(_m, _args, out):
+        if len(kws) == 1:  # the first batch is the one replayed below
+            sketches.append(sketch(out))
+
+    handles = []
+    try:
+        for i, layer in enumerate(decoder.layers):
+            handles.append(layer.register_forward_pre_hook(grab(i), with_kwargs=True))
+            handles.append(layer.register_forward_hook(keep))
+        for i in range(0, len(calib), batch):
+            kws.append([])
+            decoder(calib[i : i + batch].to(DEV), use_cache=False)
+    finally:
+        for h in handles:
+            h.remove()
+    z = xs[0]
+    for i, (layer, want) in enumerate(zip(decoder.layers, sketches, strict=True)):
+        z = layer(z, **kws[0][i])
+        z = z[0] if isinstance(z, tuple) else z
+        err = float((sketch(z) - want).norm() / want.norm().clamp_min(1e-30))
+        if not err <= 1e-3:
+            raise RuntimeError(
+                f"replaying decoder layer {i} from its captured inputs is off by {err:.2e} "
+                f"(relative) from the forward pass, so pruning on the replay would be wrong"
+            )
+    return xs, kws
+
+
+def per_layer_kwargs(kw, batches: int, layers: int) -> list[list[dict]]:
+    """``kw[b][l]``, the keyword arguments of layer ``l`` for batch ``b``.
+
+    ``kw`` is what :func:`layer_inputs` returns, or one dict for every batch and layer, or a
+    list with one dict per batch for every layer (OpenVLA's frames differ in length).
+    """
+    if isinstance(kw, dict):
+        return [[kw] * layers for _ in range(batches)]
+    if len(kw) != batches:
+        raise ValueError(f"keyword arguments for {len(kw)} batches, but {batches} inputs")
+    return [k if isinstance(k, list) else [k] * layers for k in kw]
 
 
 def linears(layer):
@@ -112,17 +184,18 @@ def unfuse_experts(model):
 def prune_model(model, xs, kw, sparsity, how, n=0, m=0):
     """Prune every decoder linear layer by layer; returns the number of weights zeroed.
 
-    ``kw`` is the layer's keyword arguments: one dict shared by every batch in ``xs``, or a list
-    with one dict per batch when the batches differ in length (OpenVLA's frames do).
+    ``kw`` holds the layers' keyword arguments in any form :func:`per_layer_kwargs` reads.
     """
-    kws = kw if isinstance(kw, list) else [kw] * len(xs)
+    layers = model.get_decoder().layers
+    kws = per_layer_kwargs(kw, len(xs), len(layers))
     zeroed = 0
-    for layer in model.get_decoder().layers:
+    for li, layer in enumerate(layers):
+        here = [k[li] for k in kws]
         lins = linears(layer)
         grams = [None] * len(lins)
         if how in ("refit", "energy"):
             with GramRecorder(lins) as rec:
-                for x, k in zip(xs, kws, strict=True):
+                for x, k in zip(xs, here, strict=True):
                     layer(x, **k)
             grams = rec.gram
         for lin, g in zip(lins, grams, strict=True):
@@ -132,7 +205,7 @@ def prune_model(model, xs, kw, sparsity, how, n=0, m=0):
             zeroed += int((new == 0).sum()) - int((lin.weight == 0).sum())
             lin.weight.copy_(new)
         del grams
-        for i, (x, k) in enumerate(zip(xs, kws, strict=True)):  # the next layer sees it pruned
+        for i, (x, k) in enumerate(zip(xs, here, strict=True)):  # the next layer sees it pruned
             out = layer(x, **k)
             xs[i] = out[0] if isinstance(out, tuple) else out
     return zeroed

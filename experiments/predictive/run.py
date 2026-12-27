@@ -31,7 +31,7 @@ from transformers import AutoTokenizer
 
 from experiments.topology.grow import Pruner
 from scripts.junk.llm_recover import score
-from scripts.junk.llm_weights import layer_inputs, linears, prune_model
+from scripts.junk.llm_weights import layer_inputs, linears, per_layer_kwargs, prune_model
 from scripts.junk.recover import llm_trainer
 from scripts.junk.sweep import llm_setup
 from substill.compression.mlp_width import GramRecorder
@@ -70,11 +70,13 @@ def attach(lin: nn.Linear, a: torch.Tensor, b: torch.Tensor):
 def decompose(model, xs, kw, kappa, keep, sparsity):
     """Split every decoder linear layer, layer by layer; returns the hooks and stored values."""
     hooks, stored = [], 0
-    for layer in model.get_decoder().layers:
+    layers = model.get_decoder().layers
+    kws = per_layer_kwargs(kw, len(xs), len(layers))
+    for li, layer in enumerate(layers):
         lins = linears(layer)
         with GramRecorder(lins) as rec:
-            for x in xs:
-                layer(x, **kw)
+            for b, x in enumerate(xs):
+                layer(x, **kws[b][li])
         for lin, g, c in zip(lins, rec.gram, rec.count, strict=True):
             r = rank_for(lin, kappa, keep)
             a, b, s = split(lin.weight, g, c, r, sparsity)
@@ -83,7 +85,7 @@ def decompose(model, xs, kw, kappa, keep, sparsity):
             stored += r * sum(lin.weight.shape)
         del rec
         for i, x in enumerate(xs):  # the next layer sees this one decomposed
-            out = layer(x, **kw)
+            out = layer(x, **kws[i][li])
             xs[i] = out[0] if isinstance(out, tuple) else out
     return hooks, stored
 

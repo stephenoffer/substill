@@ -34,7 +34,7 @@ from torch import Tensor
 
 from .compression.absorbed_init import absorbed_linear_init
 from .compression.width_pruner import DepthPolicy, StudentConfig, profile_to_student_config
-from .util.hf import student_like
+from .util.hf import head_dim_of, student_like
 from .util.validation import check_choice
 
 if TYPE_CHECKING:  # needed only for annotations
@@ -127,7 +127,7 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     return torch.eye(t_hidden, s_hidden)
 
 
-def _channel_select_basis(profile, branch_name: str, k: int) -> Tensor:
+def _channel_select_basis(profile, branch_name: str | list[str], k: int) -> Tensor:
     """Return a (channels, k) channel-selection basis for ``branch_name``.
 
     Each column is e_i for one of the top-``k`` channels by variance
@@ -138,28 +138,34 @@ def _channel_select_basis(profile, branch_name: str, k: int) -> Tensor:
     inflated initial student PPL by 4 orders of magnitude.
     Channel-selection slices instead of rotating, so
     ``act(teacher_intermediate)[kept_channels] == student_intermediate``
-    exactly.
+    exactly -- and so it is a selection in every case, including when the
+    variances give nothing to rank by (then the first ``k`` channels).
+
+    A list of branch names gives one selection for all of them, ranked by the
+    sum of each branch's variances over their mean: a SwiGLU unit is one gate
+    row, one up row and one down column, which must be kept together.
     """
-    for b in profile.branches:
-        if b.name == branch_name:
-            n = b.principal_components.shape[0]
-            if k >= n:
-                # No compression — return identity.
-                return torch.eye(n)
-            V = b.principal_components.float()
-            eigvals = getattr(b, "eigenvalues", None)
-            eigvals = torch.ones(V.shape[1], dtype=V.dtype) if eigvals is None else eigvals.float()
-            cov_diag = (V * V * eigvals.unsqueeze(0)).sum(dim=1)
-            if (cov_diag.max() - cov_diag.min()).item() < 1e-6:
-                # Degenerate scoring — fall back to first-k columns of PC
-                # matrix.
-                return V[:, :k].contiguous()
-            top = torch.argsort(cov_diag, descending=True)[:k]
-            E = torch.zeros(n, k)
-            for j, i in enumerate(top.tolist()):
-                E[i, j] = 1.0
-            return E
-    raise KeyError(f"branch {branch_name!r} not in profile")
+    score = None
+    for name in [branch_name] if isinstance(branch_name, str) else branch_name:
+        b = next((b for b in profile.branches if b.name == name), None)
+        if b is None:
+            raise KeyError(f"branch {name!r} not in profile")
+        V = b.principal_components.float()
+        eigvals = getattr(b, "eigenvalues", None)
+        eigvals = torch.ones(V.shape[1], dtype=V.dtype) if eigvals is None else eigvals.float()
+        var = (V * V * eigvals.unsqueeze(0)).sum(dim=1)
+        var = var / var.mean().clamp_min(1e-30)
+        score = var if score is None else score + var
+    n = len(score)
+    if k >= n:
+        return torch.eye(n)  # no compression
+    if (score.max() - score.min()).item() < 1e-6:
+        top = torch.arange(k)  # nothing to rank by: keep the first k channels
+    else:
+        top = torch.argsort(score, descending=True)[:k]
+    E = torch.zeros(n, k)
+    E[top, torch.arange(k)] = 1.0
+    return E
 
 
 def _pad_cols_orthogonal(V: Tensor, cols_needed: int) -> Tensor:
@@ -373,13 +379,8 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
     if not absorbed_init:
         return student
 
-    t_layers = teacher.model.layers
-    s_layers = student.model.layers
-    t_hidden = int(t_cfg.hidden_size)
-    s_hidden = int(s_cfg.hidden_size)
-    s_interm = int(s_cfg.intermediate_size)
-
-    V_r = _residual_basis(profile, t_hidden, s_hidden)
+    t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
+    V_r = _llama_residual(profile, t_hidden, s_hidden)
 
     with torch.no_grad():
         emb_t = teacher.model.embed_tokens.weight.detach()
@@ -390,52 +391,9 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
             .to(student.model.embed_tokens.weight.device)
         )
 
-    # For GQA, k_proj / v_proj output dim is `num_kv_heads * head_dim`, not hidden_size.
-    head_dim = s_hidden // int(s_cfg.num_attention_heads)
-    s_kv_out = int(s_cfg.num_key_value_heads) * head_dim
-    t_hidden_int = int(t_cfg.hidden_size)
-    t_interm_int = int(getattr(t_cfg, "intermediate_size", 4 * t_hidden_int))
-
-    for i, s_block in enumerate(s_layers):
-        t_block = t_layers[i]
-        prefix = f"model.layers.{i}"
-
-        V_k = _col_basis(profile, f"{prefix}.attn.k", s_kv_out)
-        V_v = _col_basis(profile, f"{prefix}.attn.v", s_kv_out)
-        # channel-select for FFN intermediate. SiLU is element-wise so
-        # commutes with channel slicing; PCA rotation breaks initial behavior.
-        V_gate = _channel_select_basis(profile, f"{prefix}.ffn.gate", s_interm)
-        V_up = _channel_select_basis(profile, f"{prefix}.ffn.up", s_interm)
-
-        # Pad bases out to the full teacher dim if needed (eigh returns C x C,
-        # but _col_basis may truncate) — see module-level _pad_rows_to.
-        kv_rows = int(getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)) * (
-            t_hidden_int // int(t_cfg.num_attention_heads)
-        )
-        V_r_full = _pad_rows_to(V_r, t_hidden_int)
-        V_k_full = _pad_rows_to(V_k, kv_rows)
-        V_v_full = _pad_rows_to(V_v, kv_rows)
-        V_up_full = _pad_rows_to(V_up, t_interm_int)
-
-        # Mirror the GPT-2 fix: for non-GQA, q/k/v share V_r_full so Q·K^T is
-        # preserved across the projection. GQA (num_kv_heads < num_attention_heads)
-        # has a smaller k/v output dim; until we derive a kv-shared sub-basis,
-        # GQA still uses the legacy per-branch V_k/V_v (latent disjoint-basis bug).
-        is_gqa = s_kv_out != s_hidden
-        attn, s_attn = t_block.self_attn, s_block.self_attn
-        absorbed_linear_init(attn.q_proj, s_attn.q_proj, V_in=V_r_full, V_out=V_r_full)
-        if is_gqa:
-            absorbed_linear_init(attn.k_proj, s_attn.k_proj, V_in=V_r_full, V_out=V_k_full)
-            absorbed_linear_init(attn.v_proj, s_attn.v_proj, V_in=V_r_full, V_out=V_v_full)
-        else:
-            absorbed_linear_init(attn.k_proj, s_attn.k_proj, V_in=V_r_full, V_out=V_r_full)
-            absorbed_linear_init(attn.v_proj, s_attn.v_proj, V_in=V_r_full, V_out=V_r_full)
-        absorbed_linear_init(attn.o_proj, s_attn.o_proj, V_in=V_r_full, V_out=V_r_full)
-        mlp, s_mlp = t_block.mlp, s_block.mlp
-        absorbed_linear_init(mlp.gate_proj, s_mlp.gate_proj, V_in=V_r_full, V_out=V_gate)
-        absorbed_linear_init(mlp.up_proj, s_mlp.up_proj, V_in=V_r_full, V_out=V_up_full)
-        absorbed_linear_init(mlp.down_proj, s_mlp.down_proj, V_in=V_up_full, V_out=V_r_full)
-
+    for _name, t_mod, s_mod, V_in, V_out in llama_absorb_targets(teacher, student, profile):
+        absorbed_linear_init(t_mod, s_mod, V_in=V_in, V_out=V_out)
+    for t_block, s_block in zip(teacher.model.layers, student.model.layers, strict=False):
         # RMSNorm scale is a diagonal, project it.
         _copy_layernorm(t_block.input_layernorm, s_block.input_layernorm, V_r)
         _copy_layernorm(t_block.post_attention_layernorm, s_block.post_attention_layernorm, V_r)
@@ -453,47 +411,80 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
     return student
 
 
+def _llama_residual(profile, t_hidden: int, s_hidden: int) -> Tensor:
+    """The residual basis: the identity when the width is kept, so full width is the teacher."""
+    if s_hidden == t_hidden:
+        return torch.eye(t_hidden)
+    return _residual_basis(profile, t_hidden, s_hidden)
+
+
 def llama_absorb_targets(teacher, student, profile):
     """Yield ``(name, t_module, s_module, V_in, V_out)`` for every absorbed weight.
 
-    Recomputes the same bases ``_build_llama`` used for a Llama-family student.
-    Mirror of :func:`gpt2_absorb_targets` for the Llama path — lets the CPSD
-    manifold-training conversion recover each linear's ``(V_in, V_out)`` to wrap it
-    as a Stiefel-trainable :class:`TeacherFactoredLinear`. Layout is ``"linear"``.
+    The bases ``_build_llama`` absorbs with, for a Llama-family student. Mirror of
+    :func:`gpt2_absorb_targets` for the Llama path — lets the CPSD manifold-training
+    conversion recover each linear's ``(V_in, V_out)`` to wrap it as a Stiefel-trainable
+    :class:`TeacherFactoredLinear`. Layout is ``"linear"``.
+
+    When the student keeps the teacher's head dimension and grouped-query group size, each
+    student head is a whole teacher head: q/k/v keep the leading head rows and o_proj the
+    matching columns, one head map for all four, as `absorb_llama` does. That keeps each
+    query paired with its own key/value head and the rotary layout intact, and with the
+    identity residual basis at full width the student is the teacher. Otherwise heads are
+    shattered and the per-branch PCA bases are the legacy approximation. Gate, up and down
+    keep one unit selection between them.
     """
     t_cfg, s_cfg = teacher.config, student.config
-    t_hidden = int(t_cfg.hidden_size)
-    s_hidden = int(s_cfg.hidden_size)
+    t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
     s_interm = int(s_cfg.intermediate_size)
-    head_dim = s_hidden // int(s_cfg.num_attention_heads)
-    s_kv_out = int(s_cfg.num_key_value_heads) * head_dim
     t_interm = int(getattr(t_cfg, "intermediate_size", 4 * t_hidden))
-    t_kv = int(getattr(t_cfg, "num_key_value_heads", t_cfg.num_attention_heads)) * (
-        t_hidden // int(t_cfg.num_attention_heads)
+    t_heads, s_heads = int(t_cfg.num_attention_heads), int(s_cfg.num_attention_heads)
+    t_kv_heads = int(getattr(t_cfg, "num_key_value_heads", t_heads))
+    s_kv_heads = int(getattr(s_cfg, "num_key_value_heads", s_heads))
+    t_hd, s_hd = head_dim_of(t_cfg), head_dim_of(s_cfg)
+    whole_heads = (
+        s_hd == t_hd
+        and t_heads % t_kv_heads == 0
+        and s_kv_heads <= t_kv_heads
+        and s_heads == (t_heads // t_kv_heads) * s_kv_heads
     )
+    s_kv_out = s_kv_heads * s_hd
+    t_kv = t_kv_heads * t_hd
 
-    V_r = _residual_basis(profile, t_hidden, s_hidden)
-
-    V_r_full = _pad_rows_to(V_r, t_hidden)
-    is_gqa = s_kv_out != s_hidden
+    V_r_full = _pad_rows_to(_llama_residual(profile, t_hidden, s_hidden), t_hidden)
+    if whole_heads:
+        E_q = torch.eye(t_heads * t_hd)[:, : s_heads * s_hd]
+        E_kv = torch.eye(t_kv)[:, :s_kv_out]
     t_layers, s_layers = teacher.model.layers, student.model.layers
     for i, s_block in enumerate(s_layers):
         t_block = t_layers[i]
         prefix = f"model.layers.{i}"
-        V_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
-        V_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
-        V_gate = _channel_select_basis(profile, f"{prefix}.ffn.gate", s_interm)
-        V_up = _pad_rows_to(_channel_select_basis(profile, f"{prefix}.ffn.up", s_interm), t_interm)
-        kv_out = (V_k, V_v) if is_gqa else (V_r_full, V_r_full)
         attn, s_attn = t_block.self_attn, s_block.self_attn
         mlp, s_mlp = t_block.mlp, s_block.mlp
-        yield (f"{prefix}.self_attn.q_proj", attn.q_proj, s_attn.q_proj, V_r_full, V_r_full)
-        yield (f"{prefix}.self_attn.k_proj", attn.k_proj, s_attn.k_proj, V_r_full, kv_out[0])
-        yield (f"{prefix}.self_attn.v_proj", attn.v_proj, s_attn.v_proj, V_r_full, kv_out[1])
-        yield (f"{prefix}.self_attn.o_proj", attn.o_proj, s_attn.o_proj, V_r_full, V_r_full)
-        yield (f"{prefix}.mlp.gate_proj", mlp.gate_proj, s_mlp.gate_proj, V_r_full, V_gate)
-        yield (f"{prefix}.mlp.up_proj", mlp.up_proj, s_mlp.up_proj, V_r_full, V_up)
-        yield (f"{prefix}.mlp.down_proj", mlp.down_proj, s_mlp.down_proj, V_up, V_r_full)
+        if whole_heads:
+            q, k, v, o = (V_r_full, E_q), (V_r_full, E_kv), (V_r_full, E_kv), (E_q, V_r_full)
+        else:
+            kv_k = kv_v = V_r_full
+            if s_kv_out != s_hidden:  # GQA with shattered heads: the per-branch bases
+                kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
+                kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
+            q, k, v, o = (
+                (V_r_full, V_r_full),
+                (V_r_full, kv_k),
+                (V_r_full, kv_v),
+                (V_r_full, V_r_full),
+            )
+        E = _pad_rows_to(
+            _channel_select_basis(profile, [f"{prefix}.ffn.gate", f"{prefix}.ffn.up"], s_interm),
+            t_interm,
+        )
+        yield (f"{prefix}.self_attn.q_proj", attn.q_proj, s_attn.q_proj, *q)
+        yield (f"{prefix}.self_attn.k_proj", attn.k_proj, s_attn.k_proj, *k)
+        yield (f"{prefix}.self_attn.v_proj", attn.v_proj, s_attn.v_proj, *v)
+        yield (f"{prefix}.self_attn.o_proj", attn.o_proj, s_attn.o_proj, *o)
+        yield (f"{prefix}.mlp.gate_proj", mlp.gate_proj, s_mlp.gate_proj, V_r_full, E)
+        yield (f"{prefix}.mlp.up_proj", mlp.up_proj, s_mlp.up_proj, V_r_full, E)
+        yield (f"{prefix}.mlp.down_proj", mlp.down_proj, s_mlp.down_proj, E, V_r_full)
 
 
 @torch.no_grad()

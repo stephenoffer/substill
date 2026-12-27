@@ -25,6 +25,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..losses.generative_kd import contrastive_response_loss  # noqa: F401
+from ..util.device import eval_mode
 
 
 @dataclass
@@ -69,8 +70,9 @@ def generate_rollouts(
     NaN logits or an out-of-vocab token that would trip the embedding
     lookup on the next step). Callers should handle ``None`` as "skip
     this on-policy batch, use off-policy instead."
+
+    The student samples in eval mode and is returned in the mode it came in.
     """
-    student.eval()
     cfg = getattr(student, "config", None)
     vocab_size = int(getattr(cfg, "vocab_size", 0)) if cfg is not None else 0
     if pad_token_id is None:
@@ -88,17 +90,18 @@ def generate_rollouts(
         prompts = prompts.clamp(0, vocab_size - 1)
 
     try:
-        gen = student.generate(
-            prompts,
-            attention_mask=prompt_mask,
-            max_new_tokens=max_new_tokens,
-            do_sample=temperature > 0,
-            temperature=max(1e-5, temperature),
-            top_p=top_p,
-            pad_token_id=pad_token_id,
-            eos_token_id=eos_token_id,
-            return_dict_in_generate=True,
-        )
+        with eval_mode(student):
+            gen = student.generate(
+                prompts,
+                attention_mask=prompt_mask,
+                max_new_tokens=max_new_tokens,
+                do_sample=temperature > 0,
+                temperature=max(1e-5, temperature),
+                top_p=top_p,
+                pad_token_id=pad_token_id,
+                eos_token_id=eos_token_id,
+                return_dict_in_generate=True,
+            )
     except (RuntimeError, ValueError, IndexError) as e:
         warnings.warn(
             f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); skipping this rollout",
@@ -111,12 +114,24 @@ def generate_rollouts(
     # when logits have NaN/Inf and argmax wraps), clamp to the valid range.
     if vocab_size > 0:
         sequences = sequences.clamp(0, vocab_size - 1)
-    full_len = sequences.shape[1]
     prompt_lens = torch.full((B,), T_p, dtype=torch.long, device=device)
-    attention_mask = torch.ones((B, full_len), dtype=torch.long, device=device)
-    if pad_token_id is not None:
-        attention_mask = (sequences != pad_token_id).long()
-        attention_mask[:, :T_p] = 1  # prompts are always attended to
+    # The prompt keeps its own mask (left padding stays padding). A generated token is real up to
+    # and including the first EOS; what follows is filler, even where the filler is EOS too
+    # (PAD == EOS), and so is a PAD that is not an EOS.
+    prompt_part = (
+        torch.ones((B, T_p), dtype=torch.long, device=device)
+        if prompt_mask is None
+        else prompt_mask.to(device=device, dtype=torch.long)
+    )
+    new = sequences[:, T_p:]
+    eos_ids = [] if eos_token_id is None else [int(e) for e in torch.tensor(eos_token_id).view(-1)]
+    real = torch.ones_like(new, dtype=torch.bool)
+    if eos_ids:
+        is_eos = torch.isin(new, torch.tensor(eos_ids, device=device)).long()
+        real = (is_eos.cumsum(1) - is_eos) == 0
+    if pad_token_id is not None and pad_token_id not in eos_ids:
+        real &= new != pad_token_id
+    attention_mask = torch.cat([prompt_part, real.long()], dim=1)
     return RolloutBatch(sequences=sequences, prompt_lens=prompt_lens, attention_mask=attention_mask)
 
 

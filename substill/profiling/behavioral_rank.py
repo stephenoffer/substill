@@ -43,7 +43,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from ..autodetect import BranchSpec
-from ..util.batches import logits_of, run, to_device
+from ..util.batches import attention_mask_of, logits_of, run, to_device
 from ..util.device import eval_mode, resolve_device
 from ..util.validation import check_choice
 
@@ -85,42 +85,44 @@ def _weighted_kl(
     return float((per_tok * w).sum().item()), float(w.sum().item())
 
 
+def _project(x: Tensor, spec: BranchSpec, V_k: Tensor) -> Tensor:
+    """``x`` with its branch channels (the spec's slice, or all) projected onto ``V_k V_k^T``."""
+    V = V_k.to(device=x.device, dtype=x.dtype)
+    if spec.slice is None:
+        return x @ V @ V.T
+    a, b = spec.slice
+    return torch.cat([x[..., :a], x[..., a:b] @ V @ V.T, x[..., b:]], dim=-1)
+
+
 def _patch_hook(spec: BranchSpec, V_k: Tensor):
     """Build a forward hook that projects the branch activation through V_k V_k^T."""
 
     def hook(mod, inputs, output):
-        V = V_k.to(
-            device=output[0].device if isinstance(output, (tuple, list)) else output.device,
-            dtype=output[0].dtype if isinstance(output, (tuple, list)) else output.dtype,
-        )
-
         if isinstance(output, Tensor):
-            out = output
-            is_tuple = False
-            tup_rest = None
-        elif isinstance(output, (tuple, list)):
-            out = output[0]
-            is_tuple = True
-            tup_rest = tuple(output[1:])
-        else:
-            return output
-
-        # Restrict to the sliced channels, project, write back.
-        if spec.slice is not None:
-            a, b = spec.slice
-            head = out[..., :a]
-            body = out[..., a:b]
-            tail = out[..., b:]
-            proj = body @ V @ V.T
-            new_out = torch.cat([head, proj, tail], dim=-1)
-        else:
-            new_out = out @ V @ V.T
-
-        if is_tuple:
-            return (new_out,) + tup_rest
-        return new_out
+            return _project(output, spec, V_k)
+        if isinstance(output, (tuple, list)):
+            return (_project(output[0], spec, V_k), *output[1:])
+        return output
 
     return hook
+
+
+def _patch_input_hook(spec: BranchSpec, V_k: Tensor):
+    """Build a forward pre-hook that projects the module's first input through V_k V_k^T."""
+
+    def hook(mod, args):
+        if not args or not isinstance(args[0], Tensor):
+            return None
+        return (_project(args[0], spec, V_k), *args[1:])
+
+    return hook
+
+
+def _register_patch(module: nn.Module, spec: BranchSpec, V_k: Tensor):
+    """Patch the side of ``module`` the branch was profiled on (``spec.hook_point``)."""
+    if spec.hook_point == "input":
+        return module.register_forward_pre_hook(_patch_input_hook(spec, V_k))
+    return module.register_forward_hook(_patch_hook(spec, V_k))
 
 
 @torch.no_grad()
@@ -142,7 +144,7 @@ def _score_rank(
     """Weighted KL over every calibration token, ``sum w KL / sum w``, patching V[:, :k]."""
     V_k = basis[:, :k].contiguous()
     module = teacher.get_submodule(spec.module_path)
-    hook = module.register_forward_hook(_patch_hook(spec, V_k))
+    hook = _register_patch(module, spec, V_k)
     try:
         total = weight = 0.0
         for idx, batch in enumerate(calib_batches):
@@ -193,6 +195,8 @@ def choose_behavioral_rank(
     token_weights
         One weight tensor per calibration batch, matching the logits
         ``(B, T)`` shape. Use :mod:`substill.profiling.token_weighting`.
+        A batch's attention mask, if it has one, multiplies its weights, so
+        padding never counts.
     max_rank
         Upper bound on ``k``. Defaults to ``basis.shape[1]``.
     min_rank
@@ -230,6 +234,13 @@ def choose_behavioral_rank(
                 raise ValueError("token_weights must have the same length as calib_batches")
         else:
             weights_list = None
+        masks = [attention_mask_of(b) for b in calib_list]
+        if any(m is not None for m in masks):
+            weights_list = weights_list or [None] * len(calib_list)
+            weights_list = [
+                w if m is None else (m.float() if w is None else w * m.to(w))
+                for w, m in zip(weights_list, masks, strict=True)
+            ]
 
         # Cache reference logits once.
         ref_logits: list[Tensor] = []
@@ -271,28 +282,19 @@ def choose_behavioral_rank(
         kl_curve.append((lo, score_lo))
         if score_lo <= tol:
             return lo, kl_curve
-        chosen = hi
-        # Early-stop: if the KL between adjacent evaluations is below
-        # `tol/10`, further bisection is just noise — treat as "converged".
-        plateau_tol = tol / 10.0
+        # Bisect to adjacent ranks: lo fails the tolerance, hi meets it. That is at most
+        # log2(max_rank) more evaluations, and on a KL curve that falls with rank it returns the
+        # smallest rank meeting the tolerance. (Two nearby scores at different ranks say nothing
+        # about where the crossing is, so there is no early stop.)
         while lo + 1 < hi:
             mid = (lo + hi) // 2
             score_mid = eval_k(mid)
             kl_curve.append((mid, score_mid))
             if score_mid <= tol:
-                chosen = mid
                 hi = mid
             else:
                 lo = mid
-            # Plateau detection: if the last two evals are within plateau_tol
-            # we're in the noise floor.
-            if (
-                len(kl_curve) >= 2
-                and abs(kl_curve[-1][1] - kl_curve[-2][1]) < plateau_tol
-                and kl_curve[-1][1] <= tol * 1.5
-            ):
-                break
-        return chosen, kl_curve
+        return hi, kl_curve
 
 
 __all__ = ["choose_behavioral_rank", "Search"]

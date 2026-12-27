@@ -21,7 +21,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..autodetect import BranchSpec
-from ..util.batches import run, to_device
+from ..util.batches import attention_mask_of, run, to_device
 from ..util.device import accum_device, eval_mode, resolve_device
 
 VALID_SOURCES = ("output", "delta", "branch")
@@ -317,6 +317,7 @@ class BranchCaptureEngine:
         self._device = accumulator_device
         self._handles: list[torch.utils.hooks.RemovableHandle] = []
         self._accumulators: dict[str, CovarianceAccumulator] = {}
+        self._mask: Tensor | None = None  # the current batch's attention mask, if any
 
         # Group branches by module_path so each module is hooked once.
         self._by_module: dict[str, list[BranchSpec]] = {}
@@ -324,11 +325,12 @@ class BranchCaptureEngine:
             self._by_module.setdefault(b.module_path, []).append(b)
 
     def register_hooks(self) -> None:
-        self._handles.clear()
+        """Hook every branch's module; resolve them all first, so a bad path hooks nothing."""
+        self.cleanup()
+        modules = {path: self.model.get_submodule(path) for path in self._by_module}
         for module_path, specs in self._by_module.items():
-            module = self.model.get_submodule(module_path)
-            hook = self._make_hook(module, specs)
-            self._handles.append(module.register_forward_hook(hook))
+            module = modules[module_path]
+            self._handles.append(module.register_forward_hook(self._make_hook(module, specs)))
 
     def _make_hook(self, module: nn.Module, specs: list[BranchSpec]) -> Callable:
         def hook(mod, inputs, output):
@@ -341,6 +343,9 @@ class BranchCaptureEngine:
                         continue
                 else:
                     x = _as_output_tensor(output)
+                keep = self._mask
+                if keep is not None and x.dim() >= 2 and tuple(x.shape[:-1]) == tuple(keep.shape):
+                    x = x[keep.to(x.device).bool()]  # real tokens only: padding is not data
                 sliced = _slice_last(x, spec.slice)
                 acc = self._accumulators.get(spec.name)
                 if acc is None:
@@ -366,12 +371,15 @@ class BranchCaptureEngine:
         device: str | torch.device | None = None,
     ) -> dict[str, CovarianceAccumulator]:
         device = resolve_device(self.model, device)
-        self.register_hooks()
         try:
+            self.register_hooks()
             with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
-                    run(self.model, to_device(batch, device))
+                    batch = to_device(batch, device)
+                    self._mask = attention_mask_of(batch)
+                    run(self.model, batch)
         finally:
+            self._mask = None
             self.cleanup()
         return dict(self._accumulators)
 
@@ -408,10 +416,11 @@ class BranchHiddenCapture:
 
     def __enter__(self) -> BranchHiddenCapture:
         self._state.clear()
+        # Resolve every path before hooking any: `__exit__` does not run if this raises.
+        modules = {path: self.model.get_submodule(path) for path in self._by_module}
         for module_path, specs in self._by_module.items():
-            module = self.model.get_submodule(module_path)
             hook = self._make_hook(specs)
-            self._handles.append(module.register_forward_hook(hook))
+            self._handles.append(modules[module_path].register_forward_hook(hook))
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

@@ -71,7 +71,7 @@ import itertools
 import logging
 import math
 import warnings
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -114,25 +114,25 @@ BasisPool = Literal["balanced", "pooled"]
 # Teacher validation + geometry planning
 # ---------------------------------------------------------------------------
 def _is_llama_family(teacher: nn.Module) -> bool:
-    """Structural check: does ``teacher`` expose the Llama restriction surface?"""
+    """Structural check: does every layer of ``teacher`` expose the Llama restriction surface?"""
     try:
-        layer = teacher.model.layers[0]
-        attn, mlp = layer.self_attn, layer.mlp
-    except (AttributeError, IndexError, TypeError):
+        layers = list(teacher.model.layers)
+    except (AttributeError, TypeError):
         return False
-    needed = (
-        getattr(attn, "q_proj", None),
-        getattr(attn, "k_proj", None),
-        getattr(attn, "v_proj", None),
-        getattr(attn, "o_proj", None),
-        getattr(mlp, "gate_proj", None),
-        getattr(mlp, "up_proj", None),
-        getattr(mlp, "down_proj", None),
-    )
-    if any(m is None for m in needed):
+    if not layers:
         return False
-    # The restriction absorbs no attention bias; reject biased attention (e.g. Qwen2).
-    return all(getattr(m, "bias", None) is None for m in needed)
+    for layer in layers:
+        attn, mlp = getattr(layer, "self_attn", None), getattr(layer, "mlp", None)
+        needed = [getattr(attn, n, None) for n in ("q_proj", "k_proj", "v_proj", "o_proj")] + [
+            getattr(mlp, n, None) for n in ("gate_proj", "up_proj", "down_proj")
+        ]
+        if any(m is None for m in needed):
+            return False
+        # The restriction absorbs no bias; reject biased attention (e.g. Qwen2) or MLPs, in
+        # any layer: one biased layer deep in the stack would otherwise be silently dropped.
+        if any(getattr(m, "bias", None) is not None for m in needed):
+            return False
+    return True
 
 
 def _require_llama_family(teacher: nn.Module) -> None:
@@ -528,6 +528,16 @@ class LearnedRestriction:
         # A hand-written config can name an (n_head, n_kv) pair that silently re-pairs the
         # teacher's query and kv heads; fail here rather than train a broken restriction.
         check_head_geometry(teacher, config.n_head, config.n_kv)
+        tc = teacher.config
+        for name, want, have in (
+            ("hidden", config.hidden, int(tc.hidden_size)),
+            ("intermediate", config.intermediate, int(tc.intermediate_size)),
+        ):
+            if want > have:
+                raise ValueError(
+                    f"config.{name}={want} is wider than the teacher's {have}; a restricted "
+                    f"student can only keep a subset of the teacher's width"
+                )
         self.teacher_src = teacher
         self.config = config
         self.device = torch.device(
@@ -560,6 +570,15 @@ class LearnedRestriction:
             )
         if not calib:
             raise ValueError("calib_loader yielded no batches")
+        real = sum(
+            b["input_ids"].numel() if "attention_mask" not in b else int(b["attention_mask"].sum())
+            for b in calib
+        )
+        if real == 0:
+            raise ValueError(
+                "calib_loader holds no real tokens (every attention_mask is all zeros); the "
+                "residual statistics, basis and FFN selection would be computed from nothing"
+            )
 
         folded = gamma_fold_llama(self.teacher_src).eval().to(dev)
         folded.requires_grad_(False)
@@ -609,9 +628,30 @@ class LearnedRestriction:
 
     # -- phase 2 ------------------------------------------------------------
     def fit(self, train_loader: Iterable) -> LearnedRestriction:
-        """Train the restriction against the KD loss. Returns ``self``."""
+        """Train the restriction against the KD loss. Returns ``self``.
+
+        ``history`` is reset at the start, so after a failure it holds only the steps of this
+        call that completed. A failed call leaves the updates of its completed steps applied
+        (``D`` after every step, ``V`` after every completed interval); the cached restriction
+        and the gradient of the unfinished interval are discarded.
+
+        Raises:
+            ValueError: Before any update, if a training batch has no pair of adjacent real
+                tokens to score, or holds a token id outside the teacher's vocabulary.
+        """
         if self.restricted is None:
             raise RuntimeError("call prepare() before fit()")
+        self.history = []
+        if self.config.steps == 0:  # nothing to train: leave the loader unread
+            return self
+        try:
+            self._fit(train_loader)
+        finally:
+            self.restricted.uncache()
+            self.restricted.zero_grad(set_to_none=True)
+        return self
+
+    def _fit(self, train_loader: Iterable) -> None:
         c = self.config
         rm, dev = self.restricted, self.device
         teacher = self.folded
@@ -632,14 +672,21 @@ class LearnedRestriction:
             sch_d = _cosine_warmup(opt_d, c.steps, c.warmup_frac)
         aux_until = int(c.aux_until_frac * c.steps)
 
-        history: list[dict] = []
+        history = self.history
+        vocab = teacher.model.embed_tokens.num_embeddings
+        batches = _cycle_batches(
+            train_loader,
+            c.steps,
+            dev,
+            seed=c.seed,
+            shuffle=c.shuffle,
+            check=lambda i, ids, mask: _check_train_batch(i, ids, mask, vocab),
+        )
         cached = c.v_every > 1
-        if cached:
-            rm.cache_restriction()
         pending = 0  # steps whose gradient V has collected but not yet stepped on
-        for step, (ids, mask) in enumerate(
-            _cycle_batches(train_loader, c.steps, dev, seed=c.seed, shuffle=c.shuffle)
-        ):
+        for step, (ids, mask) in enumerate(batches):
+            if step == 0 and cached:  # after the loader is validated: nothing to clean up before
+                rm.cache_restriction()
             use_aux = c.aux_w > 0 and step < aux_until
             # Logits at position t predict token t+1: score t only when both are real tokens,
             # so a padded batch trains exactly like the same batch without its padding.
@@ -681,7 +728,7 @@ class LearnedRestriction:
                 sch_v.step()
                 opt_v.zero_grad(set_to_none=True)
                 pending = 0
-                if cached:
+                if cached and step + 1 < c.steps:
                     rm.cache_restriction()
             if opt_d is not None:
                 opt_d.step()
@@ -694,11 +741,6 @@ class LearnedRestriction:
             history.append(rec)
             if c.log_every and (step % c.log_every == 0 or step == c.steps - 1):
                 logger.info("step %d/%d kd=%.4f", step, c.steps, rec["kd"])
-
-        if cached:
-            rm.uncache()
-        self.history = history
-        return self
 
     # -- phase 3 ------------------------------------------------------------
     def fold(self) -> nn.Module:
@@ -773,12 +815,37 @@ def learned_restriction_distill(
 # ---------------------------------------------------------------------------
 # Small dataloader helpers
 # ---------------------------------------------------------------------------
+def _check_train_batch(i: int, ids: Tensor, mask: Tensor | None, vocab: int | None) -> None:
+    """Raise unless batch ``i`` has a pair of adjacent real tokens and in-vocabulary ids."""
+    if ids.dim() == 2 and mask is None:
+        pairs = ids.shape[0] * (ids.shape[1] - 1)
+    elif ids.dim() == 2:
+        pairs = int((mask[:, :-1].bool() & mask[:, 1:].bool()).sum())
+    if ids.dim() != 2 or pairs <= 0:
+        raise ValueError(
+            f"training batch {i} (shape {tuple(ids.shape)}) has no pair of adjacent real "
+            f"tokens, so it has no next-token prediction to distil"
+        )
+    if vocab is not None and ids.numel() and (int(ids.min()) < 0 or int(ids.max()) >= vocab):
+        raise ValueError(
+            f"training batch {i} holds token ids in [{int(ids.min())}, {int(ids.max())}], "
+            f"outside the teacher's vocabulary of {vocab}"
+        )
+
+
 def _take(loader, n: int) -> list:
     return list(itertools.islice(loader, n))  # reads no further than it returns
 
 
 def _cycle_batches(
-    loader, steps: int, device, *, seed: int = 0, shuffle: bool = True, buffer_cap: int = 16384
+    loader,
+    steps: int,
+    device,
+    *,
+    seed: int = 0,
+    shuffle: bool = True,
+    buffer_cap: int = 16384,
+    check: Callable[[int, Tensor, Tensor | None], None] | None = None,
 ):
     """Yield exactly ``steps`` ``(input_ids, attention_mask)`` pairs, seeded-random by default.
 
@@ -792,27 +859,32 @@ def _cycle_batches(
     ``shuffle``, drawn in a fresh seeded permutation each pass -- matching the research
     driver's ``_batches`` and making the public entry point robust to how the caller's
     loader is built. ``shuffle=False`` replays the buffered batches in the loader's order.
-    Either way the loader is read once: a loader that reshuffles each epoch is not re-read.
+    Either way the loader is read once, and never past ``buffer_cap`` batches: a loader that
+    reshuffles each epoch is not re-read, and a one-shot iterator keeps every batch it was not
+    asked for. ``check(i, ids, mask)``, if given, sees every buffered batch before the first
+    one is yielded, so a batch that cannot be trained on fails the run before any update.
     """
-    buf: list[tuple[Tensor, Tensor | None]] = []
-    truncated = False
-    for i, batch in enumerate(loader):
-        if i >= buffer_cap:
-            truncated = True
-            break
-        buf.append(_as_batch(batch))
+    buf = [_as_batch(b) for b in itertools.islice(loader, buffer_cap)]
     if not buf:
         raise ValueError("train_loader yielded no batches")
-    if truncated:
-        # Say so. A silent cap reads as "we trained on your corpus" when we trained on a
-        # prefix of it, and the difference is invisible in the loss curve.
-        warnings.warn(
-            f"train_loader has more than buffer_cap={buffer_cap} batches; only the first "
-            f"{buffer_cap} are used (shuffling draws from that prefix). Raise buffer_cap to "
-            f"cover the whole corpus.",
-            RuntimeWarning,
-            stacklevel=2,
-        )
+    if check is not None:
+        for i, (ids, mask) in enumerate(buf):
+            check(i, ids, mask)
+    if len(buf) == buffer_cap:
+        try:
+            more = len(loader) > buffer_cap
+        except TypeError:  # an iterator: reading one more batch to find out would lose it
+            more = True
+        if more:
+            # Say so. A silent cap reads as "we trained on your corpus" when we trained on a
+            # prefix of it, and the difference is invisible in the loss curve.
+            warnings.warn(
+                f"train_loader reached buffer_cap={buffer_cap} batches; any batches after "
+                f"them are not used (shuffling draws from that prefix). Raise buffer_cap to "
+                f"cover the whole corpus.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
 
     def on_device(pair):
         ids, mask = pair

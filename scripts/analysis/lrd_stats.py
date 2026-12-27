@@ -36,14 +36,27 @@ from pathlib import Path
 
 
 def welch(a: list[float], b: list[float]) -> tuple[float, float, float]:
-    """Welch's t statistic, its Welch-Satterthwaite dof, and the two-sided p-value."""
+    """Welch's t statistic, its Welch-Satterthwaite dof, and the two-sided p-value.
+
+    With no variance in either sample the test is undefined: equal means give ``(nan, nan,
+    nan)`` rather than a significant result, and different means ``(+-inf, nan, 0.0)``.
+
+    Raises:
+        ValueError: If a sample has fewer than two values or a value is not finite.
+    """
     na, nb = len(a), len(b)
+    if na < 2 or nb < 2:
+        raise ValueError(f"Welch's test needs two values per sample, got {na} and {nb}")
+    if not all(math.isfinite(x) for x in (*a, *b)):
+        raise ValueError("Welch's test needs finite values")
     ma, mb = sum(a) / na, sum(b) / nb
     va = sum((x - ma) ** 2 for x in a) / (na - 1)
     vb = sum((x - mb) ** 2 for x in b) / (nb - 1)
     se2 = va / na + vb / nb
     if se2 <= 0:
-        return float("inf"), float(na + nb - 2), 0.0
+        if ma == mb:
+            return float("nan"), float("nan"), float("nan")
+        return math.copysign(float("inf"), ma - mb), float("nan"), 0.0
     t = (ma - mb) / math.sqrt(se2)
     dof = se2**2 / ((va / na) ** 2 / (na - 1) + (vb / nb) ** 2 / (nb - 1))
     return t, dof, 2 * _student_sf(abs(t), dof)

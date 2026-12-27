@@ -67,10 +67,12 @@ class GatedBottleneck(nn.Module):
 
     def forward(self, x: Tensor) -> Tensor:
         b = self.block
-        s1, s2 = self.gates()
+        s1, s2 = self.gates()  # float32; applied in the activations' dtype (BF16 stays BF16)
         identity = b.downsample(x) if b.downsample is not None else x
-        out = b.relu(b.bn1(b.conv1(x))) * s1[None, :, None, None]
-        out = b.relu(b.bn2(b.conv2(out))) * s2[None, :, None, None]
+        out = b.relu(b.bn1(b.conv1(x)))
+        out = out * s1.to(out.dtype)[None, :, None, None]
+        out = b.relu(b.bn2(b.conv2(out)))
+        out = out * s2.to(out.dtype)[None, :, None, None]
         out = b.bn3(b.conv3(out))
         return b.relu(out + identity)
 

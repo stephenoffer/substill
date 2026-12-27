@@ -29,15 +29,14 @@ def weight_energy(weight: Tensor, gram: Tensor) -> Tensor:
     return weight.float().square() * gram.diagonal().float().to(weight.device)
 
 
-def _mask_rows(score: Tensor, sparsity: float, n: int, m: int) -> Tensor:
-    """True where a weight is removed: the lowest ``sparsity`` of each row, or n:m groups."""
+def _mask_rows(score: Tensor, k: int, n: int, m: int) -> Tensor:
+    """True where a weight is removed: the lowest ``k`` of each row, or n:m groups."""
     if m:
         groups = score.reshape(score.shape[0], -1, m)
         drop = groups.topk(m - n, dim=-1, largest=False).indices
         return (
             torch.zeros_like(groups, dtype=torch.bool).scatter_(-1, drop, True).reshape(score.shape)
         )
-    k = int(sparsity * score.shape[1])
     if k == 0:
         return torch.zeros_like(score, dtype=torch.bool)
     drop = score.topk(k, dim=1, largest=False).indices
@@ -56,6 +55,9 @@ def prune_weights(
     seed: int = 0,
 ) -> Tensor:
     """Zero weights of ``weight`` (``out x in``); returns the new weight, same dtype and device.
+
+    Every row loses exactly ``int(sparsity * in)`` weights (or keeps ``n`` of every ``m``), and
+    ``sparsity=0`` returns an unchanged copy.
 
     Args:
         weight: The layer's weight.
@@ -88,7 +90,12 @@ def prune_weights(
         score = torch.rand(weight.shape, generator=g).to(weight.device)
     else:
         raise ValueError(f"unknown how: {how!r}")
-    return weight.masked_fill(_mask_rows(score, sparsity, n, m), 0)
+    return weight.masked_fill(_mask_rows(score, int(sparsity * weight.shape[1]), n, m), 0)
+
+
+def _score(W: Tensor, d: Tensor, dead: Tensor) -> Tensor:
+    """OBS removal cost ``W_ij^2 / d_j^2``; an input that never fired costs nothing to cut."""
+    return (W.square() / d.square()).masked_fill(dead, 0)
 
 
 def _inverse_cholesky(H: Tensor, damp: float) -> Tensor:
@@ -123,27 +130,44 @@ def prune_refit(
 ) -> Tensor:
     """Zero weights chosen by ``W_ij^2 / [A^-1]_jj`` and correct the kept ones for the error.
 
-    Masks are chosen ``block`` columns at a time (every ``m`` columns for n:m), so each row's
-    sparsity is met within every block. ``damp`` adds that fraction of the mean diagonal to
-    ``A`` before inverting.
+    Masks are chosen ``block`` columns at a time (every ``m`` columns for n:m, with ``block``
+    rounded down to a multiple of ``m``). Each block takes its share of the row's
+    ``int(sparsity * in)`` cuts, ``floor(K * end / in) - floor(K * start / in)``, so the shares
+    add up to exactly that count for any block size. An input that never fired in calibration
+    (``A_jj = 0``) writes nothing, so its weights are cut first; beyond the budget they are left
+    as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting.
     """
+    if block < 1:
+        raise ValueError(f"block must be >= 1, got {block}")
+    cols = weight.shape[1]
+    if m:
+        if cols % m or not 0 < n < m:
+            raise ValueError("n:m needs 0 < n < m and m dividing the input width")
+        block = m * max(1, block // m)
+    elif not 0 <= sparsity < 1:
+        raise ValueError("sparsity must be in [0, 1)")
+    elif sparsity == 0:
+        return weight.detach().clone()
     dev = weight.device
     W = weight.detach().to(dev, torch.float32).clone()
-    cols = W.shape[1]
+    cuts = int(sparsity * cols)
     H = gram.to(dev, torch.float32).clone()
-    dead = H.diagonal() == 0  # inputs that never fire: their weights write nothing
+    # Inputs that never fire: their weights write nothing, and once H has no off-diagonal
+    # entries for them their removal moves no other weight.
+    dead = H.diagonal() == 0
     H[dead, dead] = 1
-    W[:, dead] = 0
     Hinv = _inverse_cholesky(H, damp)
     for i1 in range(0, cols, block):
         i2 = min(i1 + block, cols)
         W1, Hinv1 = W[:, i1:i2].clone(), Hinv[i1:i2, i1:i2]
         err = torch.zeros_like(W1)
         d = Hinv1.diagonal()
-        mask = None if m else _mask_rows(W1.square() / d.square(), sparsity, 0, 0)
+        dead1 = dead[i1:i2]
+        k = cuts * i2 // cols - cuts * i1 // cols
+        mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
         for i in range(i2 - i1):
-            if m and i % m == 0:
-                part = W1[:, i : i + m].square() / d[i : i + m].square()
+            if m and i % m == 0:  # scored on the weights as the earlier columns left them
+                part = _score(W1[:, i : i + m], d[i : i + m], dead1[i : i + m])
                 piece = _mask_rows(part, 0, n, m)
                 mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
                 mask[:, i : i + m] = piece

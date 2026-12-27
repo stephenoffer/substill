@@ -108,21 +108,60 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
             units' Gram block.
 
     Returns:
-        An ``(out, len(units))`` weight in the writer's dtype and device.
+        An ``(out, len(units))`` weight in the writer's dtype and device. When the kept units
+        never fired in calibration (their Gram block is zero) no fit can change the output, so
+        the kept columns ``W[:, S]`` are returned as they are.
 
     Raises:
-        ValueError: If ``ridge`` is negative.
+        ValueError: If ``ridge`` is negative, ``units`` is not a valid selection, or ``gram``
+            does not match ``writer`` or is not finite.
     """
     if ridge < 0:
         raise ValueError("ridge must be non-negative")
+    n = writer.shape[1]
+    if gram.shape != (n, n):
+        raise ValueError(f"gram must be {(n, n)} to match the writer, got {tuple(gram.shape)}")
+    _check_units(units, n)
     g = gram.double()
+    if not torch.isfinite(g).all():
+        raise ValueError("gram must be finite")
     S = units.to(g.device)
     W = writer.to(g.device, torch.float64)
     G = g[S][:, S]
+    if not G.diagonal().any():  # no kept unit ever fired: the prior is the only answer
+        return writer[:, units.to(writer.device)].detach().clone()
     lam = ridge * G.diagonal().mean()
     rhs = g[S] @ W.T + lam * W[:, S].T
     eye = torch.eye(len(S), dtype=g.dtype, device=g.device)
     return torch.linalg.solve(G + lam * eye, rhs).T.to(writer.dtype).to(writer.device)
+
+
+def _check_units(units: Tensor, width: int) -> None:
+    """Raise unless ``units`` is a nonempty 1-D integer tensor of distinct indices in range."""
+    if units.dim() != 1 or not units.numel() or units.is_floating_point() or units.is_complex():
+        raise ValueError(f"units must be a nonempty 1-D integer tensor, got {tuple(units.shape)}")
+    if int(units.min()) < 0 or int(units.max()) >= width:
+        raise ValueError(
+            f"units must lie in [0, {width}), got [{int(units.min())}, {int(units.max())}]"
+        )
+    if units.unique().numel() != units.numel():
+        raise ValueError("units must not repeat an index")
+
+
+def _like(old: nn.Linear, in_features: int, out_features: int) -> nn.Linear:
+    """An empty ``nn.Linear`` matching ``old``'s dtype, device, mode and trainability."""
+    new = nn.Linear(
+        in_features,
+        out_features,
+        bias=old.bias is not None,
+        device=old.weight.device,
+        dtype=old.weight.dtype,
+    )
+    new.train(old.training)
+    new.weight.requires_grad_(old.weight.requires_grad)
+    if old.bias is not None:
+        new.bias.requires_grad_(old.bias.requires_grad)
+    return new
 
 
 @torch.no_grad()
@@ -132,7 +171,9 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
     The layouts are gate/up/down, gate_up/down (Phi-3 and Phi-4, whose ``gate_up_proj`` stacks
     every gate row above every up row) and fc1/fc2.
 
-    Biases on the input side are sliced; the output bias is kept.
+    Biases on the input side are sliced; the output bias is kept. The new layers keep the old
+    ones' dtype, device, training mode and ``requires_grad`` flags. An optimizer that holds the
+    old parameters does not see the new ones: build it after narrowing.
 
     A Hugging Face model also stores the MLP width in ``model.config.intermediate_size``. Set
     it to the new width after narrowing every layer, or ``from_pretrained`` will reject the
@@ -149,8 +190,9 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
         The same ``mlp``.
 
     Raises:
-        ValueError: If the layout isn't recognized or ``writer_weight`` has the wrong shape.
-            The module is left unchanged.
+        ValueError: If the layout isn't recognized, ``units`` is not a nonempty set of distinct
+            indices within the width, the layers disagree on the width, or ``writer_weight``
+            has the wrong shape. The module is left unchanged.
     """
     if all(hasattr(mlp, n) for n in ("gate_proj", "up_proj", "down_proj")):
         inputs, out_name = ("gate_proj", "up_proj"), "down_proj"
@@ -161,37 +203,37 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
     else:
         raise ValueError("expected gate_proj/up_proj/down_proj, gate_up_proj/down_proj or fc1/fc2")
     old = getattr(mlp, out_name)
-    ix = units.to(old.weight.device)
     width = old.in_features
+    _check_units(units, width)
+    ix = units.to(old.weight.device)
     if writer_weight is not None and writer_weight.shape != (old.out_features, len(ix)):
         raise ValueError(
             f"writer_weight must be {(old.out_features, len(ix))}, got {tuple(writer_weight.shape)}"
         )
     for name in inputs:
         lin = getattr(mlp, name)
+        want = 2 * width if name == "gate_up_proj" else width
+        if lin.out_features != want:
+            raise ValueError(
+                f"{name} has {lin.out_features} outputs but {out_name} reads {width} units"
+                + (" (gate_up_proj stacks two blocks of them)" if name == "gate_up_proj" else "")
+            )
+    # Build every replacement before swapping any in, so a failure leaves the module as it was.
+    new = {}
+    for name in inputs:
+        lin = getattr(mlp, name)
         rows = torch.cat([ix, ix + width]) if name == "gate_up_proj" else ix
-        new = nn.Linear(
-            lin.in_features,
-            len(rows),
-            bias=lin.bias is not None,
-            device=lin.weight.device,
-            dtype=lin.weight.dtype,
-        )
-        new.weight.copy_(lin.weight[rows])
+        rows = rows.to(lin.weight.device)
+        new[name] = _like(lin, lin.in_features, len(rows))
+        new[name].weight.copy_(lin.weight[rows])
         if lin.bias is not None:
-            new.bias.copy_(lin.bias[rows])
-        setattr(mlp, name, new)
-    out = nn.Linear(
-        len(ix),
-        old.out_features,
-        bias=old.bias is not None,
-        device=old.weight.device,
-        dtype=old.weight.dtype,
-    )
+            new[name].bias.copy_(lin.bias[rows])
+    out = new[out_name] = _like(old, len(ix), old.out_features)
     out.weight.copy_(old.weight[:, ix] if writer_weight is None else writer_weight)
     if old.bias is not None:
         out.bias.copy_(old.bias)
-    setattr(mlp, out_name, out)
+    for name, module in new.items():
+        setattr(mlp, name, module)
     if isinstance(getattr(mlp, "intermediate_size", None), int):
         mlp.intermediate_size = len(ix)  # HF MLPs record their width; keep it truthful
     return mlp

@@ -323,6 +323,8 @@ def ffn_energy_indices(
     stats = accum_device(device)  # float64 lives on the CPU when the model is on an Apple GPU
     L = teacher.config.num_hidden_layers
     d_int = teacher.config.intermediate_size
+    if not 1 <= interm <= d_int:
+        raise ValueError(f"interm={interm} must be in [1, {d_int}], the teacher's FFN width")
     acc = [torch.zeros(d_int, dtype=torch.float64, device=stats) for _ in range(L)]
     keep: list[Tensor] = []  # the current batch's real-token mask, set before each forward
 
@@ -351,7 +353,7 @@ def ffn_energy_indices(
 
     out = []
     for li, a in enumerate(acc):
-        if interm >= d_int:
+        if interm == d_int:
             out.append(torch.arange(d_int, device=device))
             continue
         W_d = teacher.model.layers[li].mlp.down_proj.weight.detach().to(stats, torch.float64)
@@ -799,8 +801,15 @@ class RestrictedLlama(nn.Module):
         plain, cheap model between refreshes, and only the periodic V-step
         pays the projection cost. On a frontier model, re-projecting every weight each step
         is infeasible; re-projecting once every M steps is not.
+
+        A cached restriction (`cache_restriction`) is rebuilt at the new ``V``, and every
+        pending gradient is dropped: it was taken at the old ``(V, D)``.
         """
-        assert self.free, "amortized refresh needs free=True (the residual D)"
+        if not self.free:
+            raise ValueError("load_student_residual needs free=True (the residual D)")
+        was_cached = self._cache is not None
+        self.uncache()
+        self.zero_grad(set_to_none=True)
         self.V.copy_(V.to(self.V))
         base = self._restriction(detach=True)
         sp = dict(student.model.named_parameters())
@@ -809,6 +818,8 @@ class RestrictedLlama(nn.Module):
             dw.copy_(sp[plain].detach() - base[plain])
         self.D_emb.copy_(student.model.embed_tokens.weight.detach() - self._emb_restriction())
         self.D_lm.copy_(student.lm_head.weight.detach() - self._lm_restriction())
+        if was_cached:
+            self.cache_restriction()
 
     def _emb_restriction(self) -> Tensor:
         return self.teacher[0].model.embed_tokens.weight.detach().float() @ self.V.detach()

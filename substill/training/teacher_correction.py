@@ -33,7 +33,10 @@ def correct_teacher(
     """Run a short LM-loss fine-tune of ``teacher`` on ``loader``.
 
     The teacher's parameters are updated in place. Returns a small
-    dict with ``{"initial_loss", "final_loss", "steps"}``.
+    dict with ``{"initial_loss", "final_loss", "steps"}``. When the loader
+    runs out partway through an accumulation group, the partial group is
+    still applied, scaled as the mean over the batches it holds; no
+    gradient is left on the teacher.
     """
     device = resolve_device(teacher, device)
     teacher.train()
@@ -65,6 +68,16 @@ def correct_teacher(
             opt.zero_grad()
             seen += 1
         last_loss = float(loss.detach().item())
+    tail = micro % max(1, grad_accum)
+    if tail and seen < steps:  # the loader ran out mid-group: apply what it holds
+        for p in teacher.parameters():
+            if p.grad is not None:
+                p.grad.mul_(grad_accum / tail)  # each part was divided by grad_accum
+        if clip_grad is not None:
+            torch.nn.utils.clip_grad_norm_(teacher.parameters(), clip_grad)
+        opt.step()
+        seen += 1
+    opt.zero_grad(set_to_none=True)
     teacher.eval()
     return {"initial_loss": initial_loss, "final_loss": last_loss, "steps": seen}
 

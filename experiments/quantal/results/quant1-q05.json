@@ -47,6 +47,7 @@
    "sparsity": 0.6998540521978022,
    "bits_per_weight": {
     "values": 4.802335164835165,
+    "scales": 0.0,
     "mask": 1.0,
     "total": 5.802335164835165
    },
@@ -126,9 +127,11 @@
    "train_seconds": 1472.1956034840002,
    "sparsity": 0.6998540521978022,
    "bits_per_weight": {
-    "values": 1.238102034684066,
+    "values": 1.2005837912087913,
+    "scales": 0.125,
     "mask": 1.0,
-    "total": 2.238102034684066
+    "total": 2.3255837912087913,
+    "corrected": "scales charged for every original group (16/group per weight)"
    },
    "kd_trace": [
     0.39877045154571533,
@@ -206,9 +209,11 @@
    "train_seconds": 1475.1257940750002,
    "sparsity": 0.5,
    "bits_per_weight": {
-    "values": 2.0625,
+    "values": 2.0,
+    "scales": 0.125,
     "mask": 1.0,
-    "total": 3.0625
+    "total": 3.125,
+    "corrected": "scales charged for every original group (16/group per weight)"
    },
    "kd_trace": [
     0.07720331102609634,
@@ -286,10 +291,11 @@
    "train_seconds": 1475.071929662,
    "sparsity": 3.2166421631753663e-06,
    "bits_per_weight": {
-    "values": 4.124986731351077,
+    "values": 3.9999871334313473,
+    "scales": 0.125,
     "mask": 0.0,
-    "total": 4.124986731351077,
-    "corrected": "mask bit removed: dense arm"
+    "total": 4.124987133431347,
+    "corrected": "mask bit removed: dense arm; scales charged for every original group (16/group per weight)"
    },
    "kd_trace": [
     0.0006417956901714206,
@@ -367,10 +373,11 @@
    "train_seconds": 1474.7473594399999,
    "sparsity": 3.2166421631753663e-06,
    "bits_per_weight": {
-    "values": 3.12498994799324,
+    "values": 2.9999903500735106,
+    "scales": 0.125,
     "mask": 0.0,
-    "total": 3.1249899479932406,
-    "corrected": "mask bit removed: dense arm"
+    "total": 3.1249903500735106,
+    "corrected": "mask bit removed: dense arm; scales charged for every original group (16/group per weight)"
    },
    "kd_trace": [
     0.0006417956901714206,

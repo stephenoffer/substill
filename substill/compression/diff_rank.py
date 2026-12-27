@@ -81,9 +81,25 @@ class DifferentiableRankGate(nn.Module):
         return self.gate().sum()
 
     @torch.no_grad()
+    def hard_mask(self, threshold: float = 0.5, min_rank: int = 1) -> Tensor:
+        """Which columns stay open: those at or above ``threshold``, and at least ``min_rank``.
+
+        When fewer than ``min_rank`` clear the threshold, the ``min_rank`` columns with the
+        largest gate stay open (the earlier column on a tie; for a monotone gate, a prefix).
+        This one mask is what :meth:`harden` counts and what a fold keeps.
+        """
+        g = self.gate()
+        mask = g >= threshold
+        need = min(max(0, int(min_rank)), self.num_columns)
+        if int(mask.sum()) < need:
+            top = torch.argsort(g, descending=True, stable=True)[:need]
+            mask = torch.zeros_like(mask).index_fill_(0, top, True)
+        return mask
+
+    @torch.no_grad()
     def harden(self, threshold: float = 0.5, min_rank: int = 1) -> int:
-        """Integer rank = count of open columns (≥ threshold), clamped to ≥ min_rank."""
-        return int(max(min_rank, (self.gate() >= threshold).sum().item()))
+        """Integer rank: the number of columns :meth:`hard_mask` keeps open."""
+        return int(self.hard_mask(threshold, min_rank).sum())
 
 
 class RankBudgetController:

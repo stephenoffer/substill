@@ -449,19 +449,21 @@ class GatedFactoredLinear(nn.Module):
         return self.gate.expected_rank()
 
     @torch.no_grad()
-    def fold(self, *, harden: bool = True, threshold: float = 0.5) -> nn.Linear:
+    def fold(self, *, harden: bool = True, threshold: float = 0.5, min_rank: int = 1) -> nn.Linear:
         """Collapse to a plain ``nn.Linear(k_in, k_out)`` with the gate folded in.
 
         Gating the input latent scales the columns of the collapsed weight, so we fold
         the inner ``tfl`` and multiply column ``j`` by gate value ``g_j``. With
-        ``harden=True`` the gate is binarized at ``threshold`` (columns below it become
-        exact zeros — the realized rank reduction); otherwise the soft gate is used.
-        Bias is unaffected (the gate only scales ``x``).
+        ``harden=True`` the gate is binarized by
+        :meth:`~substill.compression.diff_rank.DifferentiableRankGate.hard_mask` (closed
+        columns become exact zeros -- the realized rank reduction, and the same columns
+        ``gate.harden()`` counts); otherwise the soft gate is used. Bias is unaffected (the
+        gate only scales ``x``).
         """
         lin = self.tfl.fold()  # nn.Linear(k_in, k_out), weight (k_out, k_in)
         g = self.gate.gate()
         if harden:
-            g = (g >= threshold).to(g.dtype)
+            g = self.gate.hard_mask(threshold, min_rank).to(g.dtype)
         g = g.to(device=lin.weight.device, dtype=lin.weight.dtype)
         lin.weight.data.mul_(g[None, :])  # scale input columns
         return lin

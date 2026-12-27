@@ -44,9 +44,11 @@
    "train_seconds": 2790.319568546,
    "sparsity": 0.5,
    "bits_per_weight": {
-    "values": 2.0625,
+    "values": 2.0,
+    "scales": 0.125,
     "mask": 1.0,
-    "total": 3.0625
+    "total": 3.125,
+    "corrected": "scales charged for every original group (16/group per weight)"
    },
    "kd_trace": [
     0.16026203334331512,
@@ -124,7 +126,8 @@
    "train_seconds": 2783.8142181149997,
    "sparsity": 0.0,
    "bits_per_weight": {
-    "values": 4.125,
+    "values": 4.0,
+    "scales": 0.125,
     "mask": 0.0,
     "total": 4.125
    },
@@ -204,7 +207,8 @@
    "train_seconds": 2789.1965677920007,
    "sparsity": 0.0,
    "bits_per_weight": {
-    "values": 3.125,
+    "values": 3.0,
+    "scales": 0.125,
     "mask": 0.0,
     "total": 3.125
    },

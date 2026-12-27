@@ -50,6 +50,7 @@ class BranchProfile:
     kl_curve: list[tuple[int, float]] = field(default_factory=list)
     slice: tuple[int, int] | None = None
     calibration_meta: dict = field(default_factory=dict)
+    hook_point: str = "output"  # the side of the module profiled: "output" or "input"
 
 
 @dataclass
@@ -149,10 +150,16 @@ class DistillResult:
 
 
 def _variance_rank(eigvals: Tensor, threshold: float = 0.95) -> int:
-    eig = eigvals.clamp_min(0)
-    total = eig.sum().clamp_min(1e-8)
-    cum = torch.cumsum(eig, dim=0) / total
-    k = int((cum >= threshold).to(torch.long).argmax().item()) + 1
+    """Fewest leading components (eigenvalues sorted descending) holding ``threshold`` of variance.
+
+    Scale-free: a spectrum on any physical scale gives the same rank. With no variance at all, 1.
+    """
+    eig = eigvals.clamp_min(0).double()
+    total = eig.sum()
+    if not total > 0:
+        return 1
+    cum = torch.cumsum(eig / total, dim=0)
+    k = int(torch.searchsorted(cum, torch.tensor([threshold], dtype=cum.dtype)).item()) + 1
     return max(1, min(k, eigvals.numel()))
 
 
@@ -310,6 +317,7 @@ def profile(
                     channels=int(C),
                     kl_curve=list(kl_curve),
                     slice=spec.slice,
+                    hook_point=spec.hook_point,
                     calibration_meta={
                         "n_samples": int(acc.n),
                         "pca_backend": "exact",
@@ -339,16 +347,39 @@ def capture(
     *,
     detach: bool = False,
 ) -> BranchHiddenCapture:
-    """Context manager that hooks ``model`` at the profile's branches."""
-    specs = [
-        BranchSpec(
-            name=b.name,
-            module_path=b.module_path,
-            kind=b.kind,  # type: ignore[arg-type]
-            slice=b.slice,
+    """Context manager that hooks ``model`` at the profile's branches.
+
+    A branch is captured on the side it was profiled on. A branch that is a slice of a fused
+    projection (GPT-2's ``c_attn`` q/k/v) takes its slice from ``model``'s own layout, so a
+    narrower student captures its own widths rather than the teacher's.
+
+    Raises:
+        ValueError: If a sliced branch has no counterpart in ``model``'s layout.
+    """
+    own: dict[str, BranchSpec] = {}
+    if any(b.slice is not None for b in profile.branches):
+        mode = profile.meta.get("mode", "branch")
+        own = {s.name: s for s in autodetect_branches(model, mode=mode)}
+    specs = []
+    for b in profile.branches:
+        piece = b.slice
+        if piece is not None:
+            mine = own.get(b.name)
+            if mine is None or mine.slice is None:
+                raise ValueError(
+                    f"branch {b.name!r} is a slice of {b.module_path}, but "
+                    f"{type(model).__name__} has no such sliced branch to capture"
+                )
+            piece = mine.slice
+        specs.append(
+            BranchSpec(
+                name=b.name,
+                module_path=b.module_path,
+                kind=b.kind,  # type: ignore[arg-type]
+                slice=piece,
+                hook_point=b.hook_point,  # type: ignore[arg-type]
+            )
         )
-        for b in profile.branches
-    ]
     return BranchHiddenCapture(model, specs, detach=detach)
 
 

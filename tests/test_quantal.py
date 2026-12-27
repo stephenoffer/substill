@@ -22,7 +22,9 @@ def test_bits_per_weight():
     assert bits_per_weight(0.0, None, 128, False)["total"] == 16.0
     assert bits_per_weight(0.0, 4, 128, False)["total"] == 4.125
     assert bits_per_weight(1e-4, 4, 128, False)["mask"] == 0.0  # stray exact zeros: no mask
-    assert abs(bits_per_weight(0.7, 4, 128, True)["total"] - (0.3 * 4.125 + 1)) < 1e-12
+    # Every original group keeps its fp16 scale, however many of its weights were pruned.
+    assert abs(bits_per_weight(0.7, 4, 128, True)["total"] - (0.3 * 4 + 16 / 128 + 1)) < 1e-12
+    assert bits_per_weight(0.5, 4, 128, True)["total"] == (64 * 4 + 16 + 128) / 128
 
 
 def test_fake_quant_pads_a_partial_last_group():

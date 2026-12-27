@@ -37,7 +37,7 @@ from torch import Tensor
 from torch.nn import functional as F
 
 from ..losses.generative_kd import skew_kl
-from ..util.batches import logits_of, run, to_device
+from ..util.batches import attention_mask_of, logits_of, run, to_device
 from ..util.device import resolve_device
 from ..util.validation import check_choice
 
@@ -194,8 +194,17 @@ def quantize_student(
     """Replace linear modules in ``student`` with quantized versions.
 
     Returns a :class:`QuantizationReport` summarizing what was done.
+
+    Raises:
+        ValueError: If ``student`` is itself a linear layer: it cannot be replaced in place,
+            so wrap it in a container (``nn.Sequential(layer)``) and quantize that.
     """
     check_choice("scheme", scheme, Scheme)
+    if isinstance(student, nn.Linear) or (hasattr(student, "nf") and hasattr(student, "weight")):
+        raise ValueError(
+            f"student is itself a {type(student).__name__}, which cannot be replaced in place; "
+            f"wrap it (nn.Sequential(layer)) and quantize the wrapper"
+        )
     if scheme == "awq" and protect_fraction > 0.0:
         warnings.warn(
             "AWQ channel protection needs input-channel activation statistics, which a "
@@ -338,7 +347,8 @@ def qad_finetune(
         with torch.no_grad():
             t_logits = logits_of(run(teacher, batch))
         s_logits = logits_of(run(student, batch))
-        loss = skew_kl(s_logits, t_logits, alpha=skew_alpha)  # KL(p_s || a p_t + (1-a) p_s)
+        # KL(p_s || a p_t + (1-a) p_s) at every real position; padding does not count.
+        loss = skew_kl(s_logits, t_logits, alpha=skew_alpha, mask=attention_mask_of(batch))
         opt.zero_grad()
         loss.backward()
         opt.step()

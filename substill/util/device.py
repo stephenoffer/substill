@@ -54,15 +54,19 @@ def resolve_device(model: nn.Module, device: str | torch.device | None = None) -
 
 @contextmanager
 def eval_mode(*models: nn.Module) -> Iterator[None]:
-    """Put ``models`` in eval mode inside the block; restore each one's own mode after."""
-    modes = [m.training for m in models]
+    """Put ``models`` in eval mode inside the block; restore every submodule's own mode after.
+
+    Each submodule is restored to the mode it had, so a model in training with a frozen part
+    held in eval mode (a BatchNorm, a dropout) comes back exactly as it went in.
+    """
+    modes = {id(s): (s, s.training) for m in models for s in m.modules()}
     try:
         for m in models:
             m.eval()
         yield
     finally:
-        for m, was_training in zip(models, modes, strict=True):
-            m.train(was_training)
+        for s, was_training in modes.values():
+            s.training = was_training
 
 
 def accum_device(device: str | torch.device) -> torch.device:

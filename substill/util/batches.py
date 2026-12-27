@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import torch
 import torch.nn.functional as F
 from torch import Tensor
 
@@ -62,29 +63,54 @@ def logits_of(output) -> Tensor:
     raise TypeError(f"model output has no logits: {type(output).__name__}")
 
 
+def attention_mask_of(batch) -> Tensor | None:
+    """The attention mask of a mapping or tuple batch (see :func:`run`), or ``None``."""
+    if isinstance(batch, Mapping):
+        return batch.get("attention_mask")
+    if isinstance(batch, (tuple, list)):
+        return _tuple_mask(batch)
+    return None
+
+
+def next_token_mask(batch) -> Tensor | None:
+    """``(..., T - 1)`` booleans for ``logits[..., :-1, :]``: the position and the next are real.
+
+    The logits at a padding position predict from no real context, even where the next token is
+    real (the first token after left padding), so both ends of a pair must be real tokens.
+    ``None`` when the batch carries no attention mask.
+    """
+    mask = attention_mask_of(batch)
+    return None if mask is None else (mask[..., :-1] != 0) & (mask[..., 1:] != 0)
+
+
 def labels_of(batch) -> Tensor | None:
     """Next-token targets for a batch, with padding set to ``IGNORE_INDEX``.
 
     A dict's ``labels`` are used as given. Without them, ``input_ids`` are the targets, and
     positions the ``attention_mask`` marks as padding are ignored. A tuple's first item and a
-    bare tensor are token ids. Returns ``None`` when the batch holds no token ids.
+    bare tensor are token ids. A target whose previous position is padding is ignored too, as in
+    :func:`next_token_mask`. Returns ``None`` when the batch holds no token ids.
     """
+    mask = attention_mask_of(batch)
     if isinstance(batch, Mapping):
-        if "labels" in batch:
-            return batch["labels"]
-        ids = batch.get("input_ids")
-        if ids is None:
+        labels = batch.get("labels", batch.get("input_ids"))
+        if labels is None:
             return None
-        mask = batch.get("attention_mask")
-        return ids if mask is None else ids.masked_fill(mask == 0, IGNORE_INDEX)
-    if isinstance(batch, (tuple, list)):
+    elif isinstance(batch, (tuple, list)):
         if not batch or not isinstance(batch[0], Tensor):
             return None
-        mask = _tuple_mask(batch)
-        return batch[0] if mask is None else batch[0].masked_fill(mask == 0, IGNORE_INDEX)
-    if isinstance(batch, Tensor):
+        labels = batch[0]
+    elif isinstance(batch, Tensor):
         return batch
-    return None
+    else:
+        return None
+    if mask is None or mask.shape != labels.shape:
+        return labels
+    if not (isinstance(batch, Mapping) and "labels" in batch):
+        labels = labels.masked_fill(mask == 0, IGNORE_INDEX)
+    prev_pad = torch.zeros_like(mask, dtype=torch.bool)
+    prev_pad[..., 1:] = mask[..., :-1] == 0
+    return labels.masked_fill(prev_pad, IGNORE_INDEX)
 
 
 def shift_ce(logits: Tensor, labels: Tensor, ignore_index: int = IGNORE_INDEX) -> Tensor:
@@ -98,4 +124,13 @@ def shift_ce(logits: Tensor, labels: Tensor, ignore_index: int = IGNORE_INDEX) -
     )
 
 
-__all__ = ["IGNORE_INDEX", "labels_of", "logits_of", "run", "shift_ce", "to_device"]
+__all__ = [
+    "IGNORE_INDEX",
+    "attention_mask_of",
+    "labels_of",
+    "logits_of",
+    "next_token_mask",
+    "run",
+    "shift_ce",
+    "to_device",
+]

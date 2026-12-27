@@ -54,15 +54,19 @@ def quantize(lins, bits: int, group: int) -> None:
 
 
 def bits_per_weight(removed: float, bits: int | None, group: int, pruned: bool) -> dict:
-    """Storage per original weight: kept values with their scales, plus the mask as a bitmap.
+    """Storage per original weight: kept values, their groups' scales, and the mask as a bitmap.
 
-    ``pruned`` says whether the arm pruned at all: a dense model whose weights include a few
-    exact zeros stores no mask.
+    :func:`fake_quant` quantizes the original contiguous groups of ``group`` inputs, pruned
+    zeros included, so every group keeps its fp16 scale however few of its weights survive:
+    ``16 / group`` bits per original weight, not scaled by the kept share. ``pruned`` says
+    whether the arm pruned at all: a dense model whose weights include a few exact zeros
+    stores no mask. Non-eligible weights, padding and file overhead are not counted.
     """
-    value = 16.0 if bits is None else bits + 16 / group  # one fp16 scale per group
     kept = 1 - removed
+    values = kept * (16.0 if bits is None else bits)
+    scales = 0.0 if bits is None else 16 / group
     mask = 1.0 if pruned else 0.0
-    return {"values": kept * value, "mask": mask, "total": kept * value + mask}
+    return {"values": values, "scales": scales, "mask": mask, "total": values + scales + mask}
 
 
 def main():

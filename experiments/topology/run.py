@@ -44,7 +44,7 @@ from experiments.topology.criteria import (
     prune_weighted,
 )
 from scripts.junk.llm_dead import quality
-from scripts.junk.llm_weights import layer_inputs, linears
+from scripts.junk.llm_weights import layer_inputs, linears, per_layer_kwargs
 from scripts.junk.sweep import DEV, count, llm_setup
 from substill.compression.weight_prune import prune_weights
 
@@ -116,15 +116,17 @@ def prune_model(model, xs, kw, method, sparsity, sens, n=0, m=0):
     names = {mod: name for name, mod in model.named_modules()}
     dense = [x.clone() for x in xs] if method.startswith("dense") else None
     zeroed = added = 0
-    for layer in model.get_decoder().layers:
+    layers = model.get_decoder().layers
+    kws = per_layer_kwargs(kw, len(xs), len(layers))
+    for li, layer in enumerate(layers):
         lins = linears(layer)
         with MomentRecorder(lins) as rec:
             for b, x in enumerate(xs):
                 if dense is not None:  # the layer is still dense here: its output is the dense one
                     rec.capture = True
-                    dense[b] = _out(layer(dense[b], **kw))
+                    dense[b] = _out(layer(dense[b], **kws[b][li]))
                     rec.capture = False
-                layer(x, **kw)
+                layer(x, **kws[b][li])
         for i, lin in enumerate(lins):
             second, mean = rec.moments(i)
             rw = sens[names[lin]][0] if method.startswith("sensitive") else None
@@ -156,7 +158,7 @@ def prune_model(model, xs, kw, method, sparsity, sens, n=0, m=0):
                     added += lin.out_features
                 lin.bias.add_(delta.to(lin.bias.dtype))
         for b, x in enumerate(xs):  # the next layer sees this one pruned
-            xs[b] = _out(layer(x, **kw))
+            xs[b] = _out(layer(x, **kws[b][li]))
     return zeroed, added
 
 
