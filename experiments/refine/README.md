@@ -52,3 +52,20 @@ over the two: still above the rule's 1.5 points. On Llama all three runs are abo
 `gradual` runs; on Qwen the two replicates sit inside `gradual`'s range (above eight of its ten
 runs). Perplexity separates completely on both: 24.3–24.5 against 26.6–27.6, and 23.6–23.7
 against 25.2–25.4. The pass stands, at about +2 to +3 points of quality rather than +4 to +5.
+
+## Phase 2: other sparsities, and a third model family (`ref3-*`)
+
+The recipe is measured at 70% on two families. This checks that the per-layer budget still
+helps at 50% and 60% removed, and on Gemma-3-1B, whose layers alternate sliding-window and full
+attention. The Gemma run uses the fixed layer replay (each layer gets its own attention
+arguments; `scripts/junk/llm_weights.layer_inputs`) and splits each batch in two (`--accum 2`)
+to fit its 262k-token vocabulary. Each job runs `gradual` and `gradual-alloc`, same data order,
+each layer starting 20 points below its target.
+
+**Rules (fixed before the runs):**
+- Lower sparsities: on Qwen2.5-0.5B and Llama-3.2-1B at 50% and 60%, `gradual-alloc` beats
+  `gradual` from the same job by more than 1 point of quality averaged over the four pairs,
+  with lower WikiText-2 perplexity in every pair. (One run per pair; at 70% the gain was +2.4
+  averaged over the two models, and perplexity separated completely.)
+- Third family: on Gemma-3-1B at 70%, `gradual-alloc` beats `gradual` from the same job by more
+  than 1.5 points of quality, with lower perplexity.
