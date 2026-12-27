@@ -1,7 +1,7 @@
 {
  "model": "unsloth/gemma-3-1b-pt",
  "args": {
-  "out": "/mnt/local_storage/hf/junk-topo2-gemma3-1b.json",
+  "out": "/mnt/local_storage/hf/junk-topo2-gemma3-1b-r.json",
   "model": "unsloth/gemma-3-1b-pt",
   "seq": 2048,
   "calib": 128,
@@ -16,7 +16,8 @@
   "methods": [
    "substill",
    "dense-writers"
-  ]
+  ],
+  "spread": 0.1
  },
  "parameters": 999885952,
  "base": {
@@ -24,7 +25,7 @@
   "arc_easy": 0.733,
   "hellaswag": 0.548
  },
- "sensitivity_seconds": 5.139999984749011e-06,
+ "sensitivity_seconds": 4.950000004555477e-06,
  "runs": [
   {
    "method": "substill",
@@ -33,11 +34,12 @@
    "zeroed": 348880896,
    "bias_added": 0,
    "removed_fraction": 0.34892068970681966,
-   "quality": 0.7848911651728552,
-   "wikitext2_ppl": 15.304575168544293,
-   "arc_easy": 0.616,
-   "hellaswag": 0.497,
-   "seconds": 160.62149680000005
+   "layer_sparsity": null,
+   "quality": 0.8040973111395646,
+   "wikitext2_ppl": 15.14942290661191,
+   "arc_easy": 0.626,
+   "hellaswag": 0.502,
+   "seconds": 169.73270154100004
   },
   {
    "method": "dense-writers",
@@ -46,63 +48,68 @@
    "zeroed": 348880896,
    "bias_added": 0,
    "removed_fraction": 0.34892068970681966,
-   "quality": 0.6914212548015364,
-   "wikitext2_ppl": 17.968202382512217,
-   "arc_easy": 0.549,
-   "hellaswag": 0.491,
-   "seconds": 196.79316098899994
+   "layer_sparsity": null,
+   "quality": 0.7093469910371315,
+   "wikitext2_ppl": 17.42594697243541,
+   "arc_easy": 0.572,
+   "hellaswag": 0.482,
+   "seconds": 205.041849576
   },
   {
    "method": "substill",
    "sparsity": 0.6,
    "pattern": "unstructured",
-   "zeroed": 414296064,
+   "zeroed": 418559232,
    "bias_added": 0,
-   "removed_fraction": 0.4143433190268484,
-   "quality": 0.6005121638924455,
-   "wikitext2_ppl": 26.082675639409995,
+   "removed_fraction": 0.41860697328808955,
+   "layer_sparsity": null,
+   "quality": 0.5966709346991036,
+   "wikitext2_ppl": 25.674424004482006,
    "arc_easy": 0.515,
-   "hellaswag": 0.454,
-   "seconds": 162.17301199300005
+   "hellaswag": 0.451,
+   "seconds": 168.177298952
   },
   {
    "method": "dense-writers",
    "sparsity": 0.6,
    "pattern": "unstructured",
-   "zeroed": 414296064,
+   "zeroed": 417091584,
    "bias_added": 0,
-   "removed_fraction": 0.4143433190268484,
-   "quality": 0.4558258642765684,
-   "wikitext2_ppl": 36.025182048162335,
-   "arc_easy": 0.444,
-   "hellaswag": 0.412,
-   "seconds": 195.93700183199996
+   "removed_fraction": 0.41713915788667866,
+   "layer_sparsity": null,
+   "quality": 0.5006402048655569,
+   "wikitext2_ppl": 33.90953753339649,
+   "arc_easy": 0.458,
+   "hellaswag": 0.433,
+   "seconds": 205.0569855309999
   },
   {
    "method": "substill",
    "sparsity": 0.7,
    "pattern": "unstructured",
-   "zeroed": 485162496,
+   "zeroed": 488237568,
    "bias_added": 0,
-   "removed_fraction": 0.48521783412354613,
-   "quality": 0.34186939820742634,
-   "wikitext2_ppl": 70.02273601054884,
-   "arc_easy": 0.394,
-   "hellaswag": 0.373,
-   "seconds": 161.94663698
+   "removed_fraction": 0.4882932568693594,
+   "layer_sparsity": null,
+   "quality": 0.3495518565941101,
+   "wikitext2_ppl": 64.96244131740445,
+   "arc_easy": 0.385,
+   "hellaswag": 0.388,
+   "seconds": 168.20625182499998
   },
   {
    "method": "dense-writers",
    "sparsity": 0.7,
    "pattern": "unstructured",
-   "zeroed": 485162496,
+   "zeroed": 487159296,
    "bias_added": 0,
-   "removed_fraction": 0.48521783412354613,
-   "quality": 0.2791293213828424,
-   "wikitext2_ppl": 124.30986282587591,
-   "arc_easy": 0.357,
-   "hellaswag": 0.361,
-   "seconds": 198.93358924099994
+   "removed_fraction": 0.48721486188056773,
+   "layer_sparsity": null,
+   "quality": 0.2983354673495518,
+   "wikitext2_ppl": 111.96982547709956,
+   "arc_easy": 0.361,
+   "hellaswag": 0.372,
+   "seconds": 201.76600616099995
   },
   {
    "method": "substill",
@@ -111,11 +118,12 @@
    "zeroed": 348880896,
    "bias_added": 0,
    "removed_fraction": 0.34892068970681966,
-   "quality": 0.5749039692701664,
-   "wikitext2_ppl": 28.071128519918307,
-   "arc_easy": 0.504,
-   "hellaswag": 0.445,
-   "seconds": 172.53086716999996
+   "layer_sparsity": null,
+   "quality": 0.615877080665813,
+   "wikitext2_ppl": 26.1812465326189,
+   "arc_easy": 0.53,
+   "hellaswag": 0.451,
+   "seconds": 185.92675876800013
   },
   {
    "method": "dense-writers",
@@ -124,11 +132,12 @@
    "zeroed": 348880896,
    "bias_added": 0,
    "removed_fraction": 0.34892068970681966,
-   "quality": 0.4340588988476311,
-   "wikitext2_ppl": 40.3198319251077,
-   "arc_easy": 0.42,
-   "hellaswag": 0.419,
-   "seconds": 204.19047946399996
+   "layer_sparsity": null,
+   "quality": 0.4891165172855313,
+   "wikitext2_ppl": 35.92959243230433,
+   "arc_easy": 0.455,
+   "hellaswag": 0.427,
+   "seconds": 211.7154247609999
   }
  ],
  "after_restore": {
@@ -136,6 +145,6 @@
   "arc_easy": 0.733,
   "hellaswag": 0.548
  },
- "seconds": 1638.128161229,
+ "seconds": 1702.180800246,
  "device": "NVIDIA L40S"
 }

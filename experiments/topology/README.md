@@ -110,19 +110,24 @@ Quality kept, points against substill (WikiText-2 perplexity in brackets, substi
 | Llama-3.2-1B, 50% | 77.9% (17.2) | +3.7 (15.9) | +1.7 (19.2) | −6.6 (18.8) | −57.9 (265) | −42.2 (56.6) |
 | Llama-3.2-1B, 60% | 57.2% (31.6) | +5.0 (28.1) | −1.1 (47.3) | −5.5 (34.8) | −39.4 (370) | −35.9 (219) |
 | Llama-3.2-1B, 70% | 29.9% (112) | +0.9 (85.2) | +2.7 (121) | −6.8 (109) | −13.2 (769) | −17.1 (1,244) |
-| Gemma-3-1B, 50% | 78.5% (15.3) | −0.6 (14.9) | −0.5 (15.4) | −0.6 (15.8) | −39.3 (40.8) | −9.3 (18.0) |
-| Gemma-3-1B, 60% | 60.1% (26.1) | −1.9 (25.8) | −0.4 (26.3) | −0.4 (28.0) | −28.2 (88.8) | −14.5 (36.0) |
-| Gemma-3-1B, 70% | 34.2% (70.0) | +1.0 (61.0) | +6.5 (76.6) | +4.4 (79.0) | −11.8 (221) | −6.3 (124) |
+| Gemma-3-1B, 50% | 80.4% (15.1) | −1.2 (14.8) | −5.6 (15.2) | −2.6 (15.5) | −36.4 (38.5) | −9.5 (17.4) |
+| Gemma-3-1B, 60% | 59.7% (25.7) | −0.9 (24.0) | +2.7 (24.6) | −2.0 (25.7) | −28.2 (89.4) | −9.6 (33.9) |
+| Gemma-3-1B, 70% | 35.0% (65.0) | +1.7 (54.0) | +4.4 (59.3) | +1.7 (69.6) | −9.3 (208) | −5.1 (112) |
+
+The Gemma-3-1B rows are a rerun (2026-12-27): the first runs replayed layer 0's attention
+arguments in every layer, which is wrong for Gemma 3's alternating sliding-window and full
+attention. Each layer now replays its own, checked against the forward pass. No verdict below
+changes.
 
 **By the rule fixed in advance, nothing beats substill.** No method keeps more quality at all
 three sparsities on two of the three models without a loss beyond 1.5 points.
 
 - **Downstream sensitivity (idea 2) is the one real signal.** It lowers perplexity at every
-  cut on every model: 3–8% at 50%, up to 18% at 60% and 13–24% at 70%. On the benchmarks it
+  cut on every model: 2–8% at 50%, up to 18% at 60% and 13–24% at 70%. On the benchmarks it
   beats substill at all three cuts on Llama-3.2-1B, but loses 4.8 points on Qwen2.5-0.5B at
-  50% and 1.9 on Gemma-3-1B at 60%. The `global` control, which gives rows the same freedom
+  50% and 1.2 on Gemma-3-1B at 50%. The `global` control, which gives rows the same freedom
   without the signal, makes perplexity worse on Llama (47.3 against 31.6 at 60%), so the gain
-  is the downstream signal's, not the freedom's. Its benchmark wins at 70% (+6.5 to +10.7)
+  is the downstream signal's, not the freedom's. Its benchmark wins at 70% (+4.4 to +10.7)
   are on models that keep only 30–40% there.
 - **Weights on near-constant inputs (idea 1) are rare.** On each layer's own output the
   centered refit with a bias beats substill, as it must, but by about 1% (0.2–10% by layer,
@@ -159,15 +164,19 @@ Quality kept, points against substill (WikiText-2 perplexity):
 | Llama-3.2-1B, substill | 77.9% (17.2) | 57.2% (31.6) | 29.9% (112) | 19.7% (484) |
 | layer-sensitive | +3.3 (16.3) | +4.7 (31.2) | +4.6 (88.1) | −0.6 (286) |
 | layer-energy (control) | −6.0 (19.9) | −9.2 (55.2) | −4.9 (283) | −8.5 (4,175) |
-| Gemma-3-1B, substill | 78.5% (15.3) | 60.1% (26.1) | 34.2% (70.0) | 23.6% (184) |
-| layer-sensitive | +0.8 (15.0) | +0.6 (26.1) | +2.3 (71.2) | +0.8 (197) |
-| layer-energy (control) | −4.7 (16.2) | −2.8 (31.9) | +1.2 (80.3) | +1.2 (309) |
+| Gemma-3-1B, substill | 80.4% (15.1) | 59.7% (25.7) | 35.0% (65.0) | 24.1% (197) |
+| layer-sensitive | +0.5 (15.0) | +3.1 (24.6) | +3.8 (61.1) | +1.9 (169) |
+| layer-energy (control) | −4.9 (16.2) | +0.1 (29.3) | +3.2 (75.6) | +1.2 (266) |
+
+(Gemma-3-1B rerun on the fixed layer replay, as in phase 1; the first run gave +0.8, +0.6, +2.3
+and +0.8.)
 
 **`layer-sensitive` passes the rule fixed in advance**: more quality at 50, 60 and 70% on all
 three models, and no loss anywhere beyond 1.5 points (its one loss is −0.6, at 80% on
-Llama-3.2-1B, where perplexity still falls from 484 to 286). Perplexity is lower in 10 of
-12 cells and nearly halves at 70% on Qwen2.5-0.5B. The control loses almost everywhere, so
-the gain is the downstream signal's, not the reallocation's. The extra cost is one backward
+Llama-3.2-1B, where perplexity still falls from 484 to 286). Perplexity is lower in all 12
+cells and nearly halves at 70% on Qwen2.5-0.5B. The control loses at every cut on Qwen and
+Llama and raises perplexity in every cell, so the gain is the downstream signal's, not the
+reallocation's. The extra cost is one backward
 pass per calibration sequence (13 s on Llama-3.2-1B).
 
 What it chooses (Llama-3.2-1B at 70%): query and gate projections are cut hardest (78% and
