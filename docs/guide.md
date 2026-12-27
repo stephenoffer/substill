@@ -208,13 +208,15 @@ accuracy on ARC-Easy and HellaSwag:
 
 | Recipe | Qwen2.5-0.5B | Llama-3.2-1B |
 |---|---:|---:|
-| Prune to 70% once, then distill | 58–59% | 56% |
-| Prune while distilling, every layer 70% | 62–67% | 57–59% |
-| Prune while distilling, a budget per layer | **68.4%** | **62.4%** |
+| Prune to 70% once, then distill | 58.6% | 56.2% |
+| Prune while distilling, every layer 70% | 65.0% | 58.1% |
+| Prune while distilling, a budget per layer | **67.0%** | **60.9%** |
 
-The first two rows are two and ten runs on Qwen and two and seven on Llama (the second row
-averages 65.0% and 58.1%); the last is one run each so far. WikiText-2 perplexity falls with every row (Qwen 29.1–29.2, 26.6–27.6, 24.4;
-Llama 26.4, 25.2–25.4, 23.7).
+Each figure is a mean over runs: two, ten and three on Qwen (58.1–59.1%, 62.3–67.2%,
+66.2–68.4%), two, seven and three on Llama (56.1–56.2%, 57.4–58.9%, 59.4–62.4%); the last row's
+three runs use different orders of the training data. WikiText-2 perplexity falls with every
+row, and no two rows' ranges overlap (Qwen 29.1, 26.6–27.6, 24.3–24.5; Llama 26.4,
+25.2–25.4, 23.6–23.7).
 
 ## Vision (ResNet)
 

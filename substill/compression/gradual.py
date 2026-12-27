@@ -16,12 +16,12 @@ their gradients are masked and the optimizer's per-weight state for them is clea
 Measured (3,000 steps of forward-KL distillation to 70% of every decoder linear layer's
 weights removed, from 50%; the user guide has the setup): against pruning to 70% once and then
 distilling with the same steps, quality kept rose from 58.1-59.1% to 62.3-67.2% on
-Qwen2.5-0.5B and from 56.1-56.2% to 57.4-58.9% on Llama-3.2-1B (eight and six runs), with
-lower WikiText-2 perplexity on both. Giving each layer its own target from
-:func:`~substill.compression.allocation.layer_sparsities` (each layer starting 20 points below
-its own target) raised that further, to 68.4% (perplexity 24.4) and 62.4% (23.7), against
-63.0% (27.6) and 58.4% (25.3) for equal targets in the same jobs (one run each so far; equal
-targets average 65.0% and 58.1% over ten and seven runs).
+Qwen2.5-0.5B and from 56.1-56.2% to 57.4-58.9% on Llama-3.2-1B (two runs against ten, and
+two against seven), with lower WikiText-2 perplexity on both. Giving each layer its own target
+from :func:`~substill.compression.allocation.layer_sparsities` (each layer starting 20 points
+below its own target) raised the mean from 65.0% to 67.0% on Qwen2.5-0.5B and from 58.1% to
+60.9% on Llama-3.2-1B (three orders of the training data), with lower perplexity than every
+run with equal targets (24.3-24.5 against 26.6-27.6, and 23.6-23.7 against 25.2-25.4).
 
 Example::
 

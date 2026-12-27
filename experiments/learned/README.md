@@ -90,6 +90,8 @@ worse.
 layers, learned scores do learn a topology: the attention query matrices end 81–84% removed
 and the value matrices 50–52% (the gate projection 76–79%, down 64%). Quality 65.4%
 (perplexity 23.4) on Qwen2.5-0.5B and 60.9% (24.0) on Llama-3.2-1B, against `gradual`'s means
-of 65.0% and 58.1% (ten and seven runs): +0.4 and +2.8, so not on both models. Both lose to
-`gradual` with the per-layer budget of `experiments/refine` (68.4% and 62.4%), which gets
-the cross-layer allocation from one backward pass instead of 1,800 steps of learning.
+of 65.0% and 58.1% (ten and seven runs): +0.4 and +2.8, so not on both models. Against
+`gradual` with the per-layer budget of `experiments/refine` (means 67.0% and 60.9% over three
+data orders), it is 1.6 points lower on Qwen, though with lower perplexity (23.4 against
+24.3–24.5), and level on Llama: no better, while the budget takes one backward pass instead of
+1,800 steps of learning.

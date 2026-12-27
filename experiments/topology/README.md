@@ -216,9 +216,9 @@ gradual arms end with slightly more removed (70.0% against substill's 69.5%). Th
 on Qwen2.5-0.5B and within noise on Llama-3.2-1B, where perplexity still falls 4–6%. Rerunning
 `gradual` in another job (`experiments/organic/results/org1-*.json`) gave 64.7% and 57.7%:
 run-to-run noise of about 0.7 points on top of the benchmarks' own. Measured properly
-since (2026-12-27): eight runs of `gradual` on Qwen2.5-0.5B (three data orders and five
+since (2026-12-27): ten runs of `gradual` on Qwen2.5-0.5B (three data orders and seven
 repeats of the first in other experiments' jobs) span 62.3–67.2%, mean 65.0%, standard
-deviation about 1.5 points; six on Llama-3.2-1B span 57.4–58.9%, mean 58.1%, about 0.7. A
+deviation 1.6 points; seven on Llama-3.2-1B span 57.4–58.9%, mean 58.1%, 0.7. A
 1.5-point bar on one run is one standard deviation on Qwen. `gradual` still beats `oneshot`
 in every pairing (oneshot 58.1–59.1% on Qwen, 56.1–56.2% on Llama). Regrowth adds nothing
 reliable over gradual pruning alone; SquareHead's layer-wise loss adds nothing to `develop` or to `oneshot`.

@@ -9,9 +9,9 @@ perplexity in brackets, at 70% of every decoder linear layer's weights removed u
 
 ## The noise floor, measured late
 
-The same `gradual` recipe, run eight times on Qwen2.5-0.5B (three data orders and five repeats
-of one in other experiments' jobs), spans 62.3–67.2%, standard deviation about 1.5 points; six
-times on Llama-3.2-1B, 57.4–58.9%, about 0.7. Every rule's bar was 1.5 points on one run: one
+The same `gradual` recipe, run ten times on Qwen2.5-0.5B (three data orders and seven repeats
+of one in other experiments' jobs), spans 62.3–67.2%, standard deviation 1.6 points; seven
+times on Llama-3.2-1B, 57.4–58.9%, 0.7. Every rule's bar was 1.5 points on one run: one
 standard deviation on Qwen. Results within about 3 points on Qwen are not separable on one run.
 This was known only after most rules were fixed; from now on, rules ask for 3 points or
 replicates.
@@ -30,7 +30,7 @@ replicates.
 | Silent | Units that never fire | Yes | None exist (1 in 100,000+); the rare ones are the most important |
 | Consolidate | Hold important weights near the teacher | Yes | Monotonically worse with the pull (−1.9 to −9.3) |
 | Predictive | Low-rank prediction + sparse residual | Yes | Worse at every split (best −3.7) |
-| Replay | KL-prioritized revisiting | Yes (sampling bug caught by a test before the run) | −3.9; teacher-text arms rerunning |
+| Replay | KL-prioritized revisiting; the teacher's own text | Yes (sampling bug caught by a test; a length bug voided the first teacher-text run, fixed) | Every arm worse than C4: −3.9 prioritized, −4.3 teacher text, −2.4 half and half |
 
 ## Why cross-layer flexibility gave less than expected
 
@@ -58,26 +58,28 @@ replicates.
 | Synapses learning 100× faster | 65.4% and 56.7% against `gradual`'s means of 65.0% and 58.1%: fails, closed |
 | Learned scores comparable across layers | Learns a real topology (query matrices 81–84% removed, value 50–52%); 65.4% and 60.9%: fails on Qwen, closed |
 | Wider per-layer budget, one-shot (±0.25) | +5.7 to +9.7 on 3 of 6 cuts, no loss beyond noise: misses the 4-of-6 bar |
-| Library gradual + per-layer budget (`experiments/refine`) | **68.4% and 62.4%**, above all seventeen `gradual` runs: passes |
-| Replay with the teacher's own text | First run void (the teacher wrote 2,080-token padded rows); rerunning |
+| Library gradual + per-layer budget (`experiments/refine`) | **68.4% and 62.4%**, above all seventeen `gradual` runs: passes. Over three data orders: **67.0% and 60.9%**, +2.0 and +2.8 over `gradual`'s means, perplexity lower in every run |
+| Replay with the teacher's own text | First run void (2,080-token padded rows); rerun 62.3%, and 64.2% half and half, against C4's 66.6%: fails, closed |
 
 ## Verdict
 
 Cross-layer flexibility does pay, in one specific form: **where** the cut goes, not **how** the
 remaining weights are wired. A per-layer budget from one backward pass, used as the targets
-of gradual pruning during distillation, is the best recipe found: at 70% removed, 68.4% of
-Qwen2.5-0.5B's quality and 62.4% of Llama-3.2-1B's, against 58–59% and 56% for substill's
-original prune-then-distill. Both pieces are now in the library
+of gradual pruning during distillation, is the best recipe found: at 70% removed, on average
+over three orders of the training data, 67.0% of Qwen2.5-0.5B's quality and 60.9% of
+Llama-3.2-1B's, against 58.6% and 56.2% for substill's original prune-then-distill and 65.0%
+and 58.1% for gradual pruning with every layer equal. The first run of it (68.4% and 62.4%)
+was the luckiest of three. Both pieces are now in the library
 (`substill.compression.allocation`, `substill.compression.gradual`), opt-in, with
 `prune_weights` unchanged.
 
 What does not pay, on this evidence: new wiring between layers (synapses), learning the mask by
-gradient descent (it finds an allocation, but a worse one than one backward pass gives),
-holding weights near the teacher, low-rank plus sparse, and loss-prioritized data.
+gradient descent (it finds an allocation, but no better than one backward pass gives: 1.6
+points lower on Qwen, level on Llama, one run each), holding weights near the teacher,
+low-rank plus sparse, loss-prioritized data, and distilling on the teacher's own text.
 
 Worth pursuing next, in order:
-1. Replicates of the winner (running), then the same recipe at 50% and 60% and on a third
-   model family.
+1. The same recipe at 50% and 60%, and on a third model family (the replicates are done).
 2. Its bit budget: at equal storage, 4-bit quantization beats 70% pruning, and 30–50% pruning
    plus 4 bits is the frontier (`experiments/quantal`). The per-layer budget may move that
    frontier; untested.
