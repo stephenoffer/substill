@@ -4,6 +4,15 @@
 
 ### Added
 
+- `substill.compression.allocation`: a pruning budget per layer from the loss. `OutputSensitivity`
+  records the loss gradient at every layer output, `loss_saliency` estimates what zeroing each
+  weight costs, and `layer_sparsities` sets one threshold for the whole model, each layer within
+  0.1 of the target.
+- `substill.compression.gradual.GradualPruner`: prune during training on a cubic schedule, by the
+  signal each weight carries on the training batches; cut weights stay at zero, optimizer state
+  included. With per-layer budgets, at 70% removed after 3,000 distillation steps, Qwen2.5-0.5B
+  keeps 68.4% of its quality and Llama-3.2-1B 62.4%, against 58–59% and 56% for prune once, then
+  distill ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
 - `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
   most steps skip rebuilding them. `V` still gets every step's exact gradient.
 - A comparison page, [docs/comparison.md](docs/comparison.md).

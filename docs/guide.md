@@ -163,6 +163,59 @@ time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the 
 loop; on fourteen LLMs, two of them mixture-of-experts, it removes 8–34% of all parameters with quality within 1% and no training
 ([results](junk.md#single-weights)).
 
+### Removing more: a budget per layer, cut during training
+
+To go further than the free 8–34%, two changes beat pruning once and then distilling.
+
+- **Give each layer its own share.** Layers differ in how much the loss depends on them.
+  `OutputSensitivity` records the loss gradient at every output of every layer over a few
+  backward passes of the original model, `loss_saliency` turns it into the estimated cost of
+  zeroing each weight, and `layer_sparsities` sets one threshold for the whole model, keeping
+  every layer within 0.1 of the overall target.
+- **Cut while you distill.** Prune 20 points short of each layer's target, then let
+  `GradualPruner` take the rest during training, a little at a time on a cubic schedule, by
+  the signal each weight carries on the training batches. Cut weights stay at zero.
+
+```python
+import torch
+from substill.compression.allocation import OutputSensitivity, layer_sparsities, loss_saliency
+from substill.compression.gradual import GradualPruner
+
+linears = [m for layer in model.model.layers for m in layer.modules()
+           if isinstance(m, torch.nn.Linear)]
+model.requires_grad_(False)  # gradients reach the outputs through the input embeddings
+model.get_input_embeddings().register_forward_hook(lambda m, a, out: out.requires_grad_())
+with OutputSensitivity(linears) as rec:
+    for ids in calibration_sequences[:32]:  # one sequence per backward pass
+        model(ids[None], labels=ids[None]).loss.backward()
+saliency = [loss_saliency(lin.weight, rec.sensitivity(i), rec.input_energy(i))
+            for i, lin in enumerate(linears)]
+targets = layer_sparsities(saliency, target=0.7)
+
+# prune each layer to target - 0.2 with prune_weights (the loop above), then distill:
+pruner = GradualPruner(linears, targets, steps=3000, start=[t - 0.2 for t in targets])
+for batch in train_batches:
+    distillation_loss(teacher, model, batch).backward()
+    optimizer.step()
+    optimizer.zero_grad()
+    pruner.step(optimizer)
+pruner.remove()
+```
+
+At 70% of every decoder linear layer's weights removed, with 3,000 steps of distillation (4 ×
+1,024 C4 tokens, forward KL) and quality measured as the share of the original's above-chance
+accuracy on ARC-Easy and HellaSwag:
+
+| Recipe | Qwen2.5-0.5B | Llama-3.2-1B |
+|---|---:|---:|
+| Prune to 70% once, then distill | 58–59% | 56% |
+| Prune while distilling, every layer 70% | 62–67% | 57–59% |
+| Prune while distilling, a budget per layer | **68.4%** | **62.4%** |
+
+The first two rows are two and ten runs on Qwen and two and seven on Llama (the second row
+averages 65.0% and 58.1%); the last is one run each so far. WikiText-2 perplexity falls with every row (Qwen 29.1–29.2, 26.6–27.6, 24.4;
+Llama 26.4, 25.2–25.4, 23.7).
+
 ## Vision (ResNet)
 
 `substill.vision` applies the same activation-subspace idea to convolutional classifiers.
