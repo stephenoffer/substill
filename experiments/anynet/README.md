@@ -149,3 +149,13 @@ token and position embeddings, Swin's relative position tables, OLMoE's routers 
    after refine's first runs and changes the starting cut slightly. The API reproduces the
    recipe's mechanics and perplexity; the benchmark number did not reproduce within the range
    set before the run.
+
+**API reproduction over three data orders (rule written 2026-12-28, before the runs).** Rule 5
+was one run, and one point of accuracy is 3.4 points of quality on this model. Two more runs of
+the same call (`any-qwen-kd-s1`, `-s2`: `--seed 1` and `--seed 2`, the same data orders as
+refine's `ref2-q05-s1` and `-s2`) decide what the guide may say. The one-call API reproduces
+the recipe if its mean quality over the three orders is at least 65.0% (refine's `gradual-alloc`
+mean over the same orders, 67.0%, less 2 points) and its WikiText-2 perplexity is at most 24.6
+in every run (refine's range is 24.3–24.5). Otherwise the guide says the API reproduces the
+recipe's cuts, loss and perplexity but not its benchmark number, and the refit guard (9dcb0ff,
+the one code difference) is tested next.
