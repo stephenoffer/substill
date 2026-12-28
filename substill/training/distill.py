@@ -123,7 +123,9 @@ def distill(
         Training length, AdamW learning rate (warm-up, then cosine decay) and gradient-norm
         clip (``None`` or 0 disables it).
     optimizer
-        Your own optimizer, used as is (no learning-rate schedule is added).
+        Your own optimizer, used as is (no learning-rate schedule is added). The feature
+        loss builds its projectors on the first forward; they are then added to this
+        optimizer as a new parameter group at ``lr``, with the optimizer's other defaults.
     rank_controller, rank_anneal
         A differentiable rank controller whose budget penalty joins the loss; its gate
         temperature is annealed by ``rank_anneal`` every evaluation interval.
@@ -141,7 +143,12 @@ def distill(
         only.
 
     Two non-finite losses in a row end training early; a single one halves the learning
-    rate and skips the step. Every event is recorded in ``result.history``.
+    rate and skips the step. Every event is recorded in ``result.history``. A finite loss
+    whose gradient is not finite raises ``FloatingPointError`` naming the step, before any
+    update from it.
+
+    The feature loss, like the KD and task losses, leaves out padding: only positions the
+    batch's ``attention_mask`` marks as real enter it.
     """
     if reabsorb_every_steps and not hasattr(getattr(student, "transformer", None), "wte"):
         raise ValueError(
@@ -222,9 +229,9 @@ def distill(
         task, sub, kd = _step_losses(
             teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device
         )
-        if own_optimizer:
-            # F_ASDLoss builds each projector on its first forward; train it from that step.
-            _adopt_new_params(optimizer, scheduler, loss_fn, lr)
+        # F_ASDLoss builds each projector on its first forward; train it from that step, in
+        # a caller's optimizer too, or the fold bakes its random init into the bases.
+        _adopt_new_params(optimizer, scheduler, loss_fn, lr)
         total = alpha * task + beta * sub + delta * kd
         budget_loss = None
         if rank_controller is not None:  # DDR: the global parameter budget on the gates
@@ -261,11 +268,16 @@ def distill(
 
         optimizer.zero_grad()
         total.backward()
-        if grad_clip is not None and grad_clip > 0.0:
-            torch.nn.utils.clip_grad_norm_(
-                [p for p in student.parameters() if p.requires_grad]
-                + [p for p in loss_fn.parameters() if p.requires_grad],
-                grad_clip,
+        # With clipping off, an infinite bound measures the norm and leaves the gradient as is.
+        grad_norm = torch.nn.utils.clip_grad_norm_(
+            [p for p in student.parameters() if p.requires_grad]
+            + [p for p in loss_fn.parameters() if p.requires_grad],
+            grad_clip if grad_clip is not None and grad_clip > 0.0 else math.inf,
+        )
+        if not torch.isfinite(grad_norm):
+            raise FloatingPointError(
+                f"step {step}: the loss is finite ({float(total.detach()):.4g}) but its "
+                f"gradient norm is {float(grad_norm)}; no update was applied at this step"
             )
         optimizer.step()
         if scheduler is not None:
@@ -404,15 +416,21 @@ def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, tempe
         mask=mask,
         temperature=temperature,
     )
-    sub = loss_fn(dict(s_hiddens.items()), dict(t_hiddens.items()), step_frac=frac)
+    # Features are per position, so a position counts when its own token is real.
+    sub = loss_fn(
+        dict(s_hiddens.items()),
+        dict(t_hiddens.items()),
+        step_frac=frac,
+        mask=attention_mask_of(batch),
+    )
     return task, sub, kd
 
 
 def _adamw_warmup_cosine(params, lr: float, total_steps: int):
     """AdamW with a short linear warm-up, then cosine decay to zero.
 
-    Doubles as a soft re-warm-up after re-absorption, which resets ``state["step"]`` for
-    the rotated parameters mid-training.
+    The schedule follows the global step only. Re-absorption resets Adam's ``state["step"]``
+    for the rotated parameters, which restarts their bias correction but not this warm-up.
     """
     optimizer = torch.optim.AdamW(params, lr=lr)
     warmup = min(50, max(1, total_steps // 20))
@@ -501,7 +519,10 @@ def _maybe_generate_and_push(student, prompts, replay, max_new_tokens, device):
 
 
 def _adopt_new_params(optimizer, scheduler, module: nn.Module, lr: float) -> None:
-    """Add parameters ``module`` created since the optimizer was built, on the same schedule."""
+    """Add parameters ``module`` created since the optimizer was built, at ``lr``.
+
+    With distill's own ``scheduler`` they follow its schedule; a caller's optimizer has none.
+    """
     known = {id(p) for group in optimizer.param_groups for p in group["params"]}
     new = [p for p in module.parameters() if p.requires_grad and id(p) not in known]
     if not new:

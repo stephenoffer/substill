@@ -66,8 +66,9 @@ Two properties do hold in both arms:
 1. It never linearizes. The gradient ``dL/dV`` is accumulated from every layer that reads
    or writes the residual stream, so a direction layer 3 needs is paid for by layer 3.
 2. It folds. `fold()` returns a plain model of the teacher's class whose weights are
-   ``V^T W V (+ D)``, bit-identical in function to the restricted module
-   (`tests/compression/test_restricted.py`), so inference carries zero overhead.
+   ``V^T W V (+ D)``, the same function as the restricted module up to float rounding (the
+   logits agree to 1e-4 in `tests/compression/test_restricted.py`), so inference carries zero
+   overhead.
 
 Two structural preconditions the map makes on the teacher, both enforced rather than assumed
 (`tests/compression/test_lrd_soundness.py`):
@@ -164,7 +165,7 @@ def qr_retract(A: Tensor) -> Tensor:
 
 
 class StiefelAdamV(torch.optim.Optimizer):
-    """Adam on the Riemannian gradient of a Stiefel parameter, with a QR retraction.
+    """Adam on the Riemannian gradient of a Stiefel parameter, with a polar retraction.
 
     `substill.training.stiefel_optim.StiefelAdam` uses Cayley + Adafactor row/col statistics,
     which is the right choice when a model carries dozens of bases. Here there is exactly
@@ -779,9 +780,9 @@ class RestrictedLlama(nn.Module):
         carry it far away and the restriction merely supply a good starting point? Report it;
         do not assume it.
         """
-        base = self._restriction(detach=True)
         if not self.free:
             return 0.0
+        base = self._restriction(detach=True)
         num = sum(float(self.D[self._key(n)].pow(2).sum()) for n in base)
         den = sum(float(w.pow(2).sum()) for w in base.values())
         return (num / max(den, 1e-12)) ** 0.5
@@ -789,11 +790,11 @@ class RestrictedLlama(nn.Module):
     # -- amortized refresh --------------------------------------------------
     @torch.no_grad()
     def load_student_residual(self, student, V: Tensor) -> None:
-        """Set ``V`` and choose ``D`` so this module *equals* ``student`` exactly.
+        """Set ``V`` and choose ``D`` so this module computes the same function as ``student``.
 
         With ``D = W_student - V^T W_T V`` (per weight), the restricted module reproduces
-        ``student`` bit-for-bit, but now expressed in the ``(V, D)`` coordinates. A gradient
-        step on ``V`` from here therefore starts at the student the cheap loop has trained,
+        ``student`` up to float rounding, but now expressed in the ``(V, D)`` coordinates. A
+        gradient step on ``V`` from here therefore starts at the student the cheap loop has trained,
         not at a stale checkpoint -- so the projection is refined *around the current
         weights*, and everything the Euclidean loop learned is preserved inside ``D``.
 

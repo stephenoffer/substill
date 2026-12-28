@@ -31,6 +31,8 @@ A drop-in replacement for ``LayerNorm`` / ``RMSNorm`` in the student.
 
 from __future__ import annotations
 
+import warnings
+
 import torch
 import torch.nn as nn
 from torch import Tensor
@@ -69,8 +71,6 @@ class RRNorm(nn.Module):
     init_scale : float
         Initial value for ``c`` (calibration sets this to RMS_S/RMS_T; default 1.0).
     """
-
-    is_stiefel_q: bool = True  # marker so the Stiefel optimizer can find Q params
 
     def __init__(
         self,
@@ -168,9 +168,12 @@ def replace_layernorm_with_rrnorm(
     ``ln_f`` — tied to ``lm_head``) are left as plain ``nn.LayerNorm``.
 
     ``skip_paths``: optional list of dotted module paths to skip explicitly.
+
+    Warns when ``skip_unfoldable`` left any norm in place: a pretrained teacher's norms all
+    carry gains, so without the fold every one of them is skipped and nothing is replaced.
     """
     skip_set = set(skip_paths or [])
-    n_replaced = 0
+    n_replaced = n_unfolded = 0
     for parent_name, parent in list(module.named_modules()):
         for child_name, child in list(parent.named_children()):
             full_path = f"{parent_name}.{child_name}" if parent_name else child_name
@@ -185,7 +188,8 @@ def replace_layernorm_with_rrnorm(
                 if int(child.normalized_shape[0]) != d_model:
                     continue
                 if skip_unfoldable and not _looks_unit_affine(child):
-                    # γ/β not folded — silently dropping would corrupt the model.
+                    # γ/β not folded — dropping them would corrupt the model.
+                    n_unfolded += 1
                     continue
                 new = RRNorm(
                     d_model,
@@ -198,6 +202,7 @@ def replace_layernorm_with_rrnorm(
                 n_replaced += 1
             elif _looks_like_rmsnorm(child) and _rmsnorm_dim(child) == d_model:
                 if skip_unfoldable and not _looks_unit_affine(child):
+                    n_unfolded += 1
                     continue
                 new = RRNorm(
                     d_model,
@@ -208,6 +213,15 @@ def replace_layernorm_with_rrnorm(
                 ).to(device=device, dtype=dtype)
                 setattr(parent, child_name, new)
                 n_replaced += 1
+    if n_unfolded:
+        warnings.warn(
+            f"replace_layernorm_with_rrnorm left {n_unfolded} norm(s) of width {d_model} in "
+            f"place because their gains are not 1 (or biases not 0); replacing them would drop "
+            f"those parameters. Fold the gains into the adjacent linears first "
+            f"(substill.profiling.gamma_fold). Replaced {n_replaced}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     return n_replaced
 
 

@@ -97,5 +97,5 @@ def test_streaming_pca_backends_agree_on_data_with_a_non_zero_mean():
 
 
 def test_streaming_pca_warns_that_power_iter_does_nothing():
-    with pytest.warns(UserWarning, match="power_iter"):
+    with pytest.warns(DeprecationWarning, match="power_iter"):
         StreamingPCA(channels=8, k=2, backend="randomized", power_iter=2)

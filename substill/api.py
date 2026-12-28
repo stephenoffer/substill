@@ -6,6 +6,7 @@ states, and :class:`F_ASDLoss` plugs into the user's training loop.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import pickle
 import warnings
@@ -197,26 +198,46 @@ def profile(
     ----------
     rank_tol
         Max acceptable KL between unpatched and patched teacher for a
-        branch's chosen ``k``.
+        branch's chosen ``k``. At least 0.
     token_weighting
         One of ``"uniform"``, ``"entropy"``, ``"disagreement"``,
         ``"completion"``. Applied only to the behavioral-rank scoring
         step; PCA accumulation is always uniform across tokens. The last two need
         inputs ``profile`` doesn't have, so they warn and weight tokens uniformly.
+    variance_threshold
+        Fraction of variance, in ``(0, 1]``, that ``variance_rank`` holds.
+    max_rank
+        Cap on the behavioral rank, at least 1. ``None`` means the branch's width.
     pca_backend
-        Kept for compatibility. The profile always computes the exact covariance from the
-        streamed sums (``"auto"`` and ``"exact"`` are silent; other values warn). For a
-        randomized or online estimate, feed :class:`substill.StreamingPCA` directly.
+        Deprecated and ignored. The profile always computes the exact covariance from the
+        streamed sums (``"auto"`` and ``"exact"`` are silent; other values raise a
+        ``DeprecationWarning``). For a randomized or online estimate, feed
+        :class:`substill.StreamingPCA` directly.
     n_calib_batches
-        Max batches to consume from ``dataloader`` for PCA. ``None``
+        Max batches to consume from ``dataloader`` for PCA, at least 1. ``None``
         means use all.
     behavioral_calib_batches
-        Max batches used for the rank-picking forward passes. Smaller
+        Max batches used for the rank-picking forward passes, at least 1. Smaller
         than ``n_calib_batches`` is fine; default takes up to 8.
+
+    Raises:
+        ValueError: If an option is out of range, or a branch collected no activations
+            (its module never ran on the calibration data).
     """
     check_choice("mode", mode, Mode)
     check_choice("search", search, Search)
     check_choice("pca_backend", pca_backend, PCABackend)
+    for name, value in (
+        ("n_calib_batches", n_calib_batches),
+        ("behavioral_calib_batches", behavioral_calib_batches),
+        ("max_rank", max_rank),
+    ):
+        if value is not None and value < 1:
+            raise ValueError(f"{name} must be at least 1 (or None); got {value!r}")
+    if not 0 < variance_threshold <= 1:
+        raise ValueError(f"variance_threshold must be in (0, 1]; got {variance_threshold!r}")
+    if not rank_tol >= 0:
+        raise ValueError(f"rank_tol must be >= 0; got {rank_tol!r}")
     if token_weighting is not None:
         check_choice("token_weighting", token_weighting, WeightMethod)
     if token_weighting in ("disagreement", "completion"):
@@ -230,9 +251,10 @@ def profile(
     with eval_mode(model):  # measuring only: the caller's model keeps its mode
         if pca_backend not in ("auto", "exact"):
             warnings.warn(
-                f"profile() computes the exact covariance; pca_backend={pca_backend!r} is "
-                f"ignored. Use substill.StreamingPCA for streaming estimates.",
-                UserWarning,
+                f"profile(pca_backend=...) is deprecated and ignored: profile() computes the "
+                f"exact covariance, not {pca_backend!r}. Use substill.StreamingPCA for "
+                f"streaming estimates.",
+                DeprecationWarning,
                 stacklevel=2,
             )
         if branches is None:
@@ -258,6 +280,15 @@ def profile(
         # PCA accumulation pass.
         engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
         accumulators = engine.run(itertools.chain(head, tail), device=device)
+        empty = [
+            s.name for s in branches if s.name not in accumulators or not accumulators[s.name].n
+        ]
+        if empty:
+            raise ValueError(
+                f"branches {empty} collected no activations: the module never ran on the "
+                f"calibration data, the hooked input or output was not a tensor, or every "
+                f"token was padding"
+            )
 
         # Optional per-batch token weights for the rank scoring, from one teacher pass.
         weight_list: list[Tensor | None] | None = None
@@ -278,9 +309,7 @@ def profile(
 
         branch_profiles: list[BranchProfile] = []
         for spec in branches:
-            acc = accumulators.get(spec.name)
-            if acc is None:
-                continue
+            acc = accumulators[spec.name]
             C = acc.num_channels
             # The accumulator holds the exact streamed covariance; decompose it directly.
             cov = acc.finalize().to(device).float()
@@ -350,33 +379,27 @@ def capture(
     """Context manager that hooks ``model`` at the profile's branches.
 
     A branch is captured on the side it was profiled on. A branch that is a slice of a fused
-    projection (GPT-2's ``c_attn`` q/k/v) takes its slice from ``model``'s own layout, so a
-    narrower student captures its own widths rather than the teacher's.
-
-    Raises:
-        ValueError: If a sliced branch has no counterpart in ``model``'s layout.
+    projection autodetection knows (GPT-2's ``c_attn`` q/k/v) takes its slice from ``model``'s
+    own layout, so a narrower student captures its own widths rather than the teacher's. Any
+    other slice, such as one from a ``BranchSpec`` you passed to :func:`profile`, is captured
+    at its profiled offsets.
     """
     own: dict[str, BranchSpec] = {}
     if any(b.slice is not None for b in profile.branches):
-        mode = profile.meta.get("mode", "branch")
-        own = {s.name: s for s in autodetect_branches(model, mode=mode)}
+        # A model autodetection doesn't know keeps every slice at its profiled offsets.
+        with contextlib.suppress(NotImplementedError):
+            mode = profile.meta.get("mode", "branch")
+            own = {s.name: s for s in autodetect_branches(model, mode=mode)}
     specs = []
     for b in profile.branches:
-        piece = b.slice
-        if piece is not None:
-            mine = own.get(b.name)
-            if mine is None or mine.slice is None:
-                raise ValueError(
-                    f"branch {b.name!r} is a slice of {b.module_path}, but "
-                    f"{type(model).__name__} has no such sliced branch to capture"
-                )
-            piece = mine.slice
+        mine = own.get(b.name)
+        fused = mine is not None and mine.slice is not None and mine.module_path == b.module_path
         specs.append(
             BranchSpec(
                 name=b.name,
                 module_path=b.module_path,
                 kind=b.kind,  # type: ignore[arg-type]
-                slice=piece,
+                slice=mine.slice if b.slice is not None and fused else b.slice,
                 hook_point=b.hook_point,  # type: ignore[arg-type]
             )
         )

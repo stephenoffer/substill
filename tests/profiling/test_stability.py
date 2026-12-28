@@ -100,3 +100,42 @@ def test_bootstrap_principal_angles_smoke():
     assert 0.0 <= stats.median_angle_deg <= 90.0
     assert stats.median_angle_deg <= stats.p90_angle_deg <= stats.max_angle_deg
     assert stats.n_pairs == 3  # C(3, 2) = 3 pairs
+
+
+class _PaddedTokens(torch.utils.data.Dataset):
+    """Hugging Face style dict items whose last three positions are padding."""
+
+    def __init__(self, n=8, T=8):
+        g = torch.Generator().manual_seed(0)
+        self.ids = torch.randint(5, 60, (n, T), generator=g)
+        self.mask = torch.ones(n, T, dtype=torch.long)
+        self.mask[:, -3:] = 0
+
+    def __len__(self):
+        return len(self.ids)
+
+    def __getitem__(self, i):
+        return {"input_ids": self.ids[i], "attention_mask": self.mask[i]}
+
+
+def test_bootstrap_principal_angles_takes_hugging_face_dict_batches():
+    from tests.helpers import tiny_gpt2
+
+    torch.manual_seed(0)
+    model = tiny_gpt2(n_layer=1).eval()
+    out = bootstrap_principal_angles(
+        model, _PaddedTokens(), ["transformer.h.0.mlp.c_fc"], n_boot=2, batch_size=4, num_workers=0
+    )
+    assert out["transformer.h.0.mlp.c_fc"].n_pairs == 1
+
+
+def test_layer_capture_leaves_padding_out():
+    from substill.profiling.activation_capture import ActivationCaptureEngine
+    from tests.helpers import tiny_gpt2
+
+    torch.manual_seed(0)
+    model = tiny_gpt2(n_layer=1).eval()
+    data = _PaddedTokens(n=2)
+    engine = ActivationCaptureEngine(model, ["transformer.h.0.mlp.c_fc"])
+    acc = engine.run([(data.ids, data.mask)])["transformer.h.0.mlp.c_fc"]
+    assert acc.n == int(data.mask.sum())  # 10 real tokens, not 16

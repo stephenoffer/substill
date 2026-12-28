@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 
+import pytest
 import torch
 
 from tests.helpers import tiny_gpt2
@@ -42,9 +43,20 @@ def test_distill_driver_runs_end_to_end():
     assert len(step_entries) == 4
 
 
-def test_distill_lr_schedule_warmup_then_decay():
+def test_distill_lr_schedule_warmup_then_decay(monkeypatch):
     """Lock the M1 LR-scheduler change in: lr ramps up during warmup, then
     decays toward zero by the end of training."""
+    from substill.training import distill as driver
+
+    lrs = []  # the learning rate each optimizer step runs at
+    real = driver._adamw_warmup_cosine
+
+    def recording(*a, **k):
+        opt, sched = real(*a, **k)
+        opt.register_step_pre_hook(lambda o, _a, _k: lrs.append(o.param_groups[0]["lr"]))
+        return opt, sched
+
+    monkeypatch.setattr(driver, "_adamw_warmup_cosine", recording)
     teacher = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
     student = _toy_gpt2(n_layer=2, n_embd=16, n_head=2)
 
@@ -68,12 +80,105 @@ def test_distill_lr_schedule_warmup_then_decay():
         total_steps=total_steps,
         lr=base_lr,
     )
-    # Walk the history for the recorded step trace; the scheduler should have
-    # ramped LR through the warmup and decayed it toward 0 by the end.
-    # We don't log LR per step, so the indirect check is that training ran
-    # (scheduler.step() did not raise) and the model is still finite.
     p = next(result.student.parameters())
     assert torch.isfinite(p).all()
+    assert len(lrs) == total_steps
+    peak = lrs.index(max(lrs))
+    assert peak > 0, lrs  # a warm-up, not a start at the peak
+    assert all(a < b for a, b in zip(lrs[:peak], lrs[1 : peak + 1], strict=True)), lrs
+    assert lrs[peak] == pytest.approx(base_lr)
+    assert all(a >= b for a, b in zip(lrs[peak:], lrs[peak + 1 :], strict=False)), lrs
+    assert lrs[-1] < 0.01 * base_lr, lrs  # decayed toward zero
+
+
+def test_padding_does_not_enter_the_feature_loss():
+    """A right-padded batch scores the same task, KD and feature losses as the batch unpadded."""
+    import copy
+
+    import substill
+
+    teacher, student = _toy_gpt2(), _toy_gpt2()
+    for m in student.modules():  # distill trains in train mode: dropout would differ by shape
+        if isinstance(m, torch.nn.Dropout):
+            m.p = 0.0
+    torch.manual_seed(0)
+    tokens = torch.randint(5, 30, (2, 8))
+    plain = [{"input_ids": tokens}]
+    padded = [
+        {
+            "input_ids": torch.cat([tokens, torch.zeros(2, 4, dtype=torch.long)], dim=1),
+            "attention_mask": torch.cat(
+                [torch.ones(2, 8, dtype=torch.long), torch.zeros(2, 4, dtype=torch.long)], dim=1
+            ),
+        }
+    ]
+    prof = substill.profile(teacher, plain)
+    for objective in ("gram", "cka", "procrustes"):
+        first = []
+        for loader in (plain, padded):
+            torch.manual_seed(1)  # the projector is drawn on the first forward
+            result = substill.distill(
+                teacher,
+                copy.deepcopy(student),
+                loader,
+                profile=prof,
+                loss_objective=objective,
+                total_steps=1,
+                log_every=0,
+            )
+            first.append(result.history[0])  # scored before the update
+        for key in ("task_loss", "kd_loss", "sub_loss"):
+            assert first[1][key] == pytest.approx(first[0][key], rel=1e-5), (objective, key)
+
+
+def test_a_callers_optimizer_trains_the_projectors(monkeypatch):
+    """With ``optimizer=``, the projectors made on the first forward must be trained too.
+
+    Untrained, they keep their random init and the fold writes that rotation into the bases.
+    """
+    import substill
+    from substill.training import distill as driver
+
+    made = []  # (projector, its weight when made)
+
+    class Recording(driver.F_ASDLoss):
+        def _make_projector(self, in_dim, out_dim):
+            layer = super()._make_projector(in_dim, out_dim)
+            made.append((layer, layer.weight.detach().clone()))
+            return layer
+
+    monkeypatch.setattr(driver, "F_ASDLoss", Recording)
+    teacher, student, loader = _pair_and_loader()
+    opt = torch.optim.AdamW(student.parameters(), lr=1e-3)
+    substill.distill(
+        teacher,
+        student,
+        loader,
+        optimizer=opt,
+        loss_objective="cka",
+        total_steps=4,
+        lr=1e-3,
+        fold_after_frac=2.0,  # never fold: the projectors stay in use
+        log_every=0,
+    )
+    assert made
+    known = {id(p) for g in opt.param_groups for p in g["params"]}
+    for layer, init in made:
+        assert all(id(p) in known for p in layer.parameters())
+        assert not torch.allclose(layer.weight, init), "projector never moved"
+
+
+@pytest.mark.parametrize("grad_clip", [1.0, None])
+def test_a_non_finite_gradient_raises_naming_the_step(grad_clip):
+    """A finite loss with a NaN gradient must stop, not spread NaN through the clip and step."""
+    import substill
+
+    teacher, student, loader = _pair_and_loader()
+    before = [p.detach().clone() for p in student.parameters()]
+    student.transformer.wte.weight.register_hook(lambda g: torch.full_like(g, float("nan")))
+    with pytest.raises(FloatingPointError, match="step 0"):
+        substill.distill(teacher, student, loader, total_steps=2, grad_clip=grad_clip, log_every=0)
+    assert all(torch.equal(b, p) for b, p in zip(before, student.parameters(), strict=True))
 
 
 def _pair_and_loader(n=4):

@@ -4,6 +4,14 @@
 
 ### Added
 
+- `shrink_mlps(refit="paired")` and `refit_paired_writer`: keep the energy units but refit each
+  block's down-projection in turn on the narrowed network's own activations, toward mostly the
+  original MLP's write there plus part of the drift the block receives. On Qwen2.5-0.5B,
+  Llama-3.2-1B, Qwen2.5-1.5B and SmolLM2-1.7B at 75% and 50% of every MLP, with no training,
+  WikiText-2 perplexity was lower than the energy refit's in 7 of 8 cases, 3.5% on geometric
+  mean (`experiments/paired`). For decoders that add the MLP's write unscaled (Llama, Qwen2).
+  From an outside review; the default stays the energy refit until the recovery check.
+- `ShrunkMLPs.skipped` and `ShrunkMLPs.refit`.
 - `substill.prune` and `substill.prune_while_distilling`: the per-layer budget, refitted cut and
   gradual pruning in one call each, for any network built from `nn.Linear`, Hugging Face's
   `Conv1D`, `nn.Conv1d/2d/3d` (grouped and depthwise included), `nn.ConvTranspose1d/2d/3d`,
@@ -61,6 +69,13 @@
 
 ### Changed
 
+- `quantize_student`'s default `scheme` is `"minmax"`. `"awq"`, the old default, never protected
+  any channel, so it gave the same numbers while warning on every call; it still warns.
+- `distill(optimizer=...)` adds the feature loss's projectors to your optimizer as a new
+  parameter group at `lr`; before, they were never trained and their random init was folded
+  into the bases.
+- `profile(pca_backend=...)` and `StreamingPCA(power_iter=...)` warn with `DeprecationWarning`,
+  as the API reference says, instead of `UserWarning`.
 - `prune_weights(how="refit")` ends each row as whichever writes the layer's output better on
   the calibration data, by the refit's own damped objective: the refitted row, or the same row
   cut by `W_ij^2 A_jj` with no refit. When a layer's inputs satisfy a linear constraint (a
@@ -133,6 +148,37 @@
 
 ### Fixed
 
+- `capture()` works again with a profile built from your own sliced `BranchSpec`s; this week's
+  change for narrower students had broken `distill` on unrecognised models and custom slices.
+- `absorb_llama` reproduces Qwen2 and Qwen3 teachers (q/k/v biases, `q_norm`/`k_norm`) and Llama
+  teachers with `attention_bias`/`mlp_bias`; a full-width student now equals its teacher.
+- `quantize_student` no longer breaks `nn.MultiheadAttention` or `nn.TransformerEncoderLayer`
+  (torchvision ViT): their linears are left alone and listed. Unexpected errors raise instead
+  of landing silently in `skipped`. Group fake-quantization is vectorized: the same values,
+  an order of magnitude faster on a 4096-wide layer.
+- `distill` leaves padding out of the subspace feature loss, as the KD and task losses already
+  did (`F_ASDLoss.forward` takes `mask=`), and raises `FloatingPointError` naming the step when
+  a finite loss has a non-finite gradient. LRD raises the same on a non-finite loss.
+- LRD reads `(input_ids, y)` tuples like the rest of the library: the second item is a mask
+  only when shaped like the ids.
+- `correct_teacher` cycles a short loader to the requested steps and trains a frozen teacher.
+- `stability_adjusted_rank` returns the largest stable rank, as documented, not the rank before
+  the first unstable one.
+- `profile()` rejects out-of-range `n_calib_batches`, `behavioral_calib_batches`,
+  `variance_threshold`, `rank_tol` and `max_rank`, and a branch that collected nothing.
+- `score_directions` scores input-side branches on the gradient at their input.
+- `FSDPipeline` converts to CPSD by the resolved template, checks its config before profiling,
+  keeps an optimizer you pass to `train`, and warns when `use_rr_norm` replaced nothing;
+  `replace_layernorm_with_rrnorm` warns when it leaves unfolded norms in place.
+- `bootstrap_principal_angles` accepts dict batches and leaves padding out; so do the GPT-2 and
+  CPI calibration statistics, and the Llama ones now read a tokenizer's `BatchEncoding` mask.
+- `build_student` rejects `depth_keep < 1`; `sequential_absorb_gpt2(lnf_steps=0)` no longer
+  crashes; `cpi_rank_map` uses the teacher's own `head_dim` (Qwen3, Mistral-Nemo).
+- `shrink_mlps` skips modules with an MLP's layer names that it can't narrow (a GLU's doubled
+  `fc1`, a norm sized to the width) instead of failing midway or leaving a broken model, warns
+  when `config.intermediate_size` can't follow the new widths, and computes Grams without TF32;
+  `GramRecorder` works again on Apple GPUs with torch < 2.5.
+- `plan_restricted_geometry` warns when the residual width cannot shrink (multi-query teachers).
 - MLP narrowing, from an outside review: `shrink_mlps(keep=1.0)` no longer rounds a width that
   is not a multiple of 32 down, and leaves `config.intermediate_size` alone when nothing
   narrows; an MLP whose calibration rows were all padding is reported unseen instead of narrowed

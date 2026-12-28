@@ -12,8 +12,7 @@ mismatch between two *different* bases; it does not make ``V V^T`` cancel. With 
 student than teacher head dimensions ``V V^T`` is a projector, and what remains lost is
 the value (or query/key) energy outside ``span(V)``, which the top-PCA choice minimizes.
 This module provides the construction helpers that turn per-group bases into the
-block-diagonal output basis the builder feeds to :func:`absorbed_linear_init`, plus
-diagnostics.
+block-diagonal output basis the builder feeds to :func:`absorbed_linear_init`.
 
 Distinction from KQ-SVD (2512.05916): we do NOT compute the best rank-r SVD of the
 operator ``W_Q^T W_K``; we preserve the circuit by *sharing the activation subspace*
@@ -35,7 +34,8 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from ..util.batches import run, to_device
+from ..util.batches import attention_mask_of, run, to_device
+from ..util.hf import head_dim_of
 
 
 def cpi_rank_map(
@@ -46,14 +46,16 @@ def cpi_rank_map(
     Keeps the teacher's attention-head count H and KV-group count G, compressing
     only the per-head dim and the FFN. CPI's shared-per-group basis requires
     ``H_s == H_t`` and ``G_s == G_t`` so the per-group block-diagonal mapping is
-    well-defined. ``head_dim_ratio`` sets ``s_d_h = round(d_h * ratio)`` (even).
+    well-defined. ``head_dim_ratio`` sets ``s_d_h = round(d_h * ratio)`` (even), with ``d_h``
+    the teacher's own head width (its ``head_dim``, which Qwen3 and Mistral-Nemo set apart
+    from ``hidden_size / H``).
     """
     cfg = teacher.config
     H = int(cfg.num_attention_heads)
     G = int(getattr(cfg, "num_key_value_heads", H))
     t_hidden = int(cfg.hidden_size)
     t_interm = int(getattr(cfg, "intermediate_size", 4 * t_hidden))
-    d_h = t_hidden // H
+    d_h = head_dim_of(cfg)
     s_d_h = max(2, int(round(d_h * head_dim_ratio)))
     s_d_h -= s_d_h % 2  # even for RoPE plane alignment
     s_d_h = max(2, s_d_h)
@@ -73,12 +75,21 @@ def cpi_rank_map(
     return rm
 
 
+def _real_tokens(batch):
+    """A function taking a ``(B, T, ...)`` capture to its ``(N, ...)`` rows at real tokens."""
+    mask = attention_mask_of(batch)
+    if mask is None:
+        return lambda x: x.reshape(-1, x.shape[-1])
+    rows = mask.reshape(-1).bool()
+    return lambda x: x.reshape(-1, x.shape[-1])[rows]
+
+
 @torch.no_grad()
 def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
     """Accumulate the joint per-KV-group covariance of q/k/v activations.
 
-    Captures each layer's q/k/v post-projection and pre-RoPE. Returns a mapping
-    ``layer_idx -> tensor(G, d_h, d_h)``.
+    Captures each layer's q/k/v post-projection and pre-RoPE, at a batch's real tokens only
+    (its ``attention_mask``). Returns a mapping ``layer_idx -> tensor(G, d_h, d_h)``.
     """
     from ..profiling.gqa_basis import gqa_config_from_model, joint_group_covariance
 
@@ -116,13 +127,14 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
         )
     try:
         for batch in calib_batches:
-            run(teacher, to_device(batch, device))
+            batch = to_device(batch, device)
+            run(teacher, batch)
+            keep = _real_tokens(batch)
             for i in range(len(layers)):
                 c = caps[i]
                 if {"q", "k", "v"} <= c.keys():
-                    acc[i] += joint_group_covariance(
-                        c["q"].float(), c["k"].float(), c["v"].float(), cfg
-                    ).double()
+                    q, k, v = (keep(c[key]).float() for key in ("q", "k", "v"))
+                    acc[i] += joint_group_covariance(q, k, v, cfg).double()
     finally:
         for h in hooks:
             h.remove()
@@ -183,12 +195,14 @@ def apply_ov_align_init(
     ]
     try:
         for batch in calib_batches:
-            run(teacher, to_device(batch, device))
+            batch = to_device(batch, device)
+            run(teacher, batch)
+            keep = _real_tokens(batch)
             for i in range(len(layers)):
                 v = caps.get(i)
                 if v is None:
                     continue
-                vh = v.float().reshape(-1, G, d_h)  # (N, G, d_h)
+                vh = keep(v).float().reshape(-1, G, d_h)  # (N, G, d_h), real tokens only
                 for g in range(G):
                     vg = vh[:, g, :]
                     acc[i][g] += (vg.T @ vg).double()

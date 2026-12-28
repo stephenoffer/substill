@@ -5,11 +5,11 @@ either (a) accumulates them into per-branch covariances for profiling,
 or (b) exposes them through a dict-like context manager for use during
 training.
 
-Covariance accumulation is delegated to
-:class:`asd.profiling.activation_capture.CovarianceAccumulator` — no
-reimplementation. The new logic here is branch-aware hooking: for a
-fused linear like GPT-2 ``c_attn``, the same module is hooked once and
-its output is split into Q/K/V slices for three separate accumulators.
+Covariances are accumulated by :class:`CovarianceAccumulator`, defined here.
+:class:`BranchCaptureEngine` hooks branches: for a fused linear like GPT-2
+``c_attn``, the same module is hooked once and its output is split into
+Q/K/V slices for three separate accumulators. :class:`ActivationCaptureEngine`
+hooks whole layers by name, for the stability diagnostics.
 """
 
 from __future__ import annotations
@@ -205,6 +205,7 @@ class ActivationCaptureEngine:
         self._accumulators: dict[str, CovarianceAccumulator] = {}
         self._initialized: set[str] = set()
         self._shortcuts: dict[str, Callable[[Tensor], Tensor]] = {}
+        self._mask: Tensor | None = None  # the current batch's attention mask, if any
 
     def accumulator(self, name: str) -> CovarianceAccumulator | None:
         """Return the accumulator for ``name``, or ``None`` if none fired."""
@@ -225,6 +226,7 @@ class ActivationCaptureEngine:
                     act = output - shortcut(x_in)
             else:
                 act = output
+            act = _real_tokens(act, self._mask)
 
             if name not in self._initialized:
                 num_channels = act.shape[1] if act.dim() == 4 else act.shape[-1]
@@ -251,15 +253,22 @@ class ActivationCaptureEngine:
     def run(
         self, dataloader: Iterable, device: str | torch.device | None = None
     ) -> dict[str, CovarianceAccumulator]:
-        """Run the model on ``dataloader`` (images, or ``(images, labels)`` pairs)."""
+        """Run the model on ``dataloader``.
+
+        Batches are images, ``(images, labels)`` pairs, token tensors, ``(input_ids,
+        attention_mask)`` pairs or Hugging Face dicts (see :func:`substill.util.batches.run`).
+        Padding marked by an attention mask is left out of the covariance.
+        """
         device = resolve_device(self.model, device)
         self.register_hooks()
         try:
             with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
-                    x = batch[0] if isinstance(batch, (tuple, list)) else batch
-                    self.model(x.to(device))
+                    batch = to_device(batch, device)
+                    self._mask = attention_mask_of(batch)
+                    run(self.model, batch)
         finally:
+            self._mask = None
             self.cleanup()
         return self._accumulators
 
@@ -279,6 +288,13 @@ def _as_output_tensor(out) -> Tensor:
     if isinstance(out, (tuple, list)) and len(out) > 0 and isinstance(out[0], Tensor):
         return out[0]
     raise TypeError(f"hook received unexpected output type: {type(out).__name__}")
+
+
+def _real_tokens(x: Tensor, keep: Tensor | None) -> Tensor:
+    """The rows of ``x`` at real tokens, when the attention mask ``keep`` lines up with it."""
+    if keep is not None and x.dim() >= 2 and tuple(x.shape[:-1]) == tuple(keep.shape):
+        return x[keep.to(x.device).bool()]  # padding is not data
+    return x
 
 
 def _slice_last(x: Tensor, sl: tuple[int, int] | None) -> Tensor:
@@ -343,10 +359,7 @@ class BranchCaptureEngine:
                         continue
                 else:
                     x = _as_output_tensor(output)
-                keep = self._mask
-                if keep is not None and x.dim() >= 2 and tuple(x.shape[:-1]) == tuple(keep.shape):
-                    x = x[keep.to(x.device).bool()]  # real tokens only: padding is not data
-                sliced = _slice_last(x, spec.slice)
+                sliced = _slice_last(_real_tokens(x, self._mask), spec.slice)
                 acc = self._accumulators.get(spec.name)
                 if acc is None:
                     acc = CovarianceAccumulator(

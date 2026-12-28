@@ -168,7 +168,12 @@ def covariance_calibration(
 
 
 def norm_calibration(Z_s: Tensor, Z_t: Tensor) -> Tensor:
-    """``(||Z_s||_F - ||Z_t||_F)^2 / N`` — scale calibration."""
+    """``(||Z_s||_F - ||Z_t||_F)^2 / N`` — scale calibration.
+
+    Under :class:`~substill.losses.subspace.F_ASDLoss`'s default ``normalize_features=True``
+    every row has unit norm, so both sides have norm ``sqrt(N)`` and this term is zero (rows
+    of near-zero norm aside); it acts only with ``normalize_features=False``.
+    """
     n = max(1, Z_s.shape[0])
     return (Z_s.norm() - Z_t.norm()).pow(2) / float(n)
 

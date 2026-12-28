@@ -152,6 +152,49 @@ def test_profile_rejects_unknown_options(teacher, option):
         substill.profile(teacher, DICTS, **{option: "typo"})
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"n_calib_batches": 0},
+        {"behavioral_calib_batches": 0},
+        {"max_rank": 0},
+        {"variance_threshold": 95},
+        {"variance_threshold": 0.0},
+        {"rank_tol": -1.0},
+        {"rank_tol": float("nan")},
+    ],
+)
+def test_profile_rejects_out_of_range_values(teacher, bad):
+    with pytest.raises(ValueError, match=next(iter(bad))):
+        substill.profile(teacher, DICTS, **bad)
+
+
+def test_profile_rejects_a_branch_that_collects_nothing():
+    class OnePath(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.used, self.unused = nn.Linear(4, 4), nn.Linear(4, 4)
+
+        def forward(self, x):
+            return self.used(x)
+
+    branches = [
+        substill.BranchSpec("used", "used", "ffn.up"),
+        substill.BranchSpec("unused", "unused", "ffn.up"),
+    ]
+    with pytest.raises(ValueError, match="'unused'"):
+        substill.profile(
+            OnePath(), [torch.randn(2, 5, 4)], branches=branches, token_weighting="uniform"
+        )
+
+
+def test_ignored_options_warn_that_they_are_deprecated(teacher):
+    with pytest.warns(DeprecationWarning, match="pca_backend"):
+        substill.profile(teacher, DICTS, pca_backend="randomized")
+    with pytest.warns(DeprecationWarning, match="power_iter"):
+        substill.StreamingPCA(channels=8, k=2, backend="randomized", power_iter=2)
+
+
 def test_profile_says_when_it_cannot_weight_tokens(teacher):
     with pytest.warns(UserWarning, match="weighted uniformly"):
         substill.profile(teacher, DICTS, token_weighting="completion")
@@ -179,12 +222,18 @@ def test_distill_rejects_bad_values_before_training(teacher, profile, bad):
         ({"template": "typo"}, ValueError),
         ({"depth_policy": "typo"}, ValueError),
         ({"depth_policy": "contiguous_tail"}, ValueError),  # no depth_keep
+        ({"depth_policy": "contiguous_tail", "depth_keep": 0}, ValueError),
         ({"depth_policy": "contiguous_middle", "depth_keep": 1}, NotImplementedError),
     ],
 )
 def test_build_student_rejects_what_it_cannot_do(teacher, profile, bad, error):
     with pytest.raises(error):
         substill.build_student(teacher, profile, **bad)
+
+
+def test_build_student_is_the_plain_function():
+    # A stray @torch.no_grad() once wrapped it.
+    assert inspect.unwrap(substill.build_student) is substill.build_student
 
 
 @pytest.mark.parametrize("bad", [{"scheme": "typo"}, {"bits": 0}, {"group_size": 0}])

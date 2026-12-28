@@ -61,9 +61,9 @@ class StreamingPCA:
             raise ValueError(f"unknown backend: {backend!r}")
         if power_iter:
             warnings.warn(
-                "StreamingPCA ignores power_iter: a power iteration needs another pass over "
-                "the data, which a one-pass sketch does not take.",
-                UserWarning,
+                "StreamingPCA(power_iter=...) is deprecated and ignored: a power iteration "
+                "needs another pass over the data, which a one-pass sketch does not take.",
+                DeprecationWarning,
                 stacklevel=2,
             )
 

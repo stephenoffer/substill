@@ -18,10 +18,10 @@ This module provides two classes:
   reference factorization. It is not the module the pipeline swaps in.
 
 Both keep ``V_in``/``V_out`` (resp. ``U_in``/``U_out``) as standalone Stiefel ``nn.Parameter``
-matrices tagged ``is_stiefel = True`` so
-:func:`substill.training.stiefel_optim.stiefel_param_groups`
-places them in the Stiefel group (the Euclidean core ``B``/``B_free`` and bias go in the AdamW
-group). Forwards evaluate via the small-matrix chain (no full-weight materialization), e.g.
+matrices, which their ``stiefel_parameters()`` hands to
+:func:`substill.training.stiefel_optim.stiefel_param_groups` for the Stiefel group (the
+Euclidean core ``B``/``B_free`` and bias go in the AdamW group). Forwards evaluate via the
+small-matrix chain (no full-weight materialization), e.g.
 ``y = ((x @ U_in) @ B.T) @ U_out.T + b`` — O(B·T·(d_in·k_in + k_in·k_out + k_out·d_out)).
 """
 
@@ -95,9 +95,6 @@ class FactoredLinear(nn.Module):
 
         self.U_in = nn.Parameter(U_in_q)
         self.U_out = nn.Parameter(U_out_q)
-        # Marker for stiefel_param_groups.
-        self.U_in.is_stiefel = True  # type: ignore[attr-defined]
-        self.U_out.is_stiefel = True  # type: ignore[attr-defined]
 
         # B: Kaiming-initialised core.
         self.B = nn.Parameter(torch.empty(k_out, k_in))
@@ -285,8 +282,6 @@ class TeacherFactoredLinear(nn.Module):
 
         self.V_in = nn.Parameter(V_in.detach().clone())
         self.V_out = nn.Parameter(V_out.detach().clone())
-        self.V_in.is_stiefel = True  # type: ignore[attr-defined]
-        self.V_out.is_stiefel = True  # type: ignore[attr-defined]
 
         # Optional free Euclidean core correction (zero-init): adds full fitting
         # capacity in the compressed space on top of the basis-rotated frozen teacher,

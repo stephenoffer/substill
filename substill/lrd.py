@@ -90,6 +90,7 @@ from .compression.llama_absorb import (
 from .compression.restricted import RestrictedLlama, StiefelAdamV, ffn_energy_indices
 from .compression.seq_absorb import residual_basis
 from .losses.generative_kd import KDLoss, kd_loss
+from .util.batches import attention_mask_of
 from .util.hf import head_dim_of
 from .util.validation import check_choice
 from .util.zero_rows import freeze_rows, zero_rows
@@ -205,7 +206,9 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
     The cost is that the head count moves in steps of ``G``, so the achievable widths are
     coarser on a GQA teacher than on an MHA one -- an honest constraint of keeping whole
     groups, not a tuning choice. On an MHA teacher ``G == 1`` and this is exactly the old
-    behaviour, so every published MHA number is unaffected.
+    behaviour, so every published MHA number is unaffected. At the other end, a multi-query
+    teacher (one kv head) keeps its full residual width at any ratio; a ``UserWarning`` says
+    so whenever a ratio below 1 keeps every kv head.
     """
     if not 0.0 < width_ratio <= 1.0:
         raise ValueError(f"width_ratio must be in (0, 1], got {width_ratio}")
@@ -225,6 +228,14 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
     n_kv = min(kv_heads, max(1, round(width_ratio * kv_heads)))
     n_head = group * n_kv
     hidden = n_head * head_dim
+    if n_kv == kv_heads and width_ratio < 1.0:
+        warnings.warn(
+            f"the teacher has {kv_heads} key/value head(s) and whole groups are kept, so "
+            f"width_ratio={width_ratio} keeps all of them: the residual stream stays "
+            f"{hidden} wide and only the FFN narrows",
+            UserWarning,
+            stacklevel=2,
+        )
     interm = max(1, round(width_ratio * int(c.intermediate_size)))
     return RestrictedGeometry(hidden=hidden, intermediate=interm, n_head=n_head, n_kv=n_kv)
 
@@ -308,7 +319,7 @@ class LRDConfig:
 
     In between, the student weights ``V^T W_T V`` are cached, so most steps skip rebuilding
     them. No batch is wasted: every step's gradient reaches ``V`` exactly,
-    summed over the interval (see `RestrictedLlama.cache_restriction`). ``V`` takes
+    averaged over the interval (see `RestrictedLlama.cache_restriction`). ``V`` takes
     ``steps / v_every`` steps of ``v_lr`` each.
 
     The default is 4, with the default ``v_lr`` scaled to ``0.002 * sqrt(v_every)`` (0.004).
@@ -457,9 +468,9 @@ def _as_batch(batch) -> tuple[Tensor, Tensor | None]:
     """``(input_ids, attention_mask or None)`` from a tensor, dict or tuple batch."""
     if isinstance(batch, Tensor):
         return batch, None
-    if isinstance(batch, Mapping):  # a dict or a Hugging Face BatchEncoding
-        return batch["input_ids"], batch.get("attention_mask")
-    return batch[0], (batch[1] if len(batch) > 1 else None)
+    # A tuple's second item is its mask only when shaped like the ids, as everywhere else.
+    ids = batch["input_ids"] if isinstance(batch, Mapping) else batch[0]
+    return ids, attention_mask_of(batch)
 
 
 def _cosine_warmup(opt, steps: int, warm_frac: float, floor: float = 0.0):
@@ -638,6 +649,7 @@ class LearnedRestriction:
         Raises:
             ValueError: Before any update, if a training batch has no pair of adjacent real
                 tokens to score, or holds a token id outside the teacher's vocabulary.
+            FloatingPointError: If a step's loss is not finite, before it updates anything.
         """
         if self.restricted is None:
             raise RuntimeError("call prepare() before fit()")
@@ -709,6 +721,11 @@ class LearnedRestriction:
                 s_logits = rm(ids, attention_mask=mask).logits[:, :-1]
                 kd = loss = kd_fn(s_logits, t_logits, mask=kd_mask)
 
+            if not torch.isfinite(loss):
+                raise FloatingPointError(
+                    f"step {step}: the training loss is {float(loss.detach())} (kd "
+                    f"{float(kd.detach())}); stopping before it reaches V and D"
+                )
             if opt_d is not None:
                 opt_d.zero_grad(set_to_none=True)
             loss.backward()

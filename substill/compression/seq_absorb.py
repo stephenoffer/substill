@@ -112,6 +112,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..util.device import accum_device, resolve_device
+from .llama_absorb import calib_forward
 
 BasisMethod = Literal["identity", "random_sel", "select", "select_gn", "pca", "gn"]
 
@@ -148,6 +149,8 @@ def residual_second_moment(
     of the last block, so ``include_final=True`` pools that normalized state and the last
     block's raw output is never seen; ``include_final=False`` drops it and pools only the
     embedding and the block inputs.
+
+    A batch's ``attention_mask`` goes to the teacher, and its padding positions are not pooled.
     """
     device = resolve_device(teacher, device)
     teacher.eval()
@@ -155,11 +158,11 @@ def residual_second_moment(
     acc = torch.zeros(d, d, dtype=torch.float64, device=accum_device(device))
     n = 0
     for b in calib:
-        ids = b["input_ids"].to(device)
-        hs = teacher(input_ids=ids, output_hidden_states=True).hidden_states
+        out, keep = calib_forward(teacher, b, device, output_hidden_states=True)
+        hs = out.hidden_states
         states = hs if include_final else hs[:-1]
         for h in states:
-            x = h.reshape(-1, d).to(acc.device, torch.float64)
+            x = h.reshape(-1, d)[keep].to(acc.device, torch.float64)
             acc += x.T @ x
             n += x.shape[0]
     return (acc / max(n, 1)).float().to(device)
@@ -428,6 +431,9 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
     GELU is elementwise, so selecting coordinates commutes with it while a
     rotation does not; the intermediate basis therefore stays a selection even
     though the residual basis is a rotation.
+
+    Channels are ranked by their pre-GELU energy, read from ``c_fc`` during the teacher's
+    forward; a batch's ``attention_mask`` goes to the teacher and its padding is not counted.
     """
     blk = teacher.transformer.h[layer]
     d_inner = blk.mlp.c_fc.weight.shape[1]
@@ -435,14 +441,16 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
         return torch.eye(d_inner, device=device)
     acc = torch.zeros(d_inner, dtype=torch.float64, device=device)
     n = 0
-    for b in calib:
-        ids = b["input_ids"].to(device)
-        hs = teacher(input_ids=ids, output_hidden_states=True).hidden_states
-        h = hs[layer]
-        z = blk.mlp.c_fc(blk.ln_2(h + blk.attn(blk.ln_1(h))[0]))
-        z = z.reshape(-1, d_inner).double()
-        acc += (z * z).sum(0)
-        n += z.shape[0]
+    seen: list[Tensor] = []
+    hook = blk.mlp.c_fc.register_forward_hook(lambda _m, _i, out: seen.append(out))
+    try:
+        for b in calib:
+            _, keep = calib_forward(teacher.transformer, b, device)
+            z = seen.pop().reshape(-1, d_inner)[keep].double()
+            acc += (z * z).sum(0)
+            n += z.shape[0]
+    finally:
+        hook.remove()
     top = torch.argsort(acc / max(n, 1), descending=True)[:inner]
     E = torch.zeros(d_inner, inner, device=device)
     E[top, torch.arange(inner, device=device)] = 1.0
@@ -593,23 +601,21 @@ class SeqAbsorbConfig:
     #   of assuming every residual direction matters equally.
     # objective="both": graft KL + `l2_weight` * the L2 surrogate.
     #
-    # Graft is *worse* than the plain L2 surrogate, and 3x slower.
-    # The reason is in `_graft`: it feeds the teacher tail the student's retained
-    # coordinates but the *teacher's* discarded complement, so each block is rewarded
-    # for producing outputs that only work when paired with information the deployed
-    # student does not have. Optimizing the true KD loss locally is not the same as
-    # optimizing it globally. Left in as a documented negative; default is "l2".
+    # Graft ties the plain L2 surrogate after distillation and is 3x slower (item 3 of
+    # the module docstring retracts an earlier "worse" that came from a double-normalized
+    # target). Default is "l2".
     objective: Literal["l2", "graft", "both"] = "l2"
     l2_weight: float = 1.0
     # Trust region around the absorbed init: `prox` * sum ||theta - theta_absorbed||^2
     # / ||theta_absorbed||^2, per block.
     #
     # An unconstrained block fit reaches a far better *function* approximation than
-    # plain absorbed init (lower init PPL and per-block drift) yet distills to a far
-    # worse model -- worse even than random init. The fit buys function accuracy
-    # by destroying the teacher's weight geometry, which is what distillation actually
-    # exploits. `prox` interpolates: prox -> inf is absorbed init, prox = 0 is the
-    # unconstrained fit. The useful setting is in between.
+    # plain absorbed init (lower init PPL and per-block drift) yet distills to a worse
+    # model (the module docstring's table: 170.0 vs 161.0, though still far ahead of
+    # random init's 438.9). The fit buys function accuracy by giving up the teacher's
+    # weight geometry, which is what distillation actually exploits. `prox` interpolates:
+    # prox -> inf is absorbed init, prox = 0 is the unconstrained fit. The useful setting
+    # is in between.
     prox: float = 0.0
     # Which block parameters the fit may move. "all" refits every weight matrix.
     # "affine" moves only the 1-D parameters -- every bias plus the LayerNorm
@@ -828,7 +834,7 @@ def sequential_absorb_gpt2(
                 flush=True,
             )
 
-    if cfg.fit_ln_f:
+    if cfg.fit_ln_f and cfg.lnf_steps > 0:
         _fit_ln_f(student, teacher, h_final, X, fit_idx, cfg, device)
     student.eval()
     info["V"] = V.cpu()
@@ -895,15 +901,20 @@ def closed_form_absorb_gpt2(
     """The gap-closing sequential fit, solved exactly instead of by Adam.
 
     Every sublayer of a GPT-2 block is linear given its input, so each fit is a ridge
-    regression rather than a 300-step optimization. Same targets as
-    :func:`sequential_absorb_gpt2` with ``objective="l2"``, ``target_mode="state"``,
-    ``input_mode="student"``:
+    regression rather than a 300-step optimization. It closes the residual-state gaps that
+    :func:`sequential_absorb_gpt2` closes with ``objective="l2"``, ``target_mode="state"``,
+    ``input_mode="student"`` and ``metric="l2"``, one sublayer at a time:
 
     * ``c_attn``      -> the teacher's projected q/k/v, from the student's own ``ln_1`` output
     * ``attn.c_proj`` -> the *gap* ``V^T h_mid_t - x_s``: whatever the attention block must
       emit for the student's stream to land on the teacher's, given where it started
     * ``c_fc``        -> the teacher's projected pre-GELU intermediate
     * ``mlp.c_proj``  -> the gap ``V^T h_out_t - mid_s``
+
+    Only ``k``, ``inner``, ``basis``, ``ridge_lambda`` and ``verbose`` are read from ``cfg``:
+    the error is always plain L2 (``metric`` is ignored), the teacher is never gamma-folded
+    and the student keeps LayerNorm (``gamma_fold`` and ``student_norm`` are ignored), and
+    ``ln_f`` is left at its absorbed value (``fit_ln_f`` is ignored).
 
     The point is cost. The Adam fit reaches the same place in ~23s, which buys the
     baseline ~500 extra distillation steps and thereby loses; this reaches it in a few

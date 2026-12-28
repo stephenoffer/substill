@@ -1,4 +1,4 @@
-"""The public LRD API: it trains, folds bit-identically, and the joint arm helps.
+"""The public LRD API: it trains, folds to the same function, and the joint arm helps.
 
 These pin the contract of :mod:`substill.lrd` on a tiny, from-scratch Llama (no download,
 CPU-only): the one-call entry point runs end to end and returns a plain student; the
@@ -8,6 +8,8 @@ that isolates the learned-restriction coordinate.
 """
 
 from __future__ import annotations
+
+import warnings
 
 import pytest
 import torch
@@ -253,22 +255,86 @@ def test_student_keeps_the_teacher_s_rope_scaling_and_token_ids():
 
 
 def test_padding_is_masked_out_of_training():
-    """Right-padded batches train exactly like the same batches without the padding."""
+    """Left- or right-padded batches train exactly like the same batches without the padding.
+
+    Eight steps at the default ``v_every=4``: ``V`` steps after steps 3 and 7, so the last four
+    losses depend on its first step, and the trained ``V`` is compared as well. Left padding
+    also checks that the student is handed the mask, which causal attention hides on the right.
+    """
     t = _tiny_llama()
     plain = _data(n=4, seq=12)
-    pad = 0
-    padded = []
-    for b in plain:
-        ids = torch.cat([b["input_ids"], torch.full((2, 4), pad)], dim=1)
-        mask = torch.cat(
-            [torch.ones(2, 12, dtype=torch.long), torch.zeros(2, 4, dtype=torch.long)], dim=1
-        )
-        padded.append({"input_ids": ids, "attention_mask": mask})
-    cfg = LRDConfig.for_ratio(t, 0.5, steps=4, calib_batches=4, device="cpu", seed=0, shuffle=False)
+    real, pad = torch.ones(2, 12, dtype=torch.long), torch.zeros(2, 4, dtype=torch.long)
+    right = [
+        {
+            "input_ids": torch.cat([b["input_ids"], pad], 1),
+            "attention_mask": torch.cat([real, pad], 1),
+        }
+        for b in plain
+    ]
+    left = [
+        {
+            "input_ids": torch.cat([pad, b["input_ids"]], 1),
+            "attention_mask": torch.cat([pad, real], 1),
+        }
+        for b in plain
+    ]
+    cfg = LRDConfig.for_ratio(t, 0.5, steps=8, calib_batches=4, device="cpu", seed=0, shuffle=False)
+    assert cfg.v_every == 4
     a = LearnedRestriction(t, cfg).prepare(plain).fit(plain)
-    b = LearnedRestriction(t, cfg).prepare(padded).fit(padded)
-    ka, kb = [h["kd"] for h in a.history], [h["kd"] for h in b.history]
-    assert kb == pytest.approx(ka, rel=1e-4, abs=1e-7)
+    assert (a.restricted.V - a._V0).abs().max() > 1e-3  # V moved, so matching it means something
+    trained_V = {}
+    for side, padded in (("right", right), ("left", left)):
+        b = LearnedRestriction(t, cfg).prepare(padded).fit(padded)
+        ka, kb = [h["kd"] for h in a.history], [h["kd"] for h in b.history]
+        assert kb == pytest.approx(ka, rel=1e-4, abs=1e-7), side
+        assert torch.allclose(b.restricted.V, a.restricted.V, rtol=0, atol=1e-5), side
+        trained_V[side] = b.restricted.V
+    assert torch.allclose(trained_V["left"], trained_V["right"], rtol=0, atol=1e-5)
+
+
+def test_a_non_finite_loss_raises_naming_the_step(monkeypatch):
+    """A NaN loss must stop training before it reaches V and D, not surface later in eigh."""
+    import substill.lrd as lrd_mod
+
+    real, calls = lrd_mod.kd_loss("forward_kl"), []
+
+    def nan_on_third(s, t, mask=None):
+        calls.append(1)
+        out = real(s, t, mask=mask)
+        return out * float("nan") if len(calls) == 3 else out
+
+    monkeypatch.setattr(lrd_mod, "kd_loss", lambda name: nan_on_third)
+    t = _tiny_llama()
+    cfg = LRDConfig.for_ratio(t, 0.5, steps=8, calib_batches=4, device="cpu")
+    lrd = LearnedRestriction(t, cfg).prepare(_data(n=8))
+    with pytest.raises(FloatingPointError, match="step 2"):
+        lrd.fit(_data(n=8))
+    assert len(lrd.history) == 2
+    assert torch.isfinite(lrd.restricted.V).all()
+    assert all(torch.isfinite(p).all() for p in lrd.restricted.D.values())
+
+
+def test_a_tuple_whose_second_item_is_not_a_mask_trains_unmasked():
+    """``(ids, y)`` with ``y`` not shaped like the ids is read as in the rest of the library."""
+    t = _tiny_llama()
+    data = _data(n=4)
+    cfg = LRDConfig.for_ratio(t, 0.5, steps=4, calib_batches=4, device="cpu", shuffle=False)
+    a = LearnedRestriction(t, cfg).prepare(data).fit(data)
+    tuples = [(b["input_ids"], torch.zeros(b["input_ids"].shape[0])) for b in data]
+    b = LearnedRestriction(t, cfg).prepare(tuples).fit(tuples)
+    assert [h["kd"] for h in b.history] == pytest.approx([h["kd"] for h in a.history])
+
+
+def test_plan_geometry_warns_when_the_residual_cannot_narrow():
+    """A multi-query teacher keeps its single kv head, and with it the full residual width."""
+    mqa = _tiny_llama(heads=4, kv_heads=1)
+    with pytest.warns(UserWarning, match="residual stream stays 32 wide"):
+        g = plan_restricted_geometry(mqa, width_ratio=0.5)
+    assert g.hidden == 32 and g.intermediate == 32  # only the FFN narrowed
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plan_restricted_geometry(_tiny_llama(), width_ratio=0.5)  # GQA: the residual narrows
+        plan_restricted_geometry(mqa, width_ratio=1.0)  # nothing asked of it
 
 
 def test_teachers_the_restriction_cannot_carry_raise():

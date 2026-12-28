@@ -1,8 +1,8 @@
-"""substill's branch engine matches asd's on residual-stream hooks (no branch split).
+"""The branch engine matches the layer engine on residual-stream hooks (no branch split).
 
-Both engines share the asd ``CovarianceAccumulator``; on a hook point
-that doesn't split (block.residual), they should produce identical
-covariances for identical inputs.
+``BranchCaptureEngine`` and ``ActivationCaptureEngine`` both accumulate into substill's
+``CovarianceAccumulator``; on a hook point that doesn't split (block.residual), they should
+produce identical covariances for identical inputs.
 """
 
 from __future__ import annotations

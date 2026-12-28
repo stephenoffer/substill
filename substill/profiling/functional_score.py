@@ -76,44 +76,52 @@ class DirectionScores:
 
 
 class _GradHook:
-    """Forward hook returning the activation plus a tensor-grad capture.
+    """Capture ``∂L/∂h`` for one branch from the same forward and backward pass.
 
-    The grad capture lets us read ``∂L/∂a`` from the same forward pass.
-    Implementation: save the activation tensor (after sliced extraction); on
-    backward, the gradient flowing into that tensor is what we need.
+    ``h`` is the branch's hidden state on the side it was profiled on: the module's output,
+    or for an ``"input"`` branch the input the module reads. The gradient is read from a
+    tensor hook, then sliced to the branch's columns.
     """
 
-    def __init__(self, branch_name: str, slice_: tuple[int, int] | None):
+    def __init__(
+        self, branch_name: str, slice_: tuple[int, int] | None, hook_point: str = "output"
+    ):
         self.branch_name = branch_name
         self.slice_ = slice_
-        self.captured_input: Tensor | None = None
+        self.hook_point = hook_point
         self.captured_grad: Tensor | None = None
         self._hook = None
-        self._grad_hook = None
+
+    def _watch(self, t) -> None:
+        # The hook goes on the whole tensor: a slice of it is a fresh view that nothing
+        # downstream reads, so a hook on the slice would never fire.
+        if isinstance(t, Tensor) and t.requires_grad:
+            sl = self.slice_
+
+            def grad_cb(g):
+                self.captured_grad = (g if sl is None else g[..., sl[0] : sl[1]]).detach()
+
+            t.register_hook(grad_cb)
 
     def install(self, module: nn.Module):
-        def fwd(mod, inputs, output):
-            out = output[0] if isinstance(output, tuple) else output
-            if self.slice_ is not None:
-                a, b = self.slice_
-                sliced = out[..., a:b]
-            else:
-                sliced = out
-            # Record activation for use in offline statistics if needed.
-            self.captured_input = sliced.detach()
-            # Register a grad hook on the *output* tensor to grab the upstream grad
-            # for the sliced region.
-            # The hook goes on ``out`` itself: ``sliced`` is a fresh view that nothing
-            # downstream reads, so a hook on it would never fire.
-            if out.requires_grad:
-                sl = self.slice_
+        if self.hook_point == "input":
 
-                def grad_cb(g):
-                    self.captured_grad = (g if sl is None else g[..., sl[0] : sl[1]]).detach()
+            def pre(mod, args):
+                if not args or not isinstance(args[0], Tensor):
+                    return None
+                # The module reads its own view of the input, so the gradient caught is the
+                # one through this module, even when other modules read the same tensor.
+                x = args[0].view_as(args[0])
+                self._watch(x)
+                return (x, *args[1:])
 
-                out.register_hook(grad_cb)
+            self._hook = module.register_forward_pre_hook(pre)
+        else:
 
-        self._hook = module.register_forward_hook(fwd)
+            def fwd(mod, inputs, output):
+                self._watch(output[0] if isinstance(output, tuple) else output)
+
+            self._hook = module.register_forward_hook(fwd)
 
     def remove(self):
         if self._hook is not None:
@@ -134,8 +142,10 @@ def score_directions(
 
     For each branch ``e`` with eigenvectors ``U_e ∈ R^{C_e × C_e}`` and eigenvalues
     ``λ_e``, we run the teacher with grad enabled, capture the gradient of the
-    next-token CE loss w.r.t. the branch's sliced activation, project the gradient
-    onto each eigenvector, square, and average over tokens / batches.
+    next-token CE loss w.r.t. the branch's sliced activation (the module's output, or the
+    input it reads for a branch with ``hook_point="input"``, the space its eigenvectors
+    live in), project the gradient onto each eigenvector, square, and average over
+    tokens / batches.
 
     Parameters
     ----------
@@ -170,7 +180,7 @@ def score_directions(
         # Install hooks on all branches.
         hooks: dict[str, _GradHook] = {}
         for b in profile.branches:
-            h = _GradHook(b.name, b.slice)
+            h = _GradHook(b.name, b.slice, getattr(b, "hook_point", "output"))
             h.install(teacher.get_submodule(b.module_path))
             hooks[b.name] = h
 
@@ -189,20 +199,12 @@ def score_directions(
             for batch in calib_batches:
                 batch = to_device(batch, device)
 
-                # We need the activations to require grad. Easiest: run forward,
-                # capture activations via the hook (which records detached refs);
-                # but for grad to flow we need them attached. So we re-do the
-                # forward with grad enabled — which we already are.
-                #
-                # The hook captures the sliced output of each branch module. For
-                # grad to flow back into the slice, the backward graph must include
-                # those tensors. Forward inside teacher already builds the graph;
-                # calling backward on the loss propagates into the slice.
+                # The forward runs with grad enabled, so each branch's hooked tensor is in
+                # the graph and backward on the loss fills its gradient hook.
 
                 # Reset captured grads for this batch.
                 for h in hooks.values():
                     h.captured_grad = None
-                    h.captured_input = None
 
                 # Next-token CE against the batch's own targets (labels, else input_ids with padding
                 # ignored), the same targets the training loss uses.

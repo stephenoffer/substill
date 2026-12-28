@@ -380,7 +380,7 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         return student
 
     t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
-    V_r = _llama_residual(profile, t_hidden, s_hidden)
+    V_r = _residual_basis(profile, t_hidden, s_hidden)
 
     with torch.no_grad():
         emb_t = teacher.model.embed_tokens.weight.detach()
@@ -409,13 +409,6 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
         )
 
     return student
-
-
-def _llama_residual(profile, t_hidden: int, s_hidden: int) -> Tensor:
-    """The residual basis: the identity when the width is kept, so full width is the teacher."""
-    if s_hidden == t_hidden:
-        return torch.eye(t_hidden)
-    return _residual_basis(profile, t_hidden, s_hidden)
 
 
 def llama_absorb_targets(teacher, student, profile):
@@ -451,7 +444,7 @@ def llama_absorb_targets(teacher, student, profile):
     s_kv_out = s_kv_heads * s_hd
     t_kv = t_kv_heads * t_hd
 
-    V_r_full = _pad_rows_to(_llama_residual(profile, t_hidden, s_hidden), t_hidden)
+    V_r_full = _pad_rows_to(_residual_basis(profile, t_hidden, s_hidden), t_hidden)
     if whole_heads:
         E_q = torch.eye(t_heads * t_hd)[:, : s_heads * s_hd]
         E_kv = torch.eye(t_kv)[:, :s_kv_out]
@@ -487,8 +480,23 @@ def llama_absorb_targets(teacher, student, profile):
         yield (f"{prefix}.mlp.down_proj", mlp.down_proj, s_mlp.down_proj, E, V_r_full)
 
 
-@torch.no_grad()
 # -- dispatcher --------------------------------------------------------
+
+
+def _resolve_template(teacher: nn.Module, template: Template) -> Literal["gpt2", "llama"]:
+    """The builder family for ``teacher``: ``template`` itself, or for ``"auto"`` its class."""
+    check_choice("template", template, Template)
+    if template != "auto":
+        return template
+    cls_name = type(teacher).__name__
+    if "GPT2" in cls_name:
+        return "gpt2"
+    if "Llama" in cls_name or "Mistral" in cls_name or "Qwen" in cls_name:
+        return "llama"
+    raise ValueError(
+        f"build_student could not auto-detect template for {cls_name}; "
+        "pass template='gpt2' or 'llama' explicitly"
+    )
 
 
 def build_student(
@@ -520,25 +528,16 @@ def build_student(
     ~7% final PPL at matched parameters; see
     :func:`substill.compression.width_pruner.profile_to_student_config`.
     """
-    check_choice("template", template, Template)
+    template = _resolve_template(teacher, template)
     check_choice("depth_policy", depth_policy, DepthPolicy)
+    if depth_keep is not None and depth_keep < 1:
+        raise ValueError(f"depth_keep must be at least 1 (or None); got {depth_keep!r}")
     if depth_policy == "contiguous_middle" and absorbed_init:
         raise NotImplementedError(
             "depth_policy='contiguous_middle' can't absorb teacher weights: build_student "
             "always takes the teacher's first layers. Use 'contiguous_tail', or pass "
             "absorbed_init=False."
         )
-    if template == "auto":
-        cls_name = type(teacher).__name__
-        if "GPT2" in cls_name:
-            template = "gpt2"
-        elif "Llama" in cls_name or "Mistral" in cls_name or "Qwen" in cls_name:
-            template = "llama"
-        else:
-            raise ValueError(
-                f"build_student could not auto-detect template for {cls_name}; "
-                "pass template='gpt2' or 'llama' explicitly"
-            )
     cfg = profile_to_student_config(
         profile,
         teacher_config=teacher.config,

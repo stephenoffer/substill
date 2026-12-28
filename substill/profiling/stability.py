@@ -154,7 +154,9 @@ def stability_adjusted_rank(
     compute the largest pairwise principal angle across the ``k``-
     truncated bases (the worst retained direction, not the typical one).
     The returned rank is the largest ``k`` for which that angle is at most
-    ``angle_cap_deg``.
+    ``angle_cap_deg``, even when a smaller ``k`` fails: two directions with nearly equal
+    variance can swap order between splits, which breaks the ``k`` that separates them but
+    not a ``k`` that keeps both.
 
     Returns ``(k_stable, max_angle_at_k_stable)``. If no candidate
     meets the cap, returns ``(min_rank, max_angle_at_min_rank)``.
@@ -186,8 +188,6 @@ def stability_adjusted_rank(
         if worst <= angle_cap_deg:
             k_stable = k
             angle_at_stable = worst
-        else:
-            break
     if angle_at_stable == float("inf"):
         angles = []
         for a in range(len(bases)):

@@ -11,6 +11,7 @@ Not called by default. The driver enables it when
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable
 
 import torch
@@ -32,53 +33,71 @@ def correct_teacher(
 ) -> dict[str, float]:
     """Run a short LM-loss fine-tune of ``teacher`` on ``loader``.
 
-    The teacher's parameters are updated in place. Returns a small
-    dict with ``{"initial_loss", "final_loss", "steps"}``. When the loader
-    runs out partway through an accumulation group, the partial group is
-    still applied, scaled as the mean over the batches it holds; no
-    gradient is left on the teacher.
-    """
-    device = resolve_device(teacher, device)
-    teacher.train()
-    opt = torch.optim.AdamW([p for p in teacher.parameters() if p.requires_grad], lr=lr)
-    opt.zero_grad()
+    The teacher's parameters are updated in place, frozen ones included: ``requires_grad`` is
+    switched on for the pass and restored after. ``loader`` is cycled until ``steps *
+    grad_accum`` batches have been drawn, so a short loader still gets ``steps`` updates. A
+    batch whose loss is not finite is skipped but still counts toward that budget, so the
+    returned ``steps`` can fall short; a partial accumulation group left at the end is applied,
+    scaled as the mean over the batches it holds. No gradient is left on the teacher.
 
-    initial_loss = float("nan")
-    last_loss = float("nan")
-    seen = 0
-    micro = 0
-    for batch in loader:
-        if seen >= steps:
-            break
-        batch = to_device(batch, device)
-        labels = labels_of(batch)
-        if labels is None:
-            raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
-        loss = shift_ce(logits_of(run(teacher, batch)), labels)
-        if not torch.isfinite(loss):
-            continue
-        if seen == 0 and micro == 0:
-            initial_loss = float(loss.detach().item())
-        (loss / max(1, grad_accum)).backward()
-        micro += 1
-        if micro % max(1, grad_accum) == 0:
+    Returns a small dict with ``{"initial_loss", "final_loss", "steps"}``.
+
+    Raises:
+        ValueError: If ``loader`` yields no batches, or the teacher has no floating-point
+            parameters to train.
+    """
+    from .distill import _cycle  # distill imports this module, so not at the top
+
+    device = resolve_device(teacher, device)
+    accum = max(1, grad_accum)
+    frozen = [p for p in teacher.parameters() if not p.requires_grad and p.is_floating_point()]
+    trainable = [p for p in teacher.parameters() if p.requires_grad] + frozen
+    if not trainable:
+        raise ValueError(f"{type(teacher).__name__} has no floating-point parameters to correct")
+    for p in frozen:
+        p.requires_grad_(True)
+    try:
+        teacher.train()
+        opt = torch.optim.AdamW(trainable, lr=lr)
+        opt.zero_grad()
+
+        initial_loss = float("nan")
+        last_loss = float("nan")
+        seen = 0
+        micro = 0
+        for batch in itertools.islice(_cycle(loader), max(0, steps) * accum):
+            batch = to_device(batch, device)
+            labels = labels_of(batch)
+            if labels is None:
+                raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
+            loss = shift_ce(logits_of(run(teacher, batch)), labels)
+            if not torch.isfinite(loss):
+                continue
+            if seen == 0 and micro == 0:
+                initial_loss = float(loss.detach().item())
+            (loss / accum).backward()
+            micro += 1
+            if micro % accum == 0:
+                if clip_grad is not None:
+                    torch.nn.utils.clip_grad_norm_(trainable, clip_grad)
+                opt.step()
+                opt.zero_grad()
+                seen += 1
+            last_loss = float(loss.detach().item())
+        tail = micro % accum
+        if tail:  # skipped batches left a partial group at the end: apply what it holds
+            for p in trainable:
+                if p.grad is not None:
+                    p.grad.mul_(accum / tail)  # each part was divided by accum
             if clip_grad is not None:
-                torch.nn.utils.clip_grad_norm_(teacher.parameters(), clip_grad)
+                torch.nn.utils.clip_grad_norm_(trainable, clip_grad)
             opt.step()
-            opt.zero_grad()
             seen += 1
-        last_loss = float(loss.detach().item())
-    tail = micro % max(1, grad_accum)
-    if tail and seen < steps:  # the loader ran out mid-group: apply what it holds
-        for p in teacher.parameters():
-            if p.grad is not None:
-                p.grad.mul_(grad_accum / tail)  # each part was divided by grad_accum
-        if clip_grad is not None:
-            torch.nn.utils.clip_grad_norm_(teacher.parameters(), clip_grad)
-        opt.step()
-        seen += 1
-    opt.zero_grad(set_to_none=True)
-    teacher.eval()
+        opt.zero_grad(set_to_none=True)
+    finally:
+        for p in frozen:
+            p.requires_grad_(False)
+        teacher.eval()
     return {"initial_loss": initial_loss, "final_loss": last_loss, "steps": seen}
 
 

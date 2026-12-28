@@ -12,10 +12,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pytest
 import torch
 import torch.nn as nn
 
 from substill.profiling.functional_score import score_directions
+from substill.util.batches import IGNORE_INDEX, labels_of, shift_ce
 
 
 @dataclass
@@ -206,3 +208,68 @@ def test_fisher_score_does_not_leak_grads_into_teacher_params():
     score_directions(teacher, profile, batches, device="cpu")
     for name, p in teacher.named_parameters():
         assert p.grad is None, f"teacher param {name} has stale grad attached"
+
+
+class _ThreeLayer(nn.Module):
+    """embed -> mix (square) -> qkv (fused, 3x wide) -> tanh -> head; ``keep`` records each."""
+
+    def __init__(self, vocab: int = 30, d: int = 6):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, d)
+        self.mix = nn.Linear(d, d)
+        self.qkv = nn.Linear(d, 3 * d)
+        self.head = nn.Linear(3 * d, vocab)
+
+    def forward(self, input_ids, keep=None):
+        e = self.embed(input_ids)
+        m = self.mix(e)
+        f = self.qkv(m)
+        z = torch.tanh(f)
+        if keep is not None:
+            keep.update(embed=e, qkv=f, tanh=z)
+            for t in keep.values():
+                t.retain_grad()
+        return _Out(logits=self.head(z))
+
+
+def _reference_grad_inner_sq(teacher, batch, name, U, sl=None):
+    """E[(u^T g)^2] from autograd directly, g the summed-token loss gradient at ``name``."""
+    keep = {}
+    labels = labels_of(batch)
+    logits = teacher(batch["input_ids"], keep=keep).logits
+    (shift_ce(logits, labels) * (labels[..., 1:] != IGNORE_INDEX).sum()).backward()
+    teacher.zero_grad(set_to_none=True)
+    g = keep[name].grad if sl is None else keep[name].grad[..., sl[0] : sl[1]]
+    proj = g.double().reshape(-1, g.shape[-1]) @ U.double()
+    return proj.pow(2).mean(dim=0)
+
+
+@pytest.mark.parametrize(
+    ("module_path", "hook_point", "slice_", "reads"),
+    [
+        ("mix", "input", None, "embed"),  # an input as wide as the module's output
+        ("head", "input", None, "tanh"),  # an input narrower than the module's output
+        ("qkv", "output", (6, 12), "qkv"),  # one slice of a fused output
+    ],
+)
+def test_a_branch_is_scored_by_the_gradient_where_it_was_profiled(
+    module_path, hook_point, slice_, reads
+):
+    torch.manual_seed(0)
+    teacher = _ThreeLayer().eval()
+    batch = {"input_ids": torch.randint(0, 30, (2, 8))}
+    width = 6 if slice_ else {"embed": 6, "tanh": 18}[reads]
+    U = torch.linalg.qr(torch.randn(width, width))[0]
+    branch = FakeBranch(
+        name="b",
+        module_path=module_path,
+        kind="ffn.up",
+        slice=slice_,
+        principal_components=U,
+        eigenvalues=torch.ones(width),
+        behavioral_rank=2,
+    )
+    branch.hook_point = hook_point
+    s = score_directions(teacher, FakeProfile(branches=[branch]), [batch], device="cpu")["b"]
+    expected = _reference_grad_inner_sq(teacher, batch, reads, U, slice_)
+    torch.testing.assert_close(s.grad_inner_sq, expected, rtol=1e-4, atol=1e-12)

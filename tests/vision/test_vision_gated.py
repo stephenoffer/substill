@@ -4,11 +4,16 @@ Two invariants make `substill/vision/gated.py` a valid vision analog of LRD:
 
 1. A fully-open gate reproduces the teacher block, so phase 1 starts at the teacher and the
    budget penalty is the only pressure closing channels.
-2. Selection commutes with ReLU, so hardening the learned gates to the top-k channels is
-   function-preserving on those channels — the CNN counterpart of `RestrictedLlama.fold()`.
+2. Selection commutes with BatchNorm and ReLU, so a 0/1 gate on exactly the channels a narrow
+   student keeps computes that student. Hardening the *learned* gates is still not
+   function-preserving, unlike `RestrictedLlama.fold()`: the student is rebuilt from the
+   teacher's weights, without the kept gates' soft values or the phase-1 weights (see
+   `substill/vision/gated.py`).
 """
 
 from __future__ import annotations
+
+import copy
 
 import pytest
 import torch
@@ -45,6 +50,36 @@ def test_open_gate_reproduces_the_block():
         g.g2.fill_(50.0)
         x = torch.randn(2, blk.conv1.in_channels, 8, 8)
         assert torch.allclose(g(x), blk(x), atol=1e-5), (g(x) - blk(x)).abs().max()
+
+
+def test_hard_gates_on_the_kept_channels_compute_the_narrow_student():
+    """Invariant 2, checked where `build_resnet_student` actually narrows: at
+    ``width_ratio=1.0`` it copies every block, so the full-width test cannot see the absorbed
+    convolutions or the BatchNorm slices."""
+    from substill.vision import build_resnet_student, channel_variance_scores
+
+    teacher = _tiny()
+    with torch.no_grad():
+        for mod in teacher.modules():
+            if isinstance(mod, torch.nn.BatchNorm2d):
+                mod.weight.normal_(1.0, 0.2)
+                mod.bias.normal_(0.0, 0.2)
+    calib = [torch.randn(4, 3, 32, 32) for _ in range(2)]
+    scores = channel_variance_scores(teacher, calib, n_batches=2)
+    student, info = build_resnet_student(teacher, scores, width_ratio=0.5)
+
+    gated_teacher = copy.deepcopy(teacher)
+    for name, g in install_channel_gates(gated_teacher).items():
+        k = info[name]["s_width"]
+        assert k < info[name]["width"]
+        with torch.no_grad():
+            for logit, conv in ((g.g1, "conv1"), (g.g2, "conv2")):
+                logit.fill_(-float("inf"))  # sigmoid: exactly 0
+                logit[scores[name][conv].topk(k).indices] = float("inf")  # exactly 1
+    x = torch.randn(2, 3, 32, 32)
+    with torch.no_grad():
+        want, got = gated_teacher(x), student(x)
+    assert torch.allclose(got, want, atol=1e-5), (got - want).abs().max()
 
 
 def test_install_gates_preserves_the_forward():

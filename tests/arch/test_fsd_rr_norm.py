@@ -175,3 +175,33 @@ def test_stiefel_parameters_returns_q():
 def test_stiefel_parameters_empty_when_no_q():
     rr = RRNorm(8, use_q=False)
     assert rr.stiefel_parameters() == []
+
+
+def test_replace_warns_when_unfolded_norms_are_left_in_place():
+    """A pretrained model's norms carry gains, so `skip_unfoldable` leaves every one of them.
+
+    That used to return 0 without a word, and `use_rr_norm=True` then did nothing at all.
+    """
+
+    class RMSNorm(nn.Module):
+        def __init__(self, d, eps=1e-6):
+            super().__init__()
+            self.weight = nn.Parameter(torch.full((d,), 0.5))
+            self.eps = eps
+
+    class M(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ln_trained = nn.LayerNorm(16)
+            self.rms_trained = RMSNorm(16)
+            self.ln_folded = nn.LayerNorm(16)
+
+    m = M()
+    with torch.no_grad():
+        m.ln_trained.weight.mul_(1.5)
+    with pytest.warns(RuntimeWarning, match="left 2 norm.*gamma_fold"):
+        n = replace_layernorm_with_rrnorm(m, d_model=16)
+    assert n == 1
+    assert isinstance(m.ln_trained, nn.LayerNorm)
+    assert isinstance(m.rms_trained, RMSNorm)
+    assert isinstance(m.ln_folded, RRNorm)

@@ -292,7 +292,9 @@ def distill_classifier(
     student.train()
     kd_fn = kd_loss(generative_kd)
     opt = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=lr)
-    history: list[dict] = []
+    # Losses stay on the device until the loop ends: reading each one back is a sync per step.
+    kd_seen: list[Tensor] = []
+    ce_seen: list[Tensor] = []
     step = 0
     while step < total_steps:
         start = step
@@ -315,12 +317,18 @@ def distill_classifier(
             loss.backward()
             torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
             opt.step()
-            history.append({"step": step, "kd": float(kd.item()), "ce": float(ce.item())})
+            kd_seen.append(kd.detach())
+            ce_seen.append(ce.detach())
             if log_every and step % log_every == 0:
-                logger.info("step %d/%d kd=%.4f", step, total_steps, float(kd.item()))
+                logger.info("step %d/%d kd=%.4f", step, total_steps, float(kd_seen[-1]))
             step += 1
         if step == start:
             raise ValueError("train_loader yielded no batches")
+    kd_vals = torch.stack(kd_seen).tolist() if kd_seen else []
+    ce_vals = torch.stack(ce_seen).tolist() if ce_seen else []
+    history = [
+        {"step": i, "kd": k, "ce": c} for i, (k, c) in enumerate(zip(kd_vals, ce_vals, strict=True))
+    ]
     out = {"history": history}
     if val_loader is not None:
         out["student_top1"] = top1_accuracy(student, val_loader, device=device)

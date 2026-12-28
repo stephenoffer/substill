@@ -20,6 +20,7 @@ CPSD post-build conversions (all optional, off by default):
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,7 +29,13 @@ import torch.nn as nn
 
 from .api import DistillResult, TeacherProfile
 from .api import profile as _profile
-from .builders import Template, build_student, gpt2_absorb_targets, llama_absorb_targets
+from .builders import (
+    Template,
+    _resolve_template,
+    build_student,
+    gpt2_absorb_targets,
+    llama_absorb_targets,
+)
 from .compression.diff_rank import RankBudgetController
 from .compression.factored_linear import (
     GatedFactoredLinear,
@@ -38,6 +45,7 @@ from .compression.width_pruner import DepthPolicy
 from .losses.generative_kd import KDLoss
 from .training.distill import distill
 from .util.rr_norm import replace_layernorm_with_rrnorm
+from .util.validation import check_choice
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +229,17 @@ class FSDConfig:
     lr: float = 5e-5
     distill_kwargs: dict = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # Checked here, so a bad config fails before profiling rather than after it.
+        check_choice("template", self.template, Template)
+        check_choice("depth_policy", self.depth_policy, DepthPolicy)
+        check_choice("generative_kd", self.generative_kd, KDLoss)
+        if self.use_diff_rank and not self.use_cpsd_factored:
+            raise ValueError(
+                "use_diff_rank requires use_cpsd_factored (it gates the "
+                "TeacherFactoredLinear edges)."
+            )
+
 
 class FSDPipeline:
     """Orchestrates profile -> build -> (CPSD convert) -> distill over a frozen teacher."""
@@ -250,12 +269,13 @@ class FSDPipeline:
             from .compression.cpi import cpi_rank_map
 
             rank_map = cpi_rank_map(self.teacher, self.profile, head_dim_ratio=c.cpi_head_dim_ratio)
+        template = _resolve_template(self.teacher, c.template)
         self.student = build_student(
             self.teacher,
             self.profile,
             arch_multiplier=c.arch_multiplier,
             absorbed_init=c.absorbed_init,
-            template=c.template,
+            template=template,
             depth_policy=c.depth_policy,
             depth_keep=c.depth_keep,
             rank_map=rank_map,
@@ -274,17 +294,18 @@ class FSDPipeline:
                     self.student.config, "n_embd", getattr(self.student.config, "hidden_size", 0)
                 )
             )
-            replace_layernorm_with_rrnorm(self.student, d_model=d_model)
-        if c.use_cpsd_factored:
-            cls = type(self.teacher).__name__
-            if "GPT2" in cls:
-                convert_gpt2_to_factored(self.student, self.teacher, self.profile)
-            elif any(k in cls for k in ("Llama", "Mistral", "Qwen2", "Qwen3ForCausal")):
-                convert_llama_to_factored(self.student, self.teacher, self.profile)
-            else:
-                raise NotImplementedError(
-                    f"use_cpsd_factored not wired for {cls}; supported: GPT-2, Llama-family."
+            if not replace_layernorm_with_rrnorm(self.student, d_model=d_model):
+                warnings.warn(
+                    "use_rr_norm=True replaced no norm, so the student keeps its own. A norm "
+                    "is replaced only when its gains are 1 and biases 0, since RRNorm would "
+                    "drop them, and a student built from a pretrained teacher copies the "
+                    "teacher's gains into every norm.",
+                    UserWarning,
+                    stacklevel=2,
                 )
+        if c.use_cpsd_factored:
+            convert = convert_gpt2_to_factored if template == "gpt2" else convert_llama_to_factored
+            convert(self.student, self.teacher, self.profile)
         if c.use_diff_rank:
             if not c.use_cpsd_factored:
                 raise ValueError(
@@ -311,7 +332,8 @@ class FSDPipeline:
         }
         # When factored, train V_in/V_out on the Stiefel manifold (MT). Gate alphas and
         # any other Euclidean params land in the standard AdamW group automatically.
-        if c.use_cpsd_factored and "optimizer" not in c.distill_kwargs:
+        # An optimizer the caller passes is used instead, and none is built.
+        if c.use_cpsd_factored and "optimizer" not in {**c.distill_kwargs, **overrides}:
             from .training.stiefel_optim import StiefelAdam, stiefel_param_groups
 
             kwargs["optimizer"] = StiefelAdam(

@@ -96,20 +96,54 @@ def test_graft_is_identity_when_student_matches_teacher(tiny):
 
 
 def test_sequential_absorb_beats_plain_absorb_on_drift(tiny):
-    """The whole point: fitting on the student's own drifted stream must leave the
-    final block's residual drift no worse than not fitting at all."""
+    """The whole point: fitting on the student's own drifted stream must leave every block's
+    residual drift below that of the unfitted absorbed init (`steps_per_block=0`).
+
+    This used to assert only `drift < 2.0`, which the unfitted init passes too."""
     model, calib = tiny
-    cfg = SeqAbsorbConfig(
-        k=12, inner=24, steps_per_block=30, lnf_steps=10, objective="l2", verbose=False
+    common = {"k": 12, "inner": 24, "lnf_steps": 0, "objective": "l2", "verbose": False}
+    torch.manual_seed(0)
+    student, info = sequential_absorb_gpt2(
+        model, calib, SeqAbsorbConfig(**common, steps_per_block=30), device="cpu"
     )
-    student, info = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
+    _, plain = sequential_absorb_gpt2(
+        model, calib, SeqAbsorbConfig(**common, steps_per_block=0), device="cpu"
+    )
     assert student.config.n_embd == 12
-    drifts = [b["drift"] for b in info["block_loss"]]
-    assert len(drifts) == model.config.n_layer
-    assert all(d == d for d in drifts)  # no NaN
-    # Fitted drift stays bounded; the unfitted baseline compounds past 1.0 on
-    # real models. Here we only assert the fit produced a finite, sane stream.
-    assert drifts[-1] < 2.0
+    fitted = [b["drift"] for b in info["block_loss"]]
+    unfitted = [b["drift"] for b in plain["block_loss"]]
+    assert len(fitted) == len(unfitted) == model.config.n_layer
+    for f, u in zip(fitted, unfitted, strict=True):
+        assert f < 0.8 * u, (fitted, unfitted)
+
+
+def test_no_final_norm_steps_leaves_ln_f_alone(tiny, capsys):
+    """`lnf_steps=0` with `verbose=True` raised UnboundLocalError: the fit printed a loss that
+    no step had computed."""
+    model, calib = tiny
+    cfg = SeqAbsorbConfig(k=12, inner=24, steps_per_block=2, lnf_steps=0, verbose=True)
+    student, _ = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
+    # The identity basis absorbs ln_f as its first k entries, and nothing refits it.
+    assert torch.equal(student.transformer.ln_f.weight, model.transformer.ln_f.weight[:12])
+    assert "ln_f" not in capsys.readouterr().out
+
+
+def test_statistics_skip_padding(tiny):
+    """A padded batch gives the statistics of its real tokens alone: the same as the
+    unpadded sequences."""
+    model, calib = tiny
+    ids = calib[0]["input_ids"]
+    mask = torch.ones_like(ids)
+    mask[1, 4:] = 0  # right padding: the real tokens never attend to it
+    padded = [{"input_ids": ids, "attention_mask": mask}]
+    split = [{"input_ids": ids[:1]}, {"input_ids": ids[1:, :4]}]
+    S_pad = residual_second_moment(model, padded, device="cpu")
+    S_split = residual_second_moment(model, split, device="cpu")
+    assert torch.allclose(S_pad, S_split, rtol=1e-5, atol=1e-6), (S_pad - S_split).abs().max()
+    for layer in range(model.config.n_layer):
+        assert torch.equal(
+            _ffn_basis(model, layer, padded, 24, "cpu"), _ffn_basis(model, layer, split, 24, "cpu")
+        )
 
 
 def test_profile_default_yields_identity_residual_basis(tiny):
@@ -136,15 +170,42 @@ def test_profile_default_yields_identity_residual_basis(tiny):
 
 
 def test_graft_objective_runs_and_lowers_loss(tiny):
+    """The graft fit must lower its own objective: block 0's grafted logit KL to the teacher,
+    measured on every calibration sequence, against the unfitted init (`steps_per_block=0`)."""
+    import torch.nn.functional as F
+
+    from substill.compression.seq_absorb import _gpt2_block_parts, _teacher_tail_logits
+
     model, calib = tiny
-    cfg = SeqAbsorbConfig(
-        k=12, inner=24, steps_per_block=20, lnf_steps=5, objective="graft", verbose=False
+    ids = torch.cat([b["input_ids"] for b in calib], 0)
+
+    def graft_kl(student, V):
+        with torch.no_grad():
+            target = F.log_softmax(model(input_ids=ids).logits, -1)
+            h0 = model(input_ids=ids, output_hidden_states=True).hidden_states[0]
+            out_t = _gpt2_block_parts(model.transformer.h[0], h0)[1]
+            pos = torch.arange(ids.shape[1])
+            x = student.transformer.wte(ids) + student.transformer.wpe(pos)
+            state = _gpt2_block_parts(student.transformer.h[0], x)[1]
+            lg = _teacher_tail_logits(model, _graft(state, out_t, V), 1)
+            return float(
+                F.kl_div(F.log_softmax(lg, -1), target, reduction="batchmean", log_target=True)
+            )
+
+    common = {"k": 12, "inner": 24, "lnf_steps": 5, "objective": "graft", "verbose": False}
+    torch.manual_seed(0)
+    student, info = sequential_absorb_gpt2(
+        model, calib, SeqAbsorbConfig(**common, steps_per_block=20), device="cpu"
     )
-    student, info = sequential_absorb_gpt2(model, calib, cfg, device="cpu")
+    unfit, base = sequential_absorb_gpt2(
+        model, calib, SeqAbsorbConfig(**common, steps_per_block=0), device="cpu"
+    )
     assert all(torch.isfinite(torch.tensor(b["loss"])) for b in info["block_loss"])
     with torch.no_grad():
         out = student(input_ids=calib[0]["input_ids"]).logits
     assert torch.isfinite(out).all()
+    fitted, unfitted = graft_kl(student, info["V"]), graft_kl(unfit, base["V"])
+    assert fitted < 0.75 * unfitted, (fitted, unfitted)
 
 
 @pytest.mark.parametrize(

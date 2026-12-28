@@ -150,17 +150,10 @@ def _rotate_1d(b: Tensor, R_out: Tensor) -> Tensor:
     return R_out @ b
 
 
-def _rotate_optim_state_for(
-    optimizer,
-    p: torch.nn.Parameter,
-    R_out: Tensor,
-    R_in: Tensor | None,
-    layout: str,
-) -> None:
-    """Reset Adam state for a re-projected parameter.
+def _reset_optim_state(optimizer, p: torch.nn.Parameter) -> None:
+    """Reset Adam state for a re-projected parameter: zero ``m`` and ``v``, restart the step.
 
-    The simple-and-correct option after a basis rotation: zero BOTH ``m`` and
-    ``v``. Reasons we don't rotate ``m`` alone:
+    The simple-and-correct option after a basis rotation. Reasons we don't rotate ``m`` alone:
 
     - Adam's update is ``lr * m_hat / (sqrt(v_hat) + eps)``. After PRA we
       were rotating ``m`` (preserving magnitude) but zeroing ``v``. With
@@ -255,15 +248,7 @@ def reabsorb_gpt2(
         # Bias.
         b_t = getattr(t_mod, "bias", None)
         b_s = getattr(s_mod, "bias", None)
-        if b_s is not None and b_t is not None and layout == "linear":
-            b_t_d = b_t.detach()
-            b_init_old = absorbed_bias(b_t_d, V_out_old.to(b_t_d))
-            b_init_new = absorbed_bias(b_t_d, V_out_new.to(b_t_d))
-            db = b_s.data.to(b_init_old) - b_init_old
-            db_new = _rotate_1d(db, R_out)
-            b_s.data.copy_((b_init_new + db_new).to(b_s.dtype).to(b_s.device))
-        elif b_s is not None and b_t is not None and layout == "conv1d_gpt2":
-            # Conv1D bias is in output space; treat the same way.
+        if b_s is not None and b_t is not None:  # in output space for Linear and Conv1D alike
             b_t_d = b_t.detach()
             b_init_old = absorbed_bias(b_t_d, V_out_old.to(b_t_d))
             b_init_new = absorbed_bias(b_t_d, V_out_new.to(b_t_d))
@@ -271,10 +256,10 @@ def reabsorb_gpt2(
             db_new = _rotate_1d(db, R_out)
             b_s.data.copy_((b_init_new + db_new).to(b_s.dtype).to(b_s.device))
 
-        # Optimizer state: rotate m, reset v for both weight and bias.
-        _rotate_optim_state_for(optimizer, s_mod.weight, R_out, R_in, layout)
+        # Optimizer state: reset both moments and the step, for the weight and the bias.
+        _reset_optim_state(optimizer, s_mod.weight)
         if b_s is not None:
-            _rotate_optim_state_for(optimizer, b_s, R_out, None, layout)
+            _reset_optim_state(optimizer, b_s)
 
     # Embedding tables: wte, wpe — output-side residual rotation only.
     V_r_old = gpt2_residual_basis(teacher, student, profile_old)
@@ -299,11 +284,11 @@ def reabsorb_gpt2(
     wpe.data.copy_((wpe_init_new + d_wpe @ R_r_e.T).to(wpe.dtype).to(wpe.device))
 
     # Embeddings: zero m, zero v, reset step — same policy as the linear path
-    # (_rotate_optim_state_for). The previous rotate-m + zero-v + no-step-reset
+    # (_reset_optim_state). The previous rotate-m + zero-v + no-step-reset
     # variant produced m/eps updates of ~10^8x effective LR after a re-absorb,
     # which is the failure mode that made training diverge.
     for p in (wte, wpe):
-        _rotate_optim_state_for(optimizer, p, R_r, None, "linear")
+        _reset_optim_state(optimizer, p)
 
     return profile_new
 

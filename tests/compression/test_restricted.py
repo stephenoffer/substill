@@ -64,7 +64,7 @@ def _restricted(k=16, interm=32, n_head=2):
 
 
 def test_fold_is_function_identical():
-    """`fold()` must reproduce the restricted module's logits, not merely approximate them."""
+    """`fold()` must reproduce the restricted module's logits, to float rounding."""
     rm, calib = _restricted()
     ids = calib[0]["input_ids"]
     with torch.no_grad():

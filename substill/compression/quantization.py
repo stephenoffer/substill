@@ -9,14 +9,14 @@ will have once exported to a real low-bit kernel.
 The quantization pipeline:
 
 1. Walk student linears.
-2. AWQ protects the weight columns of the *input* channels with the largest activations.
-   A :class:`BranchProfile` records a module's *output* (and the teacher's, at the
-   teacher's width), so it cannot supply that signal: ranking its channels and using them
-   as input columns protected the wrong axis. Until input-channel statistics are recorded,
-   no columns are protected and ``scheme="awq"`` quantizes like ``"minmax"``; a warning
-   says so when protection was requested.
-3. Per-group min-max quantize the weights to ``bits`` bits.
-4. Replace the module in place.
+2. Per-group min-max quantize the weights to ``bits`` bits (``scheme="minmax"``, the default).
+3. Replace the module in place.
+
+``scheme="awq"`` is accepted but protects nothing yet, so it quantizes exactly like
+``"minmax"`` and warns when protection was requested. AWQ keeps the weight columns of the
+*input* channels with the largest activations in full precision. A :class:`BranchProfile`
+records a module's *output* (and the teacher's, at the teacher's width), so it cannot supply
+that signal: ranking its channels and using them as input columns protected the wrong axis.
 
 The QAD fine-tune keeps weights quantized during forward but runs the
 quantization op with a straight-through estimator so gradients flow.
@@ -74,20 +74,25 @@ def _group_fake_quant(W: Tensor, bits: int, group_size: int) -> Tensor:
     orig_shape = W.shape
     W2 = W.reshape(-1, orig_shape[-1])
     d_in = W2.shape[1]
-    n_groups = (d_in + group_size - 1) // group_size
+    if d_in % group_size == 0:
+        # Every group at once, as a (rows, n_groups, group_size) view: the same numbers as the
+        # loop below, without a Python iteration per group on every QAD forward.
+        groups = W2.reshape(W2.shape[0], d_in // group_size, group_size)
+        return _fake_quant_last_dim(groups, qmax).reshape(orig_shape)
     out = torch.empty_like(W2)
-    for g in range(n_groups):
-        a = g * group_size
-        b = min(a + group_size, d_in)
-        block = W2[:, a:b]
-        with torch.no_grad():
-            scale = block.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / qmax
-        q = block / scale
-        q_round = q.round().clamp(-qmax, qmax)
-        # Standard STE: forward gets q_round, backward gets identity through q.
-        q_ste = q + (q_round - q).detach()
-        out[:, a:b] = q_ste * scale
+    for a in range(0, d_in, group_size):
+        out[:, a : a + group_size] = _fake_quant_last_dim(W2[:, a : a + group_size], qmax)
     return out.reshape(orig_shape)
+
+
+def _fake_quant_last_dim(block: Tensor, qmax: int) -> Tensor:
+    """Symmetric fake-quantize with one scale per slice along the last dim (STE)."""
+    with torch.no_grad():
+        scale = block.abs().amax(dim=-1, keepdim=True).clamp_min(1e-8) / qmax
+    q = block / scale
+    # Standard STE: forward gets the rounded q, backward gets identity through q.
+    q_ste = q + (q.round().clamp(-qmax, qmax) - q).detach()
+    return q_ste * scale
 
 
 # -- quantized linear --------------------------------------------------
@@ -185,7 +190,7 @@ def quantize_student(
     student: nn.Module,
     profile: TeacherProfile | None = None,
     *,
-    scheme: Scheme = "awq",
+    scheme: Scheme = "minmax",
     bits: int = 4,
     group_size: int = 128,
     protect_fraction: float = 0.05,
@@ -193,7 +198,13 @@ def quantize_student(
 ) -> QuantizationReport:
     """Replace linear modules in ``student`` with quantized versions.
 
-    Returns a :class:`QuantizationReport` summarizing what was done.
+    Returns a :class:`QuantizationReport` summarizing what was done. Linears it leaves alone
+    are listed in ``report.skipped``: the head and embeddings, the linears inside an
+    ``nn.MultiheadAttention`` or ``nn.TransformerEncoderLayer`` (whose forward reads their
+    ``.weight``, which a quantized layer does not have), and any layer whose weight cannot be
+    copied (an uninitialized lazy layer, a packed low-bit weight), which also warns.
+
+    ``scheme="awq"`` quantizes exactly like ``"minmax"``: see the module docstring.
 
     Raises:
         ValueError: If ``student`` is itself a linear layer: it cannot be replaced in place,
@@ -219,6 +230,9 @@ def quantize_student(
         raise ValueError(f"protect_fraction must be in [0, 1], got {protect_fraction}")
     skip_set = set(skip_names)
     report = QuantizationReport()
+    readers = {
+        n: type(m).__name__ for n, m in student.named_modules() if isinstance(m, _READS_WEIGHT)
+    }
 
     # Snapshot the (name, module) list up front because we mutate in-place.
     targets: list[tuple[str, nn.Module]] = []
@@ -241,25 +255,33 @@ def quantize_student(
         if "lm_head" in name or "embed" in name.lower():
             report.skipped.append(name)
             continue
+        parent = name.rpartition(".")[0]
+        if parent in readers:
+            report.skipped.append(f"{name} ({readers[parent]} reads its .weight directly)")
+            continue
         try:
-            _replace_linear(
-                student, name, module, profile, scheme, bits, group_size, protect_fraction
+            _replace_linear(student, name, module, bits, group_size)
+        except (ValueError, RuntimeError) as e:
+            # ValueError: an uninitialized lazy parameter. RuntimeError: a weight that does not
+            # copy into an (out, in) fp32 master, such as a packed low-bit one.
+            reason = f"{name} ({type(e).__name__}: {e})"
+            warnings.warn(
+                f"quantize_student left {reason} unquantized", RuntimeWarning, stacklevel=2
             )
-            report.replaced += 1
-        except Exception as e:  # pragma: no cover
-            report.skipped.append(f"{name} ({type(e).__name__}: {e})")
+            report.skipped.append(reason)
+            continue
+        report.replaced += 1
     return report
 
 
+# Modules whose forward reads a child linear's ``.weight`` itself: nn.MultiheadAttention passes
+# ``out_proj.weight`` to the attention kernel, and nn.TransformerEncoderLayer's inference fast
+# path reads ``linear1.weight``/``linear2.weight``. Their linears are left unquantized.
+_READS_WEIGHT = (nn.MultiheadAttention, nn.TransformerEncoderLayer)
+
+
 def _replace_linear(
-    root: nn.Module,
-    name: str,
-    module: nn.Module,
-    profile,
-    scheme: Scheme,
-    bits: int,
-    group_size: int,
-    protect_fraction: float,
+    root: nn.Module, name: str, module: nn.Module, bits: int, group_size: int
 ) -> None:
     is_conv1d = hasattr(module, "nf") and not isinstance(module, nn.Linear)
     if is_conv1d:
@@ -271,32 +293,17 @@ def _replace_linear(
         in_features = module.in_features
         out_features = module.out_features
     bias = getattr(module, "bias", None)
-    b_t = bias.detach().clone() if bias is not None else None
-
-    # A profile describes this module's outputs, not the input channels AWQ protects (see the
-    # module docstring), so no columns are protected.
-    protected_idx = None
-
-    W_init = W.clone()
-    if protected_idx is not None:
-        # Zero out protected columns in the fake-quant path; the values are
-        # restored from protected_weight at forward time.
-        W_init[:, protected_idx] = 0.0
-
     new_cls = QuantizedConv1D if is_conv1d else QuantizedLinear
     new_module = new_cls(
         in_features=in_features,
         out_features=out_features,
         bits=bits,
         group_size=group_size,
-        bias=b_t is not None,
-        protected_idx=protected_idx,
+        bias=bias is not None,
     ).to(W.device)  # fp32 master weights, on the replaced layer's device
-    new_module.fp_weight.data.copy_(W_init)
-    if b_t is not None:
-        new_module.bias.data.copy_(b_t)
-    if protected_idx is not None and protected_idx.numel() > 0:
-        new_module.protected_weight.data.copy_(W[:, protected_idx])
+    new_module.fp_weight.data.copy_(W)
+    if bias is not None:
+        new_module.bias.data.copy_(bias.detach())
 
     _set_submodule(root, name, new_module)
 

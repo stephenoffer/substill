@@ -27,9 +27,9 @@ the student must reproduce. Running streaming PCA on the folded teacher's
 post-norm activations (which equal ``norm0(x)``) gives the right covariance
 basis for absorbed init.
 
-This module operates on a *copy* of the teacher; the in-memory teacher is
-never modified. The folded copy is only used for profiling; the original
-teacher computes the true forward pass during distillation.
+Every function here changes the model it is given in place. To profile a folded teacher
+while the original computes the true forward pass during distillation, fold a
+``copy.deepcopy`` of it.
 """
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ def fold_shared_norm(model: nn.Module, norm_path: str, linear_paths: list[str]) 
     while resetting γ only once (after all consumers are done).
 
     Implementation: capture γ/β snapshots, fold them into every consumer
-    using the captured values, then reset γ=1, β=0 once.
+    using the captured values, then reset γ=1, β=0 once. Operates in-place on ``model``.
     """
     norm = model.get_submodule(norm_path)
     gamma = getattr(norm, "weight", None)
@@ -208,6 +208,7 @@ def fold_gpt2(model: nn.Module) -> None:
     """Fold all LN γ/β values in a HF GPT-2 model into their downstream linears.
 
     Skips ``ln_f`` (would couple to the tied LM head / embedding table).
+    Operates in-place; deep-copy the model first if you need to keep the original.
     """
     h = model.transformer.h
     for i in range(len(h)):

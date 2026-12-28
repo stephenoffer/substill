@@ -3,10 +3,13 @@
 The bug
 -------
 
-The current absorbed-init code at [substill/builders.py:477-485](../builders.py#L477-L485)
-runs streaming PCA *per branch* — one basis ``V_q`` for q_proj output, one
-``V_k`` for k_proj, one ``V_v`` for v_proj. For grouped-query attention (GQA,
-``num_kv_heads < num_attention_heads``) this breaks attention preservation.
+A basis taken *per branch* — one PCA basis ``V_q`` for q_proj output, one ``V_k`` for
+k_proj, one ``V_v`` for v_proj — breaks attention preservation for grouped-query attention
+(GQA, ``num_kv_heads < num_attention_heads``). (The absorbed init in
+:func:`substill.builders.llama_absorb_targets` avoids it by keeping whole heads when the
+student keeps the head dimension and group size. When heads are shattered and the key/value
+width differs from the hidden width, it still takes per-branch PCA bases for k_proj and
+v_proj, with the residual basis for q_proj.)
 
 Per-head, the attention score is ``q_h · k_g`` where ``q_h`` is a query head
 in KV-group g and ``k_g`` is that group's key (each d_h-dimensional). Under a

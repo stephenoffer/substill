@@ -169,6 +169,17 @@ def _l2_normalize(Z: Tensor, eps: float = 1e-6) -> Tensor:
     return F.normalize(Z, dim=-1, eps=eps)
 
 
+def _real_rows(hidden: Tensor, mask: Tensor) -> Tensor:
+    """The ``(N_real, C)`` rows of ``hidden`` where ``mask`` is nonzero.
+
+    Applies only when ``hidden``'s leading dimensions are the mask's shape, the rule profiling
+    uses; any other hidden is returned whole.
+    """
+    if tuple(hidden.shape[:-1]) != tuple(mask.shape):
+        return hidden
+    return hidden[mask.to(hidden.device).bool()]
+
+
 def _to_nk(Z: Tensor) -> Tensor:
     """Flatten any leading batch/time dims to give ``(N, k)``."""
     if Z.dim() <= 1:
@@ -345,7 +356,14 @@ class F_ASDLoss(nn.Module):
         teacher_hiddens: dict[str, Tensor],
         *,
         step_frac: float | None = None,
+        mask: Tensor | None = None,
     ) -> Tensor:
+        """The feature loss between the student's and the teacher's branch hiddens.
+
+        ``mask`` is the batch's ``(B, T)`` attention mask: only positions where it is nonzero
+        enter the Gram, CKA and Procrustes terms, so padding does not count. It applies to
+        hiddens shaped ``(B, T, C)``; hiddens of any other shape are used whole.
+        """
         weights = self._resolve_weights(step_frac)
         if not weights:
             # nothing to compute
@@ -358,6 +376,8 @@ class F_ASDLoss(nn.Module):
                 continue
             s_hid = student_hiddens[name]
             t_hid = teacher_hiddens[name]
+            if mask is not None:
+                s_hid, t_hid = _real_rows(s_hid, mask), _real_rows(t_hid, mask)
 
             Z_s = self._project_student(name, s_hid)
             Z_t = self._project_teacher(name, t_hid).detach()

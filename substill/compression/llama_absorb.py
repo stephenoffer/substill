@@ -44,6 +44,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..util.batches import attention_mask_of
 from ..util.device import accum_device, eval_mode, resolve_device
 from ..util.hf import head_dim_of, student_like
 
@@ -196,7 +197,7 @@ def calib_forward(model, batch, device, **kwargs):
     from calibration data select rows with it, so padding never counts as data.
     """
     ids = batch["input_ids"].to(device)
-    mask = batch.get("attention_mask") if isinstance(batch, dict) else None
+    mask = attention_mask_of(batch)  # a dict or a BatchEncoding, which is not a dict
     if mask is not None:
         mask = mask.to(device)
         kwargs["attention_mask"] = mask
@@ -290,7 +291,7 @@ def llama_norm_input_second_moments(teacher, calib, *, device=None) -> Tensor:
     try:
         with eval_mode(teacher):
             for b in calib:
-                mask = b.get("attention_mask") if isinstance(b, dict) else None
+                mask = attention_mask_of(b)
                 keep[:] = [] if mask is None else [mask.to(dev).bool().reshape(-1)]
                 calib_forward(teacher, b, dev)
     finally:
@@ -358,7 +359,7 @@ def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
     The config starts from the teacher's, so everything that is not a width carries over:
     RoPE scaling (Llama-3.x's ``llama3`` rope type), the bos/eos/pad token ids that
     ``generate()`` stops on, the norm epsilon, the activation, a Mistral teacher's sliding
-    window. A Mistral teacher gets a Mistral student.
+    window, and whether the projections carry biases. A Mistral teacher gets a Mistral student.
     """
     return student_like(
         teacher,
@@ -367,8 +368,6 @@ def build_narrow_llama(teacher, k: int, interm: int, n_head: int, n_kv: int):
         num_attention_heads=int(n_head),
         num_key_value_heads=int(n_kv),
         head_dim=head_dim_of(teacher.config),
-        attention_bias=False,
-        mlp_bias=False,
         tie_word_embeddings=False,
     )
 
@@ -389,6 +388,9 @@ def absorb_llama(
     the arbitrary choice `docs/init_findings.md` §9a-9b found no rule beats. Taking both as
     *prefixes* is what makes the query/kv pairing survive -- but only when the student keeps
     the teacher's group size, which `check_head_geometry` enforces.
+
+    Biases follow their weights (a q/k/v bias keeps its head rows, an output bias is projected
+    onto ``V``), and Qwen3's per-head ``q_norm``/``k_norm`` are copied as they are.
     """
     dev = V.device
     V = V.float()
@@ -402,20 +404,40 @@ def absorb_llama(
     s.model.embed_tokens.weight.data.copy_(t.model.embed_tokens.weight.detach().to(dev).float() @ V)
     s.lm_head.weight.data.copy_(t.lm_head.weight.detach().to(dev).float() @ V)
 
+    def w(lin):
+        return lin.weight.detach().to(dev).float()
+
+    def b(lin):
+        return lin.bias.detach().to(dev).float()
+
     for i, (tl, sl) in enumerate(zip(t.model.layers, s.model.layers, strict=True)):
         E = interm_bases[i].to(dev).float()  # (t_interm, s_interm) selection
         ta, sa = tl.self_attn, sl.self_attn
         # q/k/v: (out, in) -> keep leading head rows, project input columns onto V
-        sa.q_proj.weight.data.copy_(ta.q_proj.weight.detach().to(dev).float()[:q_rows] @ V)
-        sa.k_proj.weight.data.copy_(ta.k_proj.weight.detach().to(dev).float()[:kv_rows] @ V)
-        sa.v_proj.weight.data.copy_(ta.v_proj.weight.detach().to(dev).float()[:kv_rows] @ V)
+        sa.q_proj.weight.data.copy_(w(ta.q_proj)[:q_rows] @ V)
+        sa.k_proj.weight.data.copy_(w(ta.k_proj)[:kv_rows] @ V)
+        sa.v_proj.weight.data.copy_(w(ta.v_proj)[:kv_rows] @ V)
         # o_proj: (d, n_head*head_dim) -> project output onto V, keep the same head cols
-        sa.o_proj.weight.data.copy_(V.T @ ta.o_proj.weight.detach().to(dev).float()[:, :q_rows])
+        sa.o_proj.weight.data.copy_(V.T @ w(ta.o_proj)[:, :q_rows])
+        # Biases (Qwen2's q/k/v; `attention_bias`) follow their rows; whole heads are kept, so
+        # Qwen3's per-head q_norm/k_norm carry over as they are.
+        for name, rows in (("q_proj", q_rows), ("k_proj", kv_rows), ("v_proj", kv_rows)):
+            if ta.get_submodule(name).bias is not None:
+                sa.get_submodule(name).bias.data.copy_(b(ta.get_submodule(name))[:rows])
+        if ta.o_proj.bias is not None:
+            sa.o_proj.bias.data.copy_(V.T @ b(ta.o_proj))
+        for name in ("q_norm", "k_norm"):
+            if hasattr(ta, name):
+                sa.get_submodule(name).weight.data.copy_(ta.get_submodule(name).weight.detach())
 
         tm, sm = tl.mlp, sl.mlp
-        sm.gate_proj.weight.data.copy_(E.T @ tm.gate_proj.weight.detach().to(dev).float() @ V)
-        sm.up_proj.weight.data.copy_(E.T @ tm.up_proj.weight.detach().to(dev).float() @ V)
-        sm.down_proj.weight.data.copy_(V.T @ tm.down_proj.weight.detach().to(dev).float() @ E)
+        sm.gate_proj.weight.data.copy_(E.T @ w(tm.gate_proj) @ V)
+        sm.up_proj.weight.data.copy_(E.T @ w(tm.up_proj) @ V)
+        sm.down_proj.weight.data.copy_(V.T @ w(tm.down_proj) @ E)
+        if tm.gate_proj.bias is not None:  # `mlp_bias`
+            sm.gate_proj.bias.data.copy_(E.T @ b(tm.gate_proj))
+            sm.up_proj.bias.data.copy_(E.T @ b(tm.up_proj))
+            sm.down_proj.bias.data.copy_(V.T @ b(tm.down_proj))
 
         # Norms are affine-free after the gamma fold; `norm_gain` restores the scale the
         # truncated stream loses (see `rms_gain`). A dict gives each norm its own gain, the
@@ -432,8 +454,3 @@ def absorb_llama(
 
 def _gain_at(norm_gain: float | dict[str, float], name: str) -> float:
     return float(norm_gain[name] if isinstance(norm_gain, dict) else norm_gain)
-
-
-# ---------------------------------------------------------------------------
-# Sequential gap-closing fit, solved in closed form
-# ---------------------------------------------------------------------------

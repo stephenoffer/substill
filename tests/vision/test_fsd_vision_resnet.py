@@ -72,7 +72,10 @@ def test_distill_classifier_runs_and_reports_top1():
         log_every=0,
     )
     assert len(out["history"]) == 6
+    assert [h["step"] for h in out["history"]] == list(range(6))
+    assert all(type(h["kd"]) is float and type(h["ce"]) is float for h in out["history"])
     assert all(torch.isfinite(torch.tensor(h["kd"])) for h in out["history"])
+    assert distill_classifier(teacher, student, _loader(n=1), total_steps=0)["history"] == []
     assert 0.0 <= out["student_top1"] <= 1.0
     # top1_accuracy is also callable standalone.
     assert 0.0 <= top1_accuracy(teacher, _loader(n=2)) <= 1.0

@@ -228,9 +228,7 @@ class HybridCollator:
             draw_on = self._rng.random() < self.ratio and len(self.replay_buffer) >= self.on_batch
             if draw_on:
                 batch = self.replay_buffer.sample(self.on_batch)
-                if batch is None:
-                    draw_on = False
-                else:
+                if batch is not None:
                     yield {"source": "on", "batch": batch}
                     continue
             try:
