@@ -164,9 +164,10 @@ original's. The recipe is `scripts/capacity/vla_compress.py`; the numbers are in
 
 The energy ranking scores each unit alone, so it can keep two units that write the same thing,
 and the refit cannot bring back a direction no kept unit carries. `exchange_units` instead
-ranks each unit by what deleting it costs while the others are free to compensate, then tries
-exact one-for-one swaps and keeps any that lower the refitted error. It returns the units and
-the refitted down-projection together:
+scores each unit by what deleting it costs while the others are free to compensate. It drops
+units in 64 blocks, rescoring the rest after each block so two units that back each other up are
+not dropped together, then tries exact one-for-one swaps and keeps any that lower the refitted
+error. It returns the units and the refitted down-projection together:
 
 ```python
 for m, gram in zip(mlps, rec.gram):
@@ -174,19 +175,22 @@ for m, gram in zip(mlps, rec.gram):
     substill.narrow_mlp(m, fit.units, writer_weight=fit.writer)
 ```
 
-Halving every MLP of SmolVLA this way, with no training, leaves its actions 30% closer to the
+Halving every MLP of SmolVLA this way, with no training, leaves its actions 41% closer to the
 full policy's than the energy refit does on the 30 held-out test frames (mean squared
-difference 0.022 against 0.032), and 20% closer on the 30 later frames. Calibrated on the
-other half of the training frames, the gains are 18% and 25%. On five vision models (ViT-B/16,
+difference 0.019 against 0.032), and 43% closer on the 30 later frames. Calibrated on the
+other half of the training frames, the gains are 32% and 45%. On five vision models (ViT-B/16,
 DeiT-B, CLIP ViT-B/16, Swin-B and ConvNeXt-B) at 75% and 50% of each MLP, it keeps more
-ImageNet top-1 in 9 of the 10 cases, by 0.4 points on average and up to 1.2 (ConvNeXt-B at
-half width). For language models, keep `energy_units` and `refit_writer`, which is what
-`shrink_mlps` does for them.
+ImageNet top-1 in 9 of the 10 cases, by 0.8 points on average and up to 2.2 (ConvNeXt-B at
+half width). The gain is in the start: after SmolVLA's two-stage distillation, a start chosen
+with one-shot ranking and swaps ended level with the energy start (0.018 against 0.019 on the
+test frames, 0.0081 against 0.0079 on the later ones), so it matters most when the shrunk model
+is used without training or trained briefly. For language models, keep `energy_units` and
+`refit_writer`, which is what `shrink_mlps` does for them.
 
-It solves dense float64 systems, a few times slower than the energy refit: 21 seconds for all
-of SmolVLA's MLPs on one L4 GPU, against 2. The defaults are the measured setting
-(`initial="obs"`, `damping="shrinkage"`, `ridge=0.01`, `rounds=3`); `rounds=0` skips the
-swaps. The experiment and every arm's numbers are in
+It solves dense float64 systems, slower than the energy refit: 30 seconds for all of SmolVLA's
+MLPs on one L4 GPU, against 2. The defaults are the measured setting (`initial="greedy"`,
+`damping="shrinkage"`, `ridge=0.01`, `rounds=3`); `rounds=0` skips the swaps. The experiment
+and every arm's numbers are in
 [`experiments/exchange`](https://github.com/stephenoffer/substill/tree/main/experiments/exchange).
 
 

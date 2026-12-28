@@ -251,3 +251,92 @@ ConvNeXt-B, DeiT-B, Swin-B, CLIP ViT-B/16) and SmolVLA (both calibration halves,
   it has higher top-1 than `swaps:0.01` in at least 7 of the 10 vision pairs and lower SmolVLA
   error on both frame sets with both calibration halves. Otherwise `swaps:0.01` stays.
 
+
+## Results, rounds 4 and 5 and the SmolVLA recovery (2026-12-28)
+
+Files: `exch4-*` (round 4, the first three language models), `exch5-*` (round 4's variants on the
+three new language models), `exch6-*` (round 5), `exch6-vla-{a,b}.json` (round 5 on SmolVLA,
+calibrated on `train[::2]` and `train[1::2]`), `exch-vla-rec-{energy,swaps}.json` (the recovery
+pair). No job log has a traceback. Each arm is judged against `energy:0.01` from its own job.
+
+**Round 4: no candidate.** WikiText-2 perplexity:
+
+| Arm | Qwen2.5-0.5B 75% | 50% | Llama-3.2-1B 75% | 50% | Gemma-3-1B 75% | 50% | Lower in |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `energy:0.01` | 18.63 | 32.82 | 15.26 | 27.53 | 17.06 | 31.49 | |
+| `obs-fixed:0.01` | 41.16 | 216.47 | 16.42 | 30.42 | 20.54 | 38.09 | 0 of 6 |
+| `swaps-fixed:0.01` | 19.60 | 177.77 | 16.32 | 30.77 | 20.24 | 38.96 | 0 of 6 |
+| `sens+swaps-fixed:0.01` | 18.90 | 62.10 | 16.23 | 28.07 | 20.35 | 41.30 | 0 of 6 |
+| `obs/uniform:0.01` | 37.70 | 203.86 | 16.35 | 29.88 | 20.29 | 38.08 | |
+| `energy/shrink:0.01` | 18.63 | 32.86 | 15.24 | 27.25 | 17.05 | 31.53 | |
+
+The two diagnostic rows settle the question round 4 asked: the energy units refitted with
+shrinkage match the energy refit (within 1% everywhere), and the `obs` units refitted the
+energy way lose as badly as with their own refit. The damage comes from which units are kept,
+not from the refit's ridge. On the three new models the first three rows were lower in 1, 2
+and 1 of 6 pairs.
+
+**Round 5, language models: fails.** No arm reaches 10 of 12.
+
+| Arm | Lower than `energy:0.01` in | New models | Mean perplexity ratio | Mean quality change |
+|---|---:|---:|---:|---:|
+| `greedy:0.01` | 3 of 12 | 3 of 6 | 1.050 | +1.1 |
+| `gswaps:0.01` | 2 of 12 | 2 of 6 | 1.053 | +1.3 |
+| `sens+greedy:0.01` | 4 of 12 | 2 of 6 | 1.058 | +0.2 |
+
+Dropping units a block at a time fixes the collapse on Qwen2.5-0.5B (half width 32.85 against
+`obs`'s 199.5, energy 32.82) but does not beat the energy ranking: both block-wise arms are 5–8%
+worse on Llama-3.2-1B, 15–28% worse on Gemma-3-1B and up to 8% worse on OLMo-2-1B, within 1% on
+Qwen2.5-0.5B and SmolLM2-1.7B, and 1–3% better only on Qwen2.5-1.5B. Language models keep
+`energy_units` and `refit_writer`.
+
+**Round 5, vision and SmolVLA: both block-wise arms pass.** ImageNetV2 top-1 (%):
+
+| Model | Keep | `energy:0.01` | `swaps:0.01` | `greedy:0.01` | `gswaps:0.01` |
+|---|---|---:|---:|---:|---:|
+| ViT-B/16 | 75% | 73.56 | 73.81 | 73.71 | 73.72 |
+| | 50% | 67.04 | 67.35 | 67.97 | 68.08 |
+| ConvNeXt-B | 75% | 74.65 | 74.79 | 74.60 | 74.71 |
+| | 50% | 63.30 | 64.54 | 65.51 | 65.48 |
+| DeiT-B | 75% | 65.29 | 65.58 | 65.64 | 65.66 |
+| | 50% | 57.79 | 57.95 | 59.15 | 59.21 |
+| Swin-B | 75% | 73.10 | 73.11 | 72.99 | 73.00 |
+| | 50% | 63.98 | 64.54 | 65.19 | 65.18 |
+| CLIP ViT-B/16 | 75% | 74.52 | 74.38 | 74.54 | 74.59 |
+| | 50% | 65.35 | 66.12 | 67.16 | 67.14 |
+
+`greedy` and `gswaps` each beat `swaps:0.01` in 7 of the 10 pairs (the bar). Against
+`energy:0.01`, `gswaps` is higher in 9 of 10, by 0.82 points on average and up to 2.18
+(ConvNeXt-B at half width); the one loss is Swin-B at 75%, by 0.10.
+
+SmolVLA, every MLP halved, no training: mean squared difference from the full policy's actions,
+with the reduction against `energy:0.01` and its paired 95% bootstrap interval over the 30
+episodes:
+
+| Calibration | Arm | Test frames | Later frames |
+|---|---|---:|---:|
+| `train[::2]` | `energy:0.01` | 0.0316 | 0.0230 |
+| | `swaps:0.01` | 0.0221, 30% [13, 41] | 0.0184, 20% [−26, 51] |
+| | `greedy:0.01` | 0.0215, 32% [13, 45] | 0.0134, 42% [13, 59] |
+| | `gswaps:0.01` | 0.0186, 41% [22, 52] | 0.0131, 43% [15, 59] |
+| `train[1::2]` | `energy:0.01` | 0.0310 | 0.0240 |
+| | `swaps:0.01` | 0.0254, 18% [−1, 32] | 0.0180, 25% [−8, 48] |
+| | `greedy:0.01` | 0.0247, 20% [−6, 40] | 0.0134, 44% [21, 58] |
+| | `gswaps:0.01` | 0.0211, 32% [10, 47] | 0.0132, 45% [22, 59] |
+
+Both block-wise arms are lower than `swaps:0.01` on both frame sets with both halves, so both
+pass. The rule did not say how to choose between two passing arms. We take `gswaps`
+(`exchange_units(initial="greedy", rounds=3)`): it is lower than `greedy` on all four SmolVLA
+frame sets and higher in 7 of the 10 vision pairs, and against `swaps:0.01` its SmolVLA error is
+16–17% lower on the test frames (intervals [−0.1, 26] and [1, 30]) and 27–29% lower on the later
+ones ([10, 44] and [10, 41]). It becomes the default of
+`exchange_units` and of `shrink_mlps` for vision models and robot policies. It costs about twice
+`greedy`'s fitting time: 30 s for all of SmolVLA's MLPs against 16 (`swaps` 21, energy 2), and
+13 s against 7 on ViT-B/16.
+
+**SmolVLA recovery: the advantage is only before training.** After the capacity lab's two-stage
+distillation with four noise draws per frame, the `swaps:0.01` start ends at 0.0182 on the test
+frames against the energy start's 0.0192 (5% lower, [−22, 31]) and at 0.0081 on the later frames
+against 0.0079 (2% higher, [−32, 23]). The rule needed lower on both, so it fails: the docs say the
+gain is in the start. This was measured with `swaps:0.01`, before `gswaps` existed; whether the
+larger `gswaps` start survives training is not measured.

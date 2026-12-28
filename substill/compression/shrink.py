@@ -23,8 +23,9 @@ from .mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
 
 Select = Literal["energy", "obs", "swaps"]
 # From experiments/exchange (every MLP halved, no training): choosing units by the error after
-# the refit beat the energy ranking on five vision models and SmolVLA, and lost on every
-# language model. Kinds not listed, and models of no known kind, get "energy".
+# the refit, dropped a block at a time and then exchanged, beat the energy ranking on five vision
+# models and SmolVLA, and lost on language models. Kinds not listed, and models of no known
+# kind, get "energy".
 SELECT: dict[Kind, Select] = {"language": "energy", "vision": "swaps", "policy": "swaps"}
 LAYOUTS = (("gate_proj", "up_proj", "down_proj"), ("gate_up_proj", "down_proj"), ("fc1", "fc2"))
 ROUND = 32  # kept widths are multiples of this, as fast kernels want
@@ -80,10 +81,12 @@ def shrink_mlps(
         keep: The share of each MLP's units to keep, in (0, 1].
         select: How to choose the units. ``"energy"`` ranks each unit by the output energy it
             writes alone (:func:`~.mlp_width.energy_units`, then
-            :func:`~.mlp_width.refit_writer`). ``"obs"`` ranks it by what deleting it costs
-            with the others refitted, and ``"swaps"`` then tries exchanges
-            (:func:`~.exchange.exchange_units`). Default: by kind, ``"swaps"`` for vision
-            models and robot policies, ``"energy"`` for language models and anything else.
+            :func:`~.mlp_width.refit_writer`). ``"obs"`` ranks it once by what deleting it
+            costs with the others refitted. ``"swaps"`` drops units a block at a time by that
+            cost, updating it after each block, then tries exchanges
+            (:func:`~.exchange.exchange_units` with its defaults). Default: by kind,
+            ``"swaps"`` for vision models and robot policies, ``"energy"`` for language models
+            and anything else.
         ridge: The refit's ridge, relative to the units' energy (0.01 in every measured run).
         kind: ``"language"``, ``"vision"`` or ``"policy"``. Default: guessed by
             :func:`~substill.kinds.model_kind`.
@@ -153,7 +156,9 @@ def shrink_mlps(
                 units = energy_units(gram, w, k)
                 fits[name] = units, refit_writer(gram, w, units, ridge)
             elif k < n:
-                fit = exchange_units(gram, w, k, ridge=ridge, rounds=3 if select == "swaps" else 0)
+                # "swaps" is exchange_units' measured defaults; "obs" is its one-shot ranking.
+                one_shot = {"initial": "obs", "rounds": 0} if select == "obs" else {}
+                fit = exchange_units(gram, w, k, ridge=ridge, **one_shot)
                 fits[name] = fit.units, fit.writer
         del rec
     widths = {}

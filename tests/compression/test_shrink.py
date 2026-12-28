@@ -40,7 +40,8 @@ def by_hand(model, calib, select):
             units = substill.energy_units(g, w, 64)
             substill.narrow_mlp(m, units, writer_weight=substill.refit_writer(g, w, units))
         else:
-            fit = substill.exchange_units(g, w, 64)
+            one_shot = {"initial": "obs", "rounds": 0} if select == "obs" else {}
+            fit = substill.exchange_units(g, w, 64, **one_shot)
             substill.narrow_mlp(m, fit.units, writer_weight=fit.writer)
 
 
@@ -49,7 +50,7 @@ def same_weights(a, b):
         assert na == nb and torch.equal(pa, pb), na
 
 
-@pytest.mark.parametrize("select", [None, "swaps"])
+@pytest.mark.parametrize("select", [None, "swaps", "obs"])
 def test_matches_the_guide_loop_and_reloads(tmp_path, select):
     model, calib = tiny_llama(), batches()
     expected = copy.deepcopy(model)

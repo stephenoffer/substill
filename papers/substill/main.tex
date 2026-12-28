@@ -274,10 +274,11 @@ what it writes alone, so it can keep two units that write the same direction, an
 cannot restore a direction no kept unit carries. For vision models and robot policies, substill
 can instead rank each unit by the error its deletion leaves while every other unit is refitted
 to compensate. That is the Optimal Brain Surgeon cost of a whole input column,
-$\lVert W_{:,j}\rVert^2 / [K^{-1}]_{jj}$ with $K = A + \lambda\,\mathrm{diag}(A)$. It then tries
-exact exchanges of one kept unit for one removed unit, each scored through a Schur complement
-and kept only when the refitted objective falls, for up to three rounds. Language models keep
-the energy score.
+$\lVert W_{:,j}\rVert^2 / [K^{-1}]_{jj}$ with $K = A + \lambda\,\mathrm{diag}(A)$. Units are
+dropped in 64 blocks, every remaining cost updated after each, so two units that back each other
+up are not dropped together. It then tries exact exchanges of one kept unit for one removed
+unit, each scored through a Schur complement and kept only when the refitted objective falls,
+for up to three rounds. Language models keep the energy score.
 
 \paragraph{A share for each matrix.} Matrices differ in how much the loss depends on them. Given
 a loss, substill records the squared loss gradient at every output of every matrix over a few
@@ -778,7 +779,9 @@ without the refit, trained identically, finish behind on every model.
 refit (\cref{sec:substill}) improves on the energy score before any training
 (\cref{tab:exchange}). The halved SmolVLA stays closer to the full policy's actions on both
 sets of held-out frames, whichever half of the training frames calibrates it. The vision models
-keep more accuracy in nine of ten pairs, by small margins.
+keep more accuracy in nine of ten pairs, by up to two points at half width. The gain is in the
+start: after SmolVLA's two-stage distillation, a start chosen by the one-shot ranking and
+exchanges ended level with the energy start.
 
 \begin{table}[t]
   \centering
@@ -795,28 +798,31 @@ keep more accuracy in nine of ten pairs, by small margins.
     & & Energy & Exchange \\
     \midrule
     \multicolumn{4}{l}{\textit{SmolVLA, action difference}} \\
-    Test frames & A & 0.0316 & \textbf{0.0221} (30\% [13, 41]) \\
-    Later frames & A & 0.0230 & \textbf{0.0184} (20\% [$-26$, 51]) \\
-    Test frames & B & 0.0310 & \textbf{0.0254} (18\% [$-1$, 32]) \\
-    Later frames & B & 0.0240 & \textbf{0.0180} (25\% [$-9$, 49]) \\
+    Test frames & A & 0.0316 & \textbf{0.0186} (41\% [22, 52]) \\
+    Later frames & A & 0.0230 & \textbf{0.0131} (43\% [15, 59]) \\
+    Test frames & B & 0.0310 & \textbf{0.0211} (32\% [10, 47]) \\
+    Later frames & B & 0.0240 & \textbf{0.0132} (45\% [22, 59]) \\
     \midrule
     \multicolumn{4}{l}{\textit{Vision, top-1 (\%)}} \\
-    ViT-B/16 & 75\% & 73.56 & \textbf{73.81} \\
-             & 50\% & 67.04 & \textbf{67.35} \\
-    ConvNeXt-B & 75\% & 74.65 & \textbf{74.79} \\
-               & 50\% & 63.30 & \textbf{64.54} \\
-    DeiT-B & 75\% & 65.29 & \textbf{65.58} \\
-           & 50\% & 57.79 & \textbf{57.95} \\
-    Swin-B & 75\% & 73.10 & \textbf{73.11} \\
-           & 50\% & 63.98 & \textbf{64.54} \\
-    CLIP ViT-B/16 & 75\% & \textbf{74.52} & 74.38 \\
-                  & 50\% & 65.35 & \textbf{66.12} \\
+    ViT-B/16 & 75\% & 73.56 & \textbf{73.72} \\
+             & 50\% & 67.04 & \textbf{68.08} \\
+    ConvNeXt-B & 75\% & 74.65 & \textbf{74.71} \\
+               & 50\% & 63.30 & \textbf{65.48} \\
+    DeiT-B & 75\% & 65.29 & \textbf{65.66} \\
+           & 50\% & 57.79 & \textbf{59.21} \\
+    Swin-B & 75\% & \textbf{73.10} & 73.00 \\
+           & 50\% & 63.98 & \textbf{65.18} \\
+    CLIP ViT-B/16 & 75\% & 74.52 & \textbf{74.59} \\
+                  & 50\% & 65.35 & \textbf{67.14} \\
     \bottomrule
   \end{tabular}
 
   \vspace{2pt}
   \raggedright\footnotesize The exchange's ridge was set after a first round on ViT-B/16,
   ConvNeXt-B and SmolVLA (A); DeiT-B, Swin-B, CLIP ViT-B/16 and SmolVLA (B) confirmed it.
+  Dropping units in blocks then replaced the one-shot ranking under a rule fixed before its
+  run: higher top-1 in at least 7 of the 10 vision pairs (it had 7) and lower SmolVLA error on
+  all four frame sets (it was).
 \end{table}
 
 \section{Any Network}
@@ -994,8 +1000,8 @@ storage or kernels, such as those for 2:4 sparsity. Phi-4-mini was measured only
 instruction-tuned release, vocabularies were trimmed using English text, and LRD's gain is
 established only at small scale; at the next size we tried, the trend is not significant. The
 gains from a share per matrix and from cutting during training are measured on decoder
-language models, and choosing units by the error after the refit is measured only before
-training, one run per pair. The any-network API leaves alone the weights a model multiplies in ways it
+language models, and choosing units by the error after the refit helps the start only (after
+SmolVLA's distillation the two starts ended level), one run per pair. The any-network API leaves alone the weights a model multiplies in ways it
 does not see, such as Mamba's convolution and step-size projection in recent Transformers
 releases, and reports them.
 

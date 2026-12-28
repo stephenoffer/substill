@@ -128,17 +128,17 @@ def exchange_units(
     *,
     ridge: float = 0.01,
     damping: Literal["fixed", "channel", "shrinkage"] = "shrinkage",
-    initial: Literal["energy", "obs", "greedy"] = "obs",
+    initial: Literal["energy", "obs", "greedy"] = "greedy",
     sensitivity: Tensor | None = None,
     rounds: int = 3,
     batch: int = 64,
 ) -> NeuronSelection:
     """Choose ``keep`` units of an MLP by the error left after refitting its writer.
 
-    The defaults (``initial="obs"``, ``damping="shrinkage"``, ``ridge=0.01``, ``rounds=3``)
+    The defaults (``initial="greedy"``, ``damping="shrinkage"``, ``ridge=0.01``, ``rounds=3``)
     are the setting measured in ``experiments/exchange``: halving every MLP with no training,
-    SmolVLA's actions end 18-30% closer to the full policy's than with :func:`energy_units`
-    and :func:`refit_writer`, and five vision models keep 0.4 points more ImageNet top-1 on
+    SmolVLA's actions end 32-45% closer to the full policy's than with :func:`energy_units`
+    and :func:`refit_writer`, and five vision models keep 0.8 points more ImageNet top-1 on
     average. For language models, use :func:`energy_units` and :func:`refit_writer`.
 
     Args:

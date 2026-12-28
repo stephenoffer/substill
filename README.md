@@ -179,7 +179,7 @@ report = substill.shrink_mlps(model, calibration_batches, keep=0.5)  # in place
 
 Then train the smaller model to copy the original. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`), and the steps can be run [one at a time](https://stephenoffer.github.io/substill/guide.html#mlp-narrowing-any-transformer).
 
-How it picks the neurons depends on the model, and anything you pass wins. For a robot policy or a vision model it picks them by the error left after the refit, which on SmolVLA leaves 30% less action error before any training. For a language model it ranks them by output energy.
+How it picks the neurons depends on the model, and anything you pass wins. For a robot policy or a vision model it picks them by the error left after the refit, which on SmolVLA leaves 32–45% less action error on held-out frames before any training. For a language model it ranks them by output energy.
 
 ## How it works
 

@@ -41,13 +41,13 @@
   and robot policies, output energy for language models and anything else.
 - `model_kind`: whether a model is a generative language model, a vision model or a robot
   policy (None otherwise), so a function can use the settings measured on that kind.
-- `exchange_units(initial="greedy")`: drop units in 64 blocks, updating every unit's cost after
-  each, so two units that carry the same signal are not both dropped.
 - `exchange_units` and `NeuronSelection`: choose an MLP's units by the error left after the
-  refit rather than by each unit's energy, then refit. Halving every MLP of SmolVLA with no
-  training, its actions end 30% closer to the full policy's on held-out frames (mean squared
-  difference 0.022 against 0.032); five vision models keep 0.4 points more ImageNet top-1 on
-  average. From an outside review's patch, measured at the survey's scale in
+  refit rather than by each unit's energy, then refit. By default units are dropped in 64
+  blocks, every unit's cost updated after each, so two units that carry the same signal are not
+  both dropped, then exact swaps are tried (`initial="greedy"`, `rounds=3`). Halving every MLP
+  of SmolVLA with no training, its actions end 41% closer to the full policy's on held-out
+  frames (mean squared difference 0.019 against 0.032); five vision models keep 0.8 points more
+  ImageNet top-1 on average. From an outside review's patch, measured at the survey's scale in
   `experiments/exchange`.
 - MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
   `refit_writer`, `narrow_mlp`.

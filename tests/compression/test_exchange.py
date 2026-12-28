@@ -144,7 +144,7 @@ def test_defaults_are_the_measured_setting():
     x = torch.randn(30, 12, dtype=torch.double)
     g, w = x.T @ x, torch.randn(4, 12, dtype=torch.double)
     a = exchange_units(g, w, 6)
-    b = exchange_units(g, w, 6, initial="obs", damping="shrinkage", ridge=0.01, rounds=3)
+    b = exchange_units(g, w, 6, initial="greedy", damping="shrinkage", ridge=0.01, rounds=3)
     assert torch.equal(a.units, b.units) and torch.equal(a.writer, b.writer)
 
 
