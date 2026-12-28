@@ -167,7 +167,10 @@ def test_flattened_tokens_respect_padding():
     batch = {"x": x, "attention_mask": torch.arange(7).expand(2, -1) < 5}
     shrink_mlps(m, [batch], forward=lambda m, b: m(b["x"].flatten(0, 1)))
     shrink_mlps(expected, [x[:, :5].reshape(-1, 8)])
-    same_weights(m, expected)
+    # The same units, and the same refit up to rounding: BLAS may round a 14-row and a 10-row
+    # product differently, while padded rows 1000x larger would change the refit entirely.
+    assert torch.equal(m.fc1.weight, expected.fc1.weight)
+    torch.testing.assert_close(m.fc2.weight, expected.fc2.weight, rtol=1e-4, atol=1e-6)
 
 
 @pytest.mark.parametrize(
