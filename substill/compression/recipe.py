@@ -161,6 +161,8 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
     params = list(model.parameters())
     flags = [p.requires_grad for p in params]
     pruned = {id(m.param) for m in mats}
+    # only the outputs' gradients are wanted: each weight's is dropped as soon as it is made
+    drop = [m.param.register_post_accumulate_grad_hook(_drop_grad) for m in mats]
     try:
         for p in params:
             p.requires_grad_(id(p) in pruned)
@@ -174,9 +176,9 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
                 if batches is not None and k >= batches:
                     break
                 loss(model, to_device(batch, dev)).backward()
-                for m in mats:
-                    m.param.grad = None
     finally:
+        for h in drop:
+            h.remove()
         for p, f in zip(params, flags, strict=True):
             p.requires_grad_(f)
     if not any(bool(c.any()) for c in rec.count):
@@ -186,6 +188,10 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
         for i, m in enumerate(mats)
     ]
     return layer_sparsities(saliency, sparsity, spread=spread)
+
+
+def _drop_grad(param: Tensor) -> None:
+    param.grad = None
 
 
 def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:

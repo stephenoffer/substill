@@ -10,7 +10,8 @@ recurrent gates run inside fused kernels. :func:`find` returns a :class:`Matrix`
 :mod:`.allocation` and :mod:`.recipe` works the same way on any network built from these layers:
 
 * ``nn.Linear`` (and subclasses) and Hugging Face's ``Conv1D`` (GPT-2, stored transposed): one
-  block, ``(out, in)``, multiplying the input.
+  block, ``(out, in)``, multiplying the input, including where a model passes the weight to
+  ``torch.nn.functional.linear`` itself (torchvision's Swin attention).
 * ``nn.Conv1d``, ``Conv2d`` and ``Conv3d``, grouped and depthwise included: one block per group,
   ``(out/groups, in/groups * kernel)``, multiplying each patch of the group's input channels.
 * ``nn.ConvTranspose1d``, ``2d`` and ``3d``: one block per group,
@@ -46,6 +47,7 @@ from __future__ import annotations
 
 import math
 import types
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -237,7 +239,11 @@ def _of(prefix: str, m: nn.Module) -> list[Matrix]:
     if isinstance(weight, nn.parameter.UninitializedParameter):
         return []  # a lazy module before its first forward
     if isinstance(m, nn.Linear):
-        return [_single(f"{prefix}weight", m, weight, extract=_extract_linear)]
+        # Seen through F.linear, which nn.Linear's forward calls, so a weight passed to F.linear
+        # without the module (torchvision's Swin does this with qkv.weight) is seen too.
+        plain = type(m).forward is nn.Linear.forward and weight.is_contiguous()
+        how = "functional" if plain else "module"
+        return [_single(f"{prefix}weight", m, weight, how, extract=_extract_linear)]
     if type(m).__name__ == "Conv1D" and hasattr(m, "nf") and weight.dim() == 2:  # HF GPT-2
         cols, rows = weight.shape
         return [
@@ -313,7 +319,9 @@ def uncovered(model: nn.Module, matrices: Iterable[Matrix] | None = None) -> lis
 
 # -- watching the products ------------------------------------------------------------------
 
-_WATCHED: dict[int, list[Callable]] = {}  # id(parameter) -> callbacks(row0, rows, input, out)
+# id(parameter) -> callbacks(row0, rows, input, out), held weakly: a watch nobody removed
+# stops reporting, and lets go of F.linear, once it is garbage collected
+_WATCHED: dict[int, weakref.WeakSet] = {}
 _LINEAR = F.linear
 
 
@@ -324,12 +332,13 @@ def _watched_linear(input, weight, bias=None):
     cols = base.shape[-1]
     if fns and weight.dim() == 2 and weight.stride() == (cols, 1):  # not, say, a transpose
         row0 = (weight.storage_offset() - base.storage_offset()) // cols
-        for fn in fns:
+        for fn in list(fns):
             fn(row0, weight.shape[0], input, out)
     return out
 
 
-_STEPWISE: dict[int, int] = {}  # id(recurrent module) -> watches holding its stepwise forward
+_STEPWISE: weakref.WeakKeyDictionary[nn.Module, int] = weakref.WeakKeyDictionary()
+"""Recurrent module -> how many watches hold it on its stepwise forward."""
 
 
 class watch:
@@ -373,15 +382,17 @@ class watch:
             x = x.reshape(-1, mat.cols)[None].expand(blocks, -1, -1)
             on_call(i, g0, x, y, lambda g: g.reshape(-1, blocks, mat.rows).transpose(0, 1))
 
-        _WATCHED.setdefault(id(mat.param), []).append(seen)
+        key = id(mat.param)  # stable while seen lives: seen holds the parameter
+        _WATCHED.setdefault(key, weakref.WeakSet()).add(seen)
+        weakref.finalize(seen, _forget, key).atexit = False
         F.linear = _watched_linear
-        self._undo.append(lambda: _unwatch(mat.param, seen))
+        self._undo.append(lambda: _unwatch(key, seen))  # the watch keeps seen alive
         if mat.how == "recurrent":
             m = mat.module
-            if not _STEPWISE.get(id(m)):
+            if not _STEPWISE.get(m):
                 step = _rnn_forward if isinstance(m, nn.RNNBase) else _cell_forward
                 m.forward = types.MethodType(step, m)
-            _STEPWISE[id(m)] = _STEPWISE.get(id(m), 0) + 1
+            _STEPWISE[m] = _STEPWISE.get(m, 0) + 1
             self._undo.append(lambda: _unstep(m))
 
     def remove(self) -> None:
@@ -397,20 +408,23 @@ class watch:
         self.remove()
 
 
-def _unwatch(param, fn) -> None:
-    fns = _WATCHED.get(id(param), [])
-    if fn in fns:
-        fns.remove(fn)
-    if not fns:
-        _WATCHED.pop(id(param), None)
+def _unwatch(key: int, fn) -> None:
+    _WATCHED.get(key, weakref.WeakSet()).discard(fn)
+    _forget(key)
+
+
+def _forget(key: int) -> None:
+    """Drop ``key`` once no callback is left for it, and the wrapper once no key is left."""
+    if key in _WATCHED and not list(_WATCHED[key]):  # a finalizer can run before the set drops it
+        del _WATCHED[key]
     if not _WATCHED:
         F.linear = _LINEAR
 
 
 def _unstep(m) -> None:
-    _STEPWISE[id(m)] -= 1
-    if not _STEPWISE[id(m)]:
-        del _STEPWISE[id(m)]
+    _STEPWISE[m] -= 1
+    if not _STEPWISE[m]:
+        del _STEPWISE[m]
         m.__dict__.pop("forward", None)
 
 

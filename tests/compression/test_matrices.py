@@ -6,8 +6,11 @@ right output gradients, summing ``rows_of(dL/dy)^T x`` over every reported produ
 exactly the gradient autograd puts on the parameter. One test per module type.
 """
 
+import gc
+
 import pytest
 import torch
+import torch.nn.functional as F
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence
 
@@ -202,8 +205,7 @@ def test_registered_module_and_coverage():
 
 
 def test_tied_weights_are_listed_once_and_watches_restore_linear():
-    import torch.nn.functional as F
-
+    gc.collect()  # watches earlier tests never removed let go when collected
     a = nn.Linear(4, 4)
     b = nn.Linear(4, 4)
     b.weight = a.weight
@@ -213,3 +215,34 @@ def test_tied_weights_are_listed_once_and_watches_restore_linear():
     with watch(find(attn), lambda *a: None):
         assert F.linear is not before
     assert F.linear is before
+
+
+def test_a_linear_weight_passed_to_f_linear_without_its_module_is_seen():
+    class Attn(nn.Module):  # as torchvision's Swin calls its qkv and proj
+        def __init__(self):
+            super().__init__()
+            self.qkv, self.proj = nn.Linear(8, 24), nn.Linear(8, 8)
+
+        def forward(self, x):
+            q, k, v = F.linear(x, self.qkv.weight, self.qkv.bias).chunk(3, -1)
+            return F.linear(q * k + v, self.proj.weight, self.proj.bias)
+
+    model = Attn()
+    calls = []
+    with watch(find(model), lambda i, g0, x, *_: calls.append((i, x.shape))):
+        model(torch.randn(5, 8))
+    assert calls == [(0, (1, 5, 8)), (1, (1, 5, 8))]
+
+
+def test_a_watch_nobody_removed_lets_go_when_collected():
+    gc.collect()
+    before = F.linear
+    lin = nn.Linear(4, 4)
+    calls = []
+    w = watch(find(lin), lambda *a: calls.append(1))
+    lin(torch.randn(2, 4))
+    assert calls == [1] and F.linear is not before
+    del w
+    gc.collect()
+    lin(torch.randn(2, 4))
+    assert calls == [1] and F.linear is before
