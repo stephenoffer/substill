@@ -11,7 +11,9 @@ from __future__ import annotations
 import pytest
 import torch
 
-pytest.importorskip("transformers")
+transformers = pytest.importorskip("transformers")
+# Qwen3 arrived in transformers 4.51; the oldest version the package supports predates it.
+QWEN3 = ["qwen3"] if hasattr(transformers, "Qwen3Config") else []
 
 from substill.compression.llama_absorb import (  # noqa: E402
     absorb_llama,
@@ -107,7 +109,7 @@ def _family(name):
     return model
 
 
-@pytest.mark.parametrize("family", ["llama", "llama_biased", "qwen2", "qwen3"])
+@pytest.mark.parametrize("family", ["llama", "llama_biased", "qwen2", *QWEN3])
 def test_full_width_absorb_reproduces_the_teacher(tiny, family):
     """k == hidden and interm == intermediate: every basis is the identity, so the
     absorbed student must be the folded teacher bit-for-bit.
@@ -136,7 +138,7 @@ def test_full_width_absorb_reproduces_the_teacher(tiny, family):
     assert torch.allclose(a, b, atol=1e-4), (a - b).abs().max()
 
 
-@pytest.mark.parametrize("family", ["llama_biased", "qwen2", "qwen3"])
+@pytest.mark.parametrize("family", ["llama_biased", "qwen2", *QWEN3])
 def test_narrow_absorb_keeps_the_leading_heads_extras(family):
     """At fewer heads a q/k/v bias keeps exactly the rows of the kept heads, and Qwen3's
     per-head norms (shared by every head) are copied as they are."""

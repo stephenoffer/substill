@@ -127,8 +127,12 @@ def test_padding_does_not_enter_the_feature_loss():
                 log_every=0,
             )
             first.append(result.history[0])  # scored before the update
+        # The KD loss of these near-identical toys is ~5e-5, so a relative tolerance would only
+        # measure the attention kernel's rounding with and without a mask (6e-5 relative on
+        # torch 2.2); padding leaking into its mean would move it by ~1e-5.
         for key in ("task_loss", "kd_loss", "sub_loss"):
-            assert first[1][key] == pytest.approx(first[0][key], rel=1e-5), (objective, key)
+            expected = pytest.approx(first[0][key], rel=1e-5, abs=1e-7)
+            assert first[1][key] == expected, (objective, key)
 
 
 def test_a_callers_optimizer_trains_the_projectors(monkeypatch):
