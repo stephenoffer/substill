@@ -159,3 +159,17 @@ mean over the same orders, 67.0%, less 2 points) and its WikiText-2 perplexity i
 in every run (refine's range is 24.3–24.5). Otherwise the guide says the API reproduces the
 recipe's cuts, loss and perplexity but not its benchmark number, and the refit guard (9dcb0ff,
 the one code difference) is tested next.
+
+**Result (2026-12-28): passes.** Qwen2.5-0.5B, 70% removed, 3,000 steps, the same call:
+
+| Data order | API (perplexity) | refine `gradual-alloc` |
+|---|---:|---:|
+| 0 (`any-qwen-kd`) | 62.5% (24.29) | 68.4% |
+| 1 (`any-qwen-kd-s1`) | 67.2% (24.34) | 66.4% |
+| 2 (`any-qwen-kd-s2`) | 65.5% (24.27) | 66.2% |
+| Mean | 65.1% | 67.0% |
+
+The mean, 65.1%, clears the 65.0% bar, and perplexity is at most 24.34 in every run (bar 24.6).
+The API beat refine on order 1 and lost on 0 and 2; the first run's 62.5% was the low draw. No
+job log has a traceback. These ran on 22d6caf, before the review's change to how a row's kept
+count is rounded (one weight per row at most).
