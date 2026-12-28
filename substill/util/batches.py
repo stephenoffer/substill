@@ -18,15 +18,22 @@ from torch import Tensor
 IGNORE_INDEX = -100
 
 
-def to_device(batch, device):
-    """Move a batch's tensors to ``device``. Any mapping comes back as a plain dict."""
+def to_device(batch, device, dtype: torch.dtype | None = None):
+    """Move a batch's tensors to ``device``, and its floating-point ones to ``dtype`` if given.
+
+    Any mapping comes back as a plain dict.
+    """
+
+    def move(v):
+        if not isinstance(v, Tensor):
+            return v
+        return v.to(device, dtype) if dtype is not None and v.is_floating_point() else v.to(device)
+
     if isinstance(batch, Mapping):
-        return {k: (v.to(device) if isinstance(v, Tensor) else v) for k, v in batch.items()}
+        return {k: move(v) for k, v in batch.items()}
     if isinstance(batch, (tuple, list)):
-        return tuple(b.to(device) if isinstance(b, Tensor) else b for b in batch)
-    if isinstance(batch, Tensor):
-        return batch.to(device)
-    return batch
+        return tuple(move(b) for b in batch)
+    return move(batch)
 
 
 def _tuple_mask(batch) -> Tensor | None:

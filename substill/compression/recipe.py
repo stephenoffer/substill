@@ -14,21 +14,23 @@ matrices :mod:`.matrices` describes (linear layers, convolutions, attention, rec
    trains it to match the original while :class:`~.gradual.GradualPruner` removes the rest on a
    cubic schedule, so the last cuts land on a model that has already adapted.
 
-By default the matrices left dense are the output head (the last matrix the forward pass
-reaches) and an input stem (the first one, when it is a convolution reading the raw data);
-matrices the calibration data never reaches are left alone and reported. Pass ``layers`` to
-choose. Matrices are measured a block at a time (a block is a member of an ``nn.ModuleList``,
-or of an ``nn.Sequential`` of one module type, such as a transformer layer or a residual
-block), each pass stopping once the forward pass leaves the block; when a weight is used more
-than once in a forward pass, every pass runs to the end.
+By default the output head (the last matrix the forward pass reaches) is left dense, and so is
+an input stem (the first one, when it is a convolution reading the raw data) if another matrix
+is left to prune; matrices the calibration data never reaches are left alone and reported.
+Pass ``layers`` to choose. Matrices are measured a block at a time (a block is a member of an
+``nn.ModuleList``, or of an ``nn.Sequential`` of one module type, such as a transformer layer
+or a residual block), each pass stopping once the forward pass leaves the block; when a weight
+is used more than once in a forward pass, every pass runs to the end.
 
 :func:`prune_while_distilling` picks its learning rate and starting gap by the model's kind
 (:func:`substill.kinds.model_kind`), from the runs measured on that kind; any value passed
 explicitly wins.
 
-Example::
+Example, two alternatives for the same dense model::
 
-    report = substill.prune(model, calib, sparsity=0.5)  # one shot, refitted
+    report = substill.prune(model, calib, sparsity=0.5)  # in place: one shot, refitted
+
+    # or leave the model as it is and distill a pruned copy from it
     result = substill.prune_while_distilling(
         model, calib, train, sparsity=0.7, steps=3000,  # lr 1e-5: a language model
         loss=lambda m, ids: m(ids, labels=ids).loss,  # per-matrix budget (optional)
@@ -62,7 +64,7 @@ from substill.compression.matrices import (
 from substill.compression.weight_prune import prune_weights
 from substill.kinds import KINDS, Kind, model_kind
 from substill.losses.generative_kd import forward_kl
-from substill.util.batches import logits_of, run, to_device
+from substill.util.batches import attention_mask_of, logits_of, run, to_device
 from substill.util.device import accum_device, eval_mode, resolve_device
 
 Forward = Callable[[nn.Module, Any], Any]
@@ -107,7 +109,8 @@ class Distilled:
     """What :func:`prune_while_distilling` returns.
 
     Attributes:
-        student: The pruned, distilled copy, in eval mode; the original is unchanged.
+        student: The pruned, distilled copy, in eval mode; the original is unchanged. Float32
+            when the original was held in float16 or bfloat16.
         pruned: Its matrices, targets and final sparsity.
         losses: The distillation loss at every step.
         cuts: When the pruner cut, and the sparsity after each cut.
@@ -145,7 +148,7 @@ def _plan(model, calib, forward, dev, layers):
     those left dense and of those never reached, and whether a matrix runs more than once in
     a forward pass.
     """
-    candidates = find(model) if layers is None else as_matrices(layers)
+    candidates = find(model) if layers is None else _named(model, layers)
     if not candidates:
         raise ValueError(f"{type(model).__name__} has no weight matrix substill can prune")
     order: list[int] = []
@@ -164,12 +167,28 @@ def _plan(model, calib, forward, dev, layers):
         raise ValueError("the calibration data reached none of the weight matrices")
     unseen = [c.name for i, c in enumerate(candidates) if i not in order]
     dense = []
-    if layers is None:
+    if layers is None and len(order) > 1:  # the head, then the stem if another matrix is left
+        dense.append(order.pop())
         if len(order) > 1 and isinstance(candidates[order[0]].module, nn.modules.conv._ConvNd):
-            dense.append(order.pop(0))
-        if len(order) > 1:
-            dense.append(order.pop())
+            dense.insert(0, order.pop(0))
     return [candidates[i] for i in order], [candidates[i].name for i in dense], unseen, repeated
+
+
+def _named(model: nn.Module, layers: Iterable[nn.Module | Matrix]) -> list[Matrix]:
+    """``layers``' matrices, a module's named as its weights are in ``model``.
+
+    A :class:`Matrix` keeps the name it was given.
+    """
+    names = {id(p): n for n, p in model.named_parameters()}
+    out = []
+    for layer in layers:
+        if isinstance(layer, Matrix):
+            out.append(layer)
+            continue
+        for mat in as_matrices([layer]):
+            mat.name = names.get(id(mat.param), mat.name)
+            out.append(mat)
+    return out
 
 
 def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[float]:
@@ -181,11 +200,13 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
     params = list(model.parameters())
     flags = [p.requires_grad for p in params]
     pruned = {id(m.param) for m in mats}
-    # only the outputs' gradients are wanted: each weight's is dropped as soon as it is made
-    drop = [m.param.register_post_accumulate_grad_hook(_drop_grad) for m in mats]
+    drop = []
     try:
         for p in params:
             p.requires_grad_(id(p) in pruned)
+        # only the outputs' gradients are wanted: each weight's is dropped as soon as it is made
+        for mat in mats:  # a hook needs its weight to require grad, as it now does
+            drop.append(mat.param.register_post_accumulate_grad_hook(_drop_grad))
         with (
             eval_mode(model),
             torch.enable_grad(),
@@ -269,7 +290,8 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
             if gram is not None:
                 reached = gram.diagonal(dim1=-2, dim2=-1).sum(-1) > 0
                 refit = prune_weights(w, gram, targets[i], n=n, m=m, how="refit")
-                new = torch.where(reached[:, None, None], refit, new)
+                # the Gram, and so `reached`, is on the CPU for a model on an Apple GPU
+                new = torch.where(reached[:, None, None].to(new.device), refit, new)
             mats[i].assign(new)
 
 
@@ -320,11 +342,14 @@ def prune(
             loss, a classifier's cross-entropy). With it, each matrix's share comes from the
             loss each weight's removal would cost; without it, every matrix gets ``sparsity``.
         spread: How far a matrix's share may move from ``sparsity`` (with ``loss``).
-        layers: The modules or matrices to prune. Default: every matrix the forward pass
-            reaches but the output head and a convolutional input stem.
+        layers: The modules or matrices to prune; a module's matrices are named as in
+            ``model``. Default: every matrix the forward pass reaches but the output head and a
+            convolutional input stem (see the module's description).
         n: With ``m``, the most weights kept in every ``m`` consecutive inputs.
-        m: Prune to the ``n:m`` pattern instead (2:4 is the pattern GPUs run faster);
-            ``sparsity`` and ``loss`` are then unused.
+        m: Prune to the ``n:m`` pattern instead; ``sparsity`` and ``loss`` are then unused. On
+            a linear layer 2:4 is the pattern GPUs run faster. A convolution's inputs run over
+            its input channels and kernel positions, ``(channel, kh, kw)`` flattened, and its
+            groups of ``m`` follow that order.
         forward: ``forward(model, batch)`` for a model called some other way.
         budget_batches: Batches of ``calib`` for the budget's backward passes (default all).
         device: Where the model runs (default: where it is).
@@ -333,10 +358,14 @@ def prune(
         A :class:`Pruned` report.
 
     Raises:
-        ValueError: If ``calib`` is an iterator, no matrix can be pruned, the calibration data
-            reaches none, an ``n:m`` pattern does not fit, or the budget cannot meet
-            ``sparsity``.
+        ValueError: If ``sparsity`` is outside [0, 1), ``n`` is given without ``m``, ``calib``
+            is an iterator, no matrix can be pruned, the calibration data reaches none, an
+            ``n:m`` pattern does not fit, or the budget cannot meet ``sparsity``.
     """
+    if n and not m:
+        raise ValueError(f"n={n} needs m: pass both for an n:m pattern, such as n=2, m=4")
+    if not m and not 0 <= sparsity < 1:
+        raise ValueError(f"sparsity must be in [0, 1), got {sparsity}")
     forward = forward or run
     dev = resolve_device(model, device)
     with _eager_experts(model):
@@ -408,10 +437,16 @@ def prune_while_distilling(
     first ``ramp`` of training, until each matrix reaches its target. Optimizer and schedule
     are those of the measured runs: AdamW (betas 0.9 and 0.95, no weight decay), linear warmup
     over 2% of the steps, then cosine decay; the gradient norm is clipped at ``grad_clip``.
-    ``lr`` and ``start_gap`` default by the model's kind; a value passed explicitly wins.
+    Every parameter of the copy trains, as in those runs. ``lr`` and ``start_gap`` default by
+    the model's kind; a value passed explicitly wins.
+
+    A model held in float16 or bfloat16 is copied to float32, since AdamW's small steps round
+    away in half precision, so the student returned is float32; floating-point inputs reach it
+    in float32. A bfloat16 model's copy then runs under bfloat16 autocast on CUDA or the CPU,
+    as in the measured runs, unless ``amp`` says otherwise.
 
     Args:
-        model: The original; it is not changed.
+        model: The original; it is not changed, and keeps its device, dtype and frozen weights.
         calib: Calibration batches for the budget and the first cut, as in :func:`prune`.
         train: Training batches, cycled until ``steps`` steps have run.
         sparsity: The final share of the pruned matrices' weights to remove.
@@ -421,10 +456,11 @@ def prune_while_distilling(
         kind: ``"language"``, ``"vision"`` or ``"policy"``. Default: guessed by
             :func:`~substill.kinds.model_kind`.
         loss: As in :func:`prune`: gives each matrix its own target.
-        kd: ``kd(student_out, teacher_out, batch)``, the distillation loss. Default: forward
-            KL between the two outputs' logits (``.logits``, the tensor itself, or a tuple's
-            first item), which suits classifiers and language models; pass another for outputs
-            that are not logits.
+        kd: ``kd(student_out, teacher_out, batch)``, the distillation loss; ``teacher_out``
+            is on ``model``'s device. Default: forward KL between the two outputs' logits
+            (``.logits``, the tensor itself, or a tuple's first item), over the positions the
+            batch's attention mask keeps when it has one shaped like those positions; this suits
+            classifiers and language models. Pass another for outputs that are not logits.
         spread: As in :func:`prune`.
         start_gap: How far below its target each matrix starts. Default: by kind, ``0`` for
             a vision model (cut once, then distill) and ``0.2`` for any other.
@@ -435,16 +471,19 @@ def prune_while_distilling(
         budget_batches: As in :func:`prune`.
         grad_clip: Gradient-norm clip (``None`` turns it off).
         amp: Run the forward passes under autocast in this dtype (``torch.bfloat16``).
+            Default: none, but for a bfloat16 model (see above).
         on_step: ``on_step(step, loss)`` after every step.
-        device: As in :func:`prune`.
+        device: Where the copy runs (default: where ``model`` is). ``model`` stays where it
+            is, gets each batch there, and its logits are moved to the copy's device.
 
     Returns:
         A :class:`Distilled` result.
 
     Raises:
-        ValueError: If ``kind`` is not one of :data:`~substill.kinds.KINDS`, or ``lr`` is not
-            given for a model whose kind has no measured rate, or a schedule value is
-            negative or nonfinite.
+        ValueError: If ``kind`` is not one of :data:`~substill.kinds.KINDS`, ``lr`` is not
+            given for a model whose kind has no measured rate, ``sparsity`` is outside [0, 1),
+            ``steps`` or ``every`` is below 1, ``ramp`` is outside (0, 1], or ``lr`` or
+            ``start_gap`` is negative or nonfinite. All are checked before the copy is made.
     """
     if kind is not None and kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
@@ -462,9 +501,19 @@ def prune_while_distilling(
         raise ValueError("lr must be finite and nonnegative")
     if not math.isfinite(start_gap) or start_gap < 0:
         raise ValueError("start_gap must be finite and nonnegative")
+    if not 0 <= sparsity < 1:
+        raise ValueError(f"sparsity must be in [0, 1), got {sparsity}")
+    if steps < 1 or every < 1 or not 0 < ramp <= 1:
+        raise ValueError(
+            f"need steps >= 1, every >= 1, 0 < ramp <= 1; got {steps}, {every}, {ramp}"
+        )
     forward = forward or run
     memo: dict = {}
     student = copy.deepcopy(model, memo)
+    half = {p.dtype for p in model.parameters()} & {torch.float16, torch.bfloat16}
+    if half:  # in place: the copy's parameters stay the objects memo maps to
+        student.float()
+    student.requires_grad_(True)
     if layers is not None:  # the copy's own modules and weights
         layers = [
             dataclasses.replace(x, module=memo[id(x.module)], param=memo[id(x.param)])
@@ -473,17 +522,34 @@ def prune_while_distilling(
             for x in layers
         ]
     dev = resolve_device(student, device)
+    if amp is None and torch.bfloat16 in half and dev.type in ("cuda", "cpu"):
+        amp = torch.bfloat16
+    s_forward, s_loss = forward, loss
+    if half:
+        s_forward = _float32(forward, dev)
+        s_loss = None if loss is None else _float32(loss, dev)
     with _eager_experts(student):
         mats, targets, dense, unseen, repeated = _prepare(
-            student, calib, sparsity, loss, spread, layers, 0, 0, forward, dev, budget_batches
+            student, calib, sparsity, s_loss, spread, layers, 0, 0, s_forward, dev, budget_batches
         )
         starts = [max(0.0, t - start_gap) for t in targets]
         with eval_mode(student), slow_attention(student):
-            _cut(student, mats, starts, calib, forward, dev, not repeated, 0, 0)
+            _cut(student, mats, starts, calib, s_forward, dev, not repeated, 0, 0)
         pruner = GradualPruner(mats, targets, steps, ramp=ramp, every=every, start=starts)
         try:
             losses = _distill(
-                model, student, train, steps, lr, kd, forward, dev, grad_clip, amp, pruner, on_step
+                model,
+                student,
+                train,
+                steps,
+                lr,
+                kd,
+                (forward, s_forward),
+                dev,
+                grad_clip,
+                amp,
+                pruner,
+                on_step,
             )
         finally:
             pruner.remove()
@@ -492,8 +558,40 @@ def prune_while_distilling(
     return Distilled(student, report.measure(), losses, pruner.log, kind, lr, start_gap)
 
 
-def _distill(teacher, student, train, steps, lr, kd, forward, dev, clip, amp, pruner, on_step):
-    """Train ``student`` to match ``teacher`` for ``steps``, calling ``pruner.step`` each time."""
+def _float32(fn: Callable[[nn.Module, Any], Any], dev: torch.device):
+    """``fn(model, batch)`` given the batch's floating-point tensors in float32."""
+    return lambda model, batch: fn(model, to_device(batch, dev, torch.float32))
+
+
+def _autocast(device: torch.device, dtype: torch.dtype | None):
+    """Autocast to ``dtype`` on ``device``, or no autocast context at all without a dtype.
+
+    Before torch 2.5, entering ``torch.autocast("mps")`` raises even when it is disabled.
+    """
+    return contextlib.nullcontext() if dtype is None else torch.autocast(device.type, dtype=dtype)
+
+
+def _kl(s_out, t_out, batch) -> Tensor:
+    """Forward KL between the two outputs' logits, over the positions the attention mask keeps.
+
+    The mask counts when it is shaped like the logits' positions; otherwise every one counts.
+    """
+    s = logits_of(s_out).float()
+    t = logits_of(t_out).float().to(s.device)
+    mask = attention_mask_of(batch)
+    if mask is None or mask.shape != s.shape[:-1]:
+        return forward_kl(s, t)
+    return forward_kl(s, t, mask=(mask != 0).to(s.device))
+
+
+def _distill(teacher, student, train, steps, lr, kd, forwards, dev, clip, amp, pruner, on_step):
+    """Train ``student`` to match ``teacher`` for ``steps``, calling ``pruner.step`` each time.
+
+    ``forwards`` holds the teacher's forward and the student's. The teacher gets each batch on
+    its own device, wherever the student is.
+    """
+    t_forward, s_forward = forwards
+    t_dev = resolve_device(teacher)  # where its inputs go; it is not moved
     params = [p for p in student.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=lr, betas=(0.9, 0.95), weight_decay=0.0)
     warm = max(1, steps // 50)
@@ -505,15 +603,13 @@ def _distill(teacher, student, train, steps, lr, kd, forward, dev, clip, amp, pr
             scale = min(1.0, (step + 1) / warm) * 0.5 * (1 + math.cos(math.pi * step / steps))
             for group in opt.param_groups:
                 group["lr"] = lr * scale
-            batch = to_device(next(batches), dev)
-            with torch.autocast(dev.type, dtype=amp, enabled=amp is not None):
-                with torch.no_grad():
-                    t_out = forward(teacher, batch)
-                s_out = forward(student, batch)
-                if kd is None:
-                    value = forward_kl(logits_of(s_out).float(), logits_of(t_out).float())
-                else:
-                    value = kd(s_out, t_out, batch)
+            raw = next(batches)
+            batch = to_device(raw, dev)
+            with torch.no_grad(), _autocast(t_dev, amp):
+                t_out = t_forward(teacher, to_device(raw, t_dev))
+            with _autocast(dev, amp):
+                s_out = s_forward(student, batch)
+                value = _kl(s_out, t_out, batch) if kd is None else kd(s_out, t_out, batch)
             opt.zero_grad(set_to_none=True)
             value.backward()
             if clip:

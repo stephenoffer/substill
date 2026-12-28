@@ -28,7 +28,7 @@ Qwen2.5-0.5B and from 56.1-56.2% to 57.4-58.9% on Llama-3.2-1B (two runs against
 two against seven), with lower WikiText-2 perplexity on both. Giving each layer its own target
 from :func:`~substill.compression.allocation.layer_sparsities` (each layer starting 20 points
 below its own target) raised the mean from 65.0% to 67.0% on Qwen2.5-0.5B and from 58.1% to
-60.9% on Llama-3.2-1B (three orders of the training data), with lower perplexity than every
+60.8% on Llama-3.2-1B (three orders of the training data), with lower perplexity than every
 run with equal targets (24.3-24.5 against 26.6-27.6, and 23.6-23.7 against 25.2-25.4).
 
 Example::
@@ -51,6 +51,7 @@ import torch
 from torch import Tensor, nn
 
 from substill.compression.matrices import Matrix, as_matrices, watch
+from substill.compression.weight_prune import kept_per_row
 
 
 def cubic_sparsity(step: int, ramp: int, start: float, target: float) -> float:
@@ -205,7 +206,7 @@ class GradualPruner:
             w = mat.param
             if cut:
                 sparsity = cubic_sparsity(self.t, self.ramp, self.starts[i], self.targets[i])
-                keep = max(1, round((1 - sparsity) * mat.cols))
+                keep = kept_per_row(sparsity, mat.cols)
                 rows = mat.groups * mat.rows  # every block row is a row
                 scale = self.energy[i].sqrt()  # a block no input reached: by magnitude
                 scale = torch.where(scale.sum(-1, keepdim=True) > 0, scale, 1.0)

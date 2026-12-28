@@ -12,7 +12,7 @@ import substill
 from substill.compression.allocation import OutputSensitivity
 from substill.compression.matrices import find, slow_attention, watch
 from substill.compression.recipe import prune, prune_while_distilling
-from substill.compression.weight_prune import prune_weights
+from substill.compression.weight_prune import kept_per_row, prune_weights
 from substill.util.batches import logits_of, run
 
 
@@ -173,7 +173,7 @@ def test_prunes_every_reachable_matrix_to_the_target_and_keeps_the_head(kind):
     assert report.matrices and report.dense
     assert report.overall == pytest.approx(0.5, abs=0.02)
     for mat, s in zip(report.matrices, report.sparsity, strict=True):
-        assert s == pytest.approx(int(0.5 * mat.cols) / mat.cols), mat.name  # whole weights per row
+        assert s == pytest.approx(1 - kept_per_row(0.5, mat.cols) / mat.cols), mat.name  # per row
     names = {m.name for m in report.matrices}
     assert not names & set(report.dense)
     assert all(torch.isfinite(o).all() for o in outputs(model, calib))
@@ -263,7 +263,7 @@ def test_a_loss_gives_each_matrix_its_own_share_and_meets_the_total():
     planned = sum(t * n for t, n in zip(report.targets, sizes, strict=True)) / sum(sizes)
     assert planned == pytest.approx(0.6)
     for mat, t, s in zip(report.matrices, report.targets, report.sparsity, strict=True):
-        assert s == pytest.approx(int(t * mat.cols) / mat.cols)  # whole weights per row
+        assert s == pytest.approx(1 - kept_per_row(t, mat.cols) / mat.cols)  # whole weights per row
 
 
 def test_the_budget_holds_one_matrixs_saliencies_at_a_time(monkeypatch):
@@ -297,10 +297,17 @@ def test_two_of_four():
 
 def test_a_layer_used_twice_is_measured_on_both_uses():
     lin = nn.Linear(8, 8)
-    model = nn.Sequential(lin, nn.ReLU(), lin, nn.Linear(8, 2))
-    report = prune(model.eval(), [torch.randn(16, 8) for _ in range(3)], 0.5)
+    model = nn.Sequential(lin, nn.ReLU(), lin, nn.Linear(8, 2)).double().eval()
+    calib = [torch.randn(16, 8, dtype=torch.float64) for _ in range(3)]
+    before = lin.weight.detach().clone()
+    (mat,) = [m for m in find(model) if m.name == "0.weight"]
+    both = gram_of(model, mat, calib)[0]  # every product: the inputs of both uses
+    first = sum(x.T @ x for x in calib)  # the first use's inputs alone
+    report = prune(model, calib, 0.5)
     assert [m.name for m in report.matrices] == ["0.weight"]
     assert report.sparsity[0] == pytest.approx(0.5)
+    torch.testing.assert_close(lin.weight.detach(), prune_weights(before, both, 0.5))
+    assert not torch.allclose(lin.weight, prune_weights(before, first, 0.5))
 
 
 def test_bad_input_is_refused():

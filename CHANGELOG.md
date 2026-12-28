@@ -179,6 +179,23 @@
   when `config.intermediate_size` can't follow the new widths, and computes Grams without TF32;
   `GramRecorder` works again on Apple GPUs with torch < 2.5.
 - `plan_restricted_geometry` warns when the residual width cannot shrink (multi-query teachers).
+- `prune(loss=...)` works on frozen models and no longer leaves gradient hooks behind when it
+  fails; `prune_while_distilling` accepts a frozen model, trains every parameter of its copy,
+  and leaves the original frozen.
+- `prune_while_distilling` trains a bfloat16 or float16 model as a float32 copy (under bfloat16
+  autocast for a bfloat16 model), as the measured runs did: on bfloat16 weights most of AdamW's
+  steps at lr 1e-5 rounded away. The student it returns is float32.
+- `prune_while_distilling(device=...)` gives the original each batch on its own device instead
+  of failing; its default loss leaves padding out; a bad `steps`, `every`, `ramp` or `sparsity`
+  fails before the copy; no autocast context is entered without an `amp` dtype (which raised on
+  Apple GPUs before torch 2.5).
+- One-shot and gradual pruning count a row's kept weights the same way (the nearest whole
+  number, a half rounded up), so a layer pruned to its target is not cut again at the first
+  step. At 70% of 1,024 inputs a row now loses 717 weights, not 716.
+- Weight-normed layers were reported as pruned while left unchanged; they are listed as
+  uncovered. With a convolutional stem and a linear head only, the head now stays dense, as
+  documented. `n` without `m` is refused; modules passed as `layers` are named as in the model.
+- The refit's float64 factorization runs on the CPU for a model on an Apple GPU.
 - MLP narrowing, from an outside review: `shrink_mlps(keep=1.0)` no longer rounds a width that
   is not a multiple of 32 down, and leaves `config.intermediate_size` alone when nothing
   narrows; an MLP whose calibration rows were all padding is reported unseen instead of narrowed

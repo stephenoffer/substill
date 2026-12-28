@@ -21,7 +21,7 @@ energy alone, without the loss gradient, loses: the gradient is what carries the
 
 The per-layer targets help most as the targets of
 :class:`~substill.compression.gradual.GradualPruner`: pruned gradually during 3,000 steps of
-distillation to 70% overall, Qwen2.5-0.5B kept 67.0% of its quality and Llama-3.2-1B 60.9%
+distillation to 70% overall, Qwen2.5-0.5B kept 67.0% of its quality and Llama-3.2-1B 60.8%
 (means over three orders of the training data), against 65.0% and 58.1% with every layer at
 70% (ten and seven runs), with lower perplexity in every run. At 50% and 60% removed it beat
 equal targets by 2.7 to 5.4 points in each of four single runs on the two models, with lower

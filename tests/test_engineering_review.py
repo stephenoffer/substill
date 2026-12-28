@@ -20,7 +20,7 @@ from torch import nn
 import substill as ss
 from substill.compression.allocation import OutputSensitivity, layer_sparsities
 from substill.compression.gradual import GradualPruner, keep_most_active
-from substill.compression.weight_prune import prune_refit, prune_weights
+from substill.compression.weight_prune import kept_per_row, prune_refit, prune_weights
 from substill.util.batches import labels_of, next_token_mask
 from substill.util.device import eval_mode
 
@@ -323,7 +323,8 @@ def test_b08_n_m_groups_never_straddle_a_block():
 def test_b09_each_row_loses_exactly_its_count_for_any_block(block):
     w = torch.randn(3, 1024)
     v = prune_refit(w, torch.eye(1024), 0.7, block=block)
-    assert ((v == 0).sum(1) == int(0.7 * 1024)).all()
+    # The count is the one rule one-shot and gradual pruning share: 307.2 kept rounds to 307.
+    assert ((v == 0).sum(1) == 1024 - kept_per_row(0.7, 1024)).all()
 
 
 def test_b10_zero_budget_is_a_no_op_and_dead_inputs_are_cut_first():

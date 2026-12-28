@@ -14,8 +14,8 @@ calibration data (:class:`~substill.compression.mlp_width.GramRecorder` records 
   ``W_ij^2 / [A^-1]_jj``, which reduces to the energy score when inputs are uncorrelated.
 
 Zeroed weights save memory and compute only with sparse storage or kernels. ``n:m`` sparsity
-(at most ``n`` nonzeros in every ``m`` consecutive inputs, e.g. 2:4) is the pattern GPUs run
-faster.
+(at most ``n`` nonzeros in every ``m`` consecutive inputs, e.g. 2:4) is, on a linear layer, the
+pattern GPUs run faster.
 
 Every function here also takes a stack of matrices, ``(..., out, in)`` with Gram matrices
 ``(..., in, in)``, and prunes each one on its own: the blocks of a grouped convolution or of
@@ -25,8 +25,23 @@ weight in that form).
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor
+
+from substill.util.device import accum_device
+
+
+def kept_per_row(sparsity: float, cols: int) -> int:
+    """How many of a row's ``cols`` weights pruning to ``sparsity`` keeps.
+
+    The nearest whole number to ``(1 - sparsity) * cols``, a half rounded up (half of 9 keeps
+    5), and at least one. :func:`prune_weights` and
+    :class:`~substill.compression.gradual.GradualPruner` both count with it, so a row one of them
+    pruned to a target is not cut again by the other.
+    """
+    return max(1, math.floor((1 - sparsity) * cols + 0.5))
 
 
 def weight_energy(weight: Tensor, gram: Tensor) -> Tensor:
@@ -64,7 +79,7 @@ def prune_weights(
 
     The result has ``weight``'s shape, dtype and device.
 
-    Every row loses exactly ``int(sparsity * in)`` weights (or keeps ``n`` of every ``m``), and
+    Every row keeps exactly :func:`kept_per_row` of its weights (or ``n`` of every ``m``), and
     ``sparsity=0`` returns an unchanged copy.
 
     Args:
@@ -80,12 +95,12 @@ def prune_weights(
         seed: For ``how="random"``.
 
     Raises:
-        ValueError: On an unknown ``how``, a sparsity outside [0, 1), or an ``m`` that does not
-            divide the input width.
+        ValueError: On an unknown ``how``, a sparsity outside [0, 1), an ``m`` that does not
+            divide the input width, or ``n`` without ``m``.
     """
     if not 0 <= sparsity < 1:
         raise ValueError("sparsity must be in [0, 1)")
-    if m and (weight.shape[-1] % m or not 0 < n < m):
+    if (m or n) and (not m or weight.shape[-1] % m or not 0 < n < m):
         raise ValueError("n:m needs 0 < n < m and m dividing the input width")
     if how == "refit":
         return prune_refit(weight, gram, sparsity, n=n, m=m)
@@ -98,7 +113,8 @@ def prune_weights(
         score = torch.rand(weight.shape, generator=g).to(weight.device)
     else:
         raise ValueError(f"unknown how: {how!r}")
-    return weight.masked_fill(_mask_rows(score, int(sparsity * weight.shape[-1]), n, m), 0)
+    cols = weight.shape[-1]
+    return weight.masked_fill(_mask_rows(score, cols - kept_per_row(sparsity, cols), n, m), 0)
 
 
 def _score(W: Tensor, d: Tensor, dead: Tensor) -> Tensor:
@@ -110,11 +126,13 @@ def _inverse_cholesky(H: Tensor, damp: float) -> Tensor:
     """Upper Cholesky factor of ``(H + damp * mean(diag) I)^-1``, per matrix of a stack ``H``.
 
     A wide layer's Gram matrix can be too ill-conditioned for float32 (Qwen2.5-7B's
-    18,944-wide down-projection was); where float64 fails too, the damping grows tenfold.
+    18,944-wide down-projection was); where float64 fails too, the damping grows tenfold. The
+    factoring runs where float64 is available (the CPU, for an Apple GPU), and the factor comes
+    back on ``H``'s device in its dtype.
     """
     if H.dim() == 2:
         return _inverse_cholesky(H[None], damp)[0]
-    H64 = H.double()
+    H64 = H.to(accum_device(H.device), torch.float64)
     mean = H64.diagonal(dim1=-2, dim2=-1).mean(-1)
     eye = torch.eye(H.shape[-1], dtype=H64.dtype, device=H64.device)
     out, todo = torch.empty_like(H64), torch.arange(len(H64), device=H64.device)
@@ -127,7 +145,7 @@ def _inverse_cholesky(H: Tensor, damp: float) -> Tensor:
         out[todo[ok]] = U[ok]
         todo = todo[~ok]
         if not len(todo):
-            return out.to(H.dtype)
+            return out.to(H.device, H.dtype)
     raise torch.linalg.LinAlgError("Gram matrix is not positive definite even with 100x damping")
 
 
@@ -146,7 +164,8 @@ def prune_refit(
 
     Masks are chosen ``block`` columns at a time (every ``m`` columns for n:m, with ``block``
     rounded down to a multiple of ``m``). Each block takes its share of the row's
-    ``int(sparsity * in)`` cuts, ``floor(K * end / in) - floor(K * start / in)``, so the shares
+    ``K = in - kept_per_row(sparsity, in)`` cuts, ``floor(K * end / in) - floor(K * start / in)``,
+    so the shares
     add up to exactly that count for any block size. An input that never fired in calibration
     (``A_jj = 0``) writes nothing, so its weights are cut first; beyond the budget they are left
     as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting. A
@@ -164,8 +183,8 @@ def prune_refit(
     if block < 1:
         raise ValueError(f"block must be >= 1, got {block}")
     cols = weight.shape[-1]
-    if m:
-        if cols % m or not 0 < n < m:
+    if m or n:
+        if not m or cols % m or not 0 < n < m:
             raise ValueError("n:m needs 0 < n < m and m dividing the input width")
         block = m * max(1, block // m)
     elif not 0 <= sparsity < 1:
@@ -175,7 +194,7 @@ def prune_refit(
     dev = weight.device
     W0 = weight.detach().to(dev, torch.float32).reshape(-1, *weight.shape[-2:])
     W = W0.clone()
-    cuts = int(sparsity * cols)
+    cuts = cols - kept_per_row(sparsity, cols)
     H = gram.to(dev, torch.float32).reshape(-1, cols, cols).clone()
     energy = H.diagonal(dim1=-2, dim2=-1).clone()
     # Inputs that never fire: their weights write nothing, and once H has no off-diagonal

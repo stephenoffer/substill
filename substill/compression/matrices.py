@@ -30,7 +30,10 @@ recurrent gates run inside fused kernels. :func:`find` returns a :class:`Matrix`
   ``(channels, 1, 1)`` layer scale, is not a matrix: it is listed by :func:`uncovered`.
 
 Embeddings are lookups, not products, and are left out (removing unused vocabulary removes
-their rows). A module of another type whose weights go through
+their rows). So is a weight recomputed from other tensors on every forward pass
+(``weight_norm``, ``spectral_norm``, any parametrization, such as wav2vec2's positional
+convolution): it cannot be pruned in place, and :func:`uncovered` lists the tensors it is
+computed from. A module of another type whose weights go through
 ``torch.nn.functional.linear`` can be added with :func:`register`; :func:`uncovered` lists the
 parameters no matrix covers.
 
@@ -56,6 +59,7 @@ from dataclasses import dataclass, field
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from torch.nn.utils import parametrize
 from torch.nn.utils.rnn import PackedSequence, pad_packed_sequence
 
 # on_call(i, g0, x, y, rows_of): blocks g0, g0 + 1, ... of matrix i multiplied the rows of x,
@@ -233,12 +237,19 @@ def register(cls: type[nn.Module], params: Sequence[str] = ("weight",)) -> None:
 
 
 def _of(prefix: str, m: nn.Module) -> list[Matrix]:
+    # A weight recomputed from other tensors on every access (weight_norm, spectral_norm, any
+    # parametrization) cannot be pruned in place: a write would go to a temporary. Neither the
+    # module nor the tensors it is computed from (a ParametrizationList's) are matrices.
+    if parametrize.is_parametrized(m) or isinstance(m, parametrize.ParametrizationList):
+        return []
     for cls, params in _REGISTRY:
         if isinstance(m, cls):
             return [_single(f"{prefix}{p}", m, getattr(m, p), "functional") for p in params]
     weight = getattr(m, "weight", None)
     if isinstance(weight, nn.parameter.UninitializedParameter):
         return []  # a lazy module before its first forward
+    if isinstance(weight, Tensor) and not isinstance(weight, nn.Parameter):
+        return []  # set by a hook before each forward, as the older weight_norm does
     if isinstance(m, nn.Linear):
         # Seen through F.linear, which nn.Linear's forward calls, so a weight passed to F.linear
         # without the module (torchvision's Swin does this with qkv.weight) is seen too.

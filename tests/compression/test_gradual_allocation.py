@@ -6,7 +6,7 @@ from torch import nn
 
 from substill.compression.allocation import OutputSensitivity, layer_sparsities, loss_saliency
 from substill.compression.gradual import GradualPruner, cubic_sparsity
-from substill.compression.weight_prune import prune_weights
+from substill.compression.weight_prune import kept_per_row, prune_weights
 
 
 def _model(seed=0):
@@ -37,12 +37,14 @@ def test_matches_the_experiment_it_came_from():
     # the research code this came from lives outside the package; skip where it is absent
     Pruner = pytest.importorskip("experiments.topology.grow").Pruner
 
+    # A target whose schedule never keeps exactly half a weight: there the experiment rounds
+    # to even and the library rounds up, as prune_weights counts (see the next test).
     a, b = _model(), _model()
     _start(a, 0.5)
     _start(b, 0.5)
-    lib = GradualPruner([a[0], a[2]], 0.75, steps=60, ramp=0.5, every=5, start=0.5)
+    lib = GradualPruner([a[0], a[2]], 0.7, steps=60, ramp=0.5, every=5, start=0.5)
     args = argparse.Namespace(
-        target=0.75, start=0.5, ramp=0.5, every=5, steps=60, swap=0.0, develop_every=0
+        target=0.7, start=0.5, ramp=0.5, every=5, steps=60, swap=0.0, develop_every=0
     )
     ref = Pruner([b[0], b[2]], args, "gradual")
     step = [0]
@@ -56,6 +58,15 @@ def test_matches_the_experiment_it_came_from():
     for la, lb in ((a[0], b[0]), (a[2], b[2])):
         assert torch.equal(la.weight, lb.weight)
     assert all(torch.equal(m, n) for m, n in zip(lib.masks, ref.masks, strict=True))
+
+
+def test_a_row_keeping_half_a_weight_keeps_the_larger_count():
+    # as prune_weights always has at half: 4 of 9 cut, 5 kept
+    assert [kept_per_row(0.5, c) for c in (9, 25, 49)] == [5, 13, 25]
+    lin = nn.Linear(9, 4)
+    with GradualPruner([lin], 0.5, steps=1, ramp=1, every=1, start=0.0) as pruner:
+        pruner.step()
+    assert ((lin.weight != 0).sum(1) == 5).all()
 
 
 def test_reaches_each_layers_target_and_cut_weights_stay_zero():

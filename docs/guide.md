@@ -251,6 +251,12 @@ model and a list (or `DataLoader`) of calibration batches, and run the same thre
    `start_gap` below each layer's target, then trained to match the original while
    `GradualPruner` removes the rest over the first `ramp` (60%) of the steps.
 
+The copy trains every parameter, including any frozen in the original, which is left as it
+was. A model held in bfloat16 or float16 is copied to float32, since AdamW's small steps round
+away in half precision, so the student comes back in float32; a bfloat16 model's copy runs
+under bfloat16 autocast, as in the measured runs. The default distillation loss leaves out
+positions the batch's `attention_mask` marks as padding.
+
 ```python
 import torch.nn.functional as F
 import substill
@@ -298,7 +304,8 @@ layers:
 The output head (the last matrix reached) and a convolutional input stem (the first, if it is a
 convolution) stay dense unless you pass `layers`. The report names the matrices the calibration
 data never reached, which are left alone, and in `uncovered` the parameters no supported layer
-holds. A custom module that sends its weights through `torch.nn.functional.linear` can be added
+holds, including weight-normed layers, whose weight is recomputed on every call and so is
+left alone. A custom module that sends its weights through `torch.nn.functional.linear` can be added
 with `substill.compression.matrices.register`. A module that uses a layer's weight directly,
 as Hugging Face's Mamba does with `conv1d.weight` and `dt_proj.weight` in its plain PyTorch
 path, leaves that layer unreached. Hugging Face
@@ -357,7 +364,8 @@ for layer in model.model.layers:
 ```
 
 `how` picks the rule: `"refit"` (default, above), `"energy"` (rank by `W_ij² · E[x_j²]`, no
-refit), `"magnitude"` or `"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate. Zeroed
+refit), `"magnitude"` or `"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate in linear layers (in a convolution the groups
+of four run along its flattened channel-and-kernel order). Zeroed
 weights save memory and time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the full layer-by-layer
 loop; on fourteen LLMs, two of them mixture-of-experts, it removes 8–34% of all parameters with quality within 1% and no training
 ([results](junk.md#single-weights)).
@@ -423,8 +431,10 @@ keeps 62.4% against 59.2% for equal cuts on average over three orders of the tra
 
 The numbers above come from `experiments/refine`, which assembles the recipe by hand from these
 building blocks. `substill.prune_while_distilling` runs the same steps in one call (see
-[Any network](#any-network-prune-then-prune-while-distilling)). One run of it on Qwen2.5-0.5B
-matched the recipe's per-matrix shares, cut schedule and perplexity (24.29 against 24.3–24.5).
+[Any network](#any-network-prune-then-prune-while-distilling)). Run on Qwen2.5-0.5B over the
+same three orders of the training data, it kept 65.1% of its quality on average (62.5% to
+67.2%) against the recipe's 67.0%, within the two points set before the runs, with the same
+perplexity (24.3); its per-matrix shares and cut schedule match the recipe's exactly.
 
 ## Vision (ResNet)
 
