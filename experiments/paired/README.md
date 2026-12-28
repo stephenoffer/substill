@@ -62,3 +62,36 @@ If it passes, `refit_paired_writer` and a block-by-block option join the library
 models, and the recovery check comes next: the same distillation from the `energy` and
 `partial` starts, with its own rule written here before it runs. If it fails, the code stays
 here and the docs keep the energy refit. `local` is reported against `energy` but not judged.
+
+## Results (2026-12-28): passes
+
+One L40S per model (`pair-*`); no job log has a traceback, both replays matched the ordinary
+forward pass exactly (difference 0) in every block-by-block arm, and restoring the original
+weights gave back the original scores. Held-out C4 chose ridge 0.01 for every method in every
+pair, so the table shows the 0.01 arms. WikiText-2 perplexity (quality kept, %), no training:
+
+| Model | Keep | `energy` | `local` | `partial` | `partial` against `energy` |
+|---|---|---:|---:|---:|---:|
+| Qwen2.5-0.5B | 75% | 18.64 (78.5) | 18.59 (78.7) | **18.30** (80.6) | 1.8% lower |
+| | 50% | 32.85 (55.4) | 33.20 (57.9) | **30.42** (56.9) | 7.4% lower |
+| Llama-3.2-1B | 75% | 15.25 (79.0) | 15.30 (78.3) | **15.00** (79.3) | 1.7% lower |
+| | 50% | 27.53 (55.3) | 28.42 (54.9) | **26.02** (56.2) | 5.5% lower |
+| Qwen2.5-1.5B | 75% | **14.51** (70.8) | 14.49 (70.8) | 14.51 (71.6) | level (14.511 against 14.507) |
+| | 50% | 26.40 (46.7) | 26.65 (45.5) | **25.99** (46.8) | 1.6% lower |
+| SmolLM2-1.7B | 75% | 13.70 (76.2) | 13.72 (77.3) | **13.46** (77.7) | 1.8% lower |
+| | 50% | 23.15 (56.4) | 23.55 (57.7) | **21.24** (55.0) | 8.3% lower |
+
+**Rule:** `partial` is lower than both `energy` and `local` in 7 of the 8 pairs (bar 7; the
+exception is Qwen2.5-1.5B at 75%, where it is level with `energy`), its geometric-mean
+perplexity is 3.5% below `energy`'s (bar 3%), and its mean quality is 0.7 points higher (bar:
+not lower). It passes. The gain grows with the cut: 1.7–1.8% at 75% on three models, 5.5–8.3% at
+half width on three. `local` alone, fitting on the narrowed prefix toward the original MLP's write
+there, is worse than `energy` in 6 of 8 pairs: the gain comes from the target's teacher write and
+drift repair, not from refitting on the narrowed inputs. Quality moves within the benchmarks'
+noise either way (SmolLM2-1.7B at half width is 1.4 points lower, Qwen2.5-0.5B at 75% 2.1
+higher). Fitting all MLPs block by block took 9–52 s on one L40S, two to three times the energy
+refit.
+
+So the paired refit joins the library as an option of `shrink_mlps` for language models (the
+default stays the energy refit until the recovery check below), with `refit_paired_writer`
+exported. One run per pair, no training.
