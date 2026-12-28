@@ -54,11 +54,12 @@
     \vspace{10pt}
     \includegraphics[width=\textwidth]{figures/teaser.pdf}
     \captionof{figure}{\textbf{Dead weight in popular models, measured without training.}
-    (a)~SmolVLA: 12\% of the policy is never read, and with half removed its actions' mean squared
-    difference from the original's is 3.6\% of its own mean squared error (59\% without the refit). (b)~OpenVLA-7B, arm-action error against the recorded demonstrations. Removing whole
-    MLP units raises the error at once; single weights selected by substill leave it at the
-    original level (dotted) with a quarter of the model zeroed. (c)~Fourteen language models: whole
-    MLP units are in use (gray), but many single weights are not (orange).}
+    (a)~SmolVLA: part of the policy is never read (shaded), and with the refit its actions stay
+    close to the original's as more is removed. (b)~OpenVLA-7B, arm-action error against the
+    recorded demonstrations: removing whole MLP units raises the error at once, while single
+    weights chosen by substill leave it at the original level (dotted) for the first quarter of
+    the model. (c)~Fourteen language models: whole MLP units are in use (gray), but many single
+    weights are not (orange). Exact values are in \cref{tab:robots,tab:survey}.}
     \label{fig:teaser}
     \vspace{6pt}
   \end{center}
@@ -66,50 +67,48 @@
 
 \begin{abstract}
 Popular networks carry dead weight, and each hides it somewhere different: whole MLP units in
-a vision transformer, single weights in a language model, entire modules in the SmolVLA robot
-policy.
-Substill finds this redundancy, removes it where it lies, and repairs the cut. One calibration pass over unlabeled data lets
-it score the output written by vocabulary rows, layers, attention heads, MLP units and single
-weights under a single criterion. It removes the lowest-scoring parts at the granularity where
-the network is most redundant, refits the remaining weights by least squares, and distills the
-result into a standard model of the original class. We evaluate Substill on 23 widely used
-models, with a focus on robot policies.
-SmolVLA becomes 39\% smaller and 25.5\% faster on a CPU, its actions moving by a mean squared
-difference of 1\% of its own mean squared error, and a quarter of OpenVLA-7B can be zeroed before
-any training with no increase in action error against the demonstrations. Fourteen language models of up to 14B parameters, two of
-them mixture-of-experts, contain 8--34\% removable single weights, and Substill's selection beats
-magnitude pruning on every one; zeroing a third of Llama-3.2-1B at that granularity
-recovers 96\% of its quality after distillation, against 67\% for the standard width cut. Under
-identical training, the granularity of the cut determines the outcome. Code and all result
-files are available at \url{https://github.com/stephenoffer/substill}.
+a vision transformer, single weights in a language model, entire modules in a robot policy.
+Substill finds this redundancy, removes it where it lies, and repairs the cut. One calibration
+pass over unlabeled data scores vocabulary rows, layers, attention heads, MLP units and single
+weights by the output each one writes. Substill removes the lowest-scoring parts at the
+granularity where the network is most redundant, refits the remaining weights by least squares,
+and distills the result into a standard model of the original class. To remove more than a
+model can spare at once, it gives each weight matrix its own share, set from the loss, and
+finishes the cut gradually during distillation. The single-weight cut, with both of these, runs
+in one call on any network built from linear, convolutional, attention, recurrent or
+mixture-of-experts layers. We
+evaluate it on 23 widely used models, with a focus on robot policies, and on convolutional
+networks, vision transformers, a text classifier, a state-space model and a mixture of experts.
+SmolVLA becomes much smaller and faster on a CPU while its actions barely move, and a large
+share of OpenVLA-7B can be zeroed before any training without raising its action error. On
+every network we tried, substill's one-shot cut keeps more quality than magnitude pruning of the
+same weights. Under identical training, the granularity of the
+cut decides how much quality distillation recovers. Code and all result files are available
+at \url{https://github.com/stephenoffer/substill}.
 \end{abstract}
 
 \section{Introduction}
 \label{sec:intro}
 
 A quarter of OpenVLA-7B can be set to zero before any training, and its arm actions stay as
-close to the human demonstrations as the full model's. In SmolVLA, a 450M-parameter robot
-policy, 12\% of the weights never affect an action. ViT-L/16 loses 13\% of its parameters at no cost before
-any training, and a third of them with 98\% of its quality kept after 29 minutes of
-distillation. These are not toy networks. They are popular, widely used models, and they are
-deployed at full size.
+close to the human demonstrations as the full model's. Part of SmolVLA, a small robot policy,
+never affects an action at all. A vision transformer gives up a slice of its parameters at no
+cost before training, and a third of them with almost no loss after a short distillation. These are not toy
+networks. They are popular, widely used models, and they are deployed at full size.
 
 The question this paper asks is not \emph{whether} a network has dead weight but \emph{where}.
 The answer differs from model to model. In vision transformers the idle capacity sits in whole
-MLP units. In every dense language model above 0.5B parameters we measured, and in OpenVLA,
-every unit is in use, yet many single weights are not: 34\% of Qwen3-8B can be zeroed with no loss of
-benchmark accuracy. In SmolVLA, entire modules go unread. A compression method that commits to
-one granularity in advance is therefore right for some models and wrong for others, and when it
-is wrong, the distillation that follows does not close the gap. Under identical distillation,
-zeroing a third of Llama-3.2-1B as single weights recovers 96\% of its quality; removing the
-same share as whole MLP units, the standard width cut, recovers 67\%.
+MLP units. In every dense language model we measured above the smallest, and in OpenVLA, every
+unit is in use, yet many single weights are not. In SmolVLA, entire modules go unread. A
+compression method that commits to one granularity in advance is therefore right for some
+models and wrong for others, and when it is wrong, the distillation that follows does not close
+the gap (\cref{fig:arms}).
 
 This matters most where the compute is smallest. A robot policy runs on the computer the robot
 carries, once per control step, and vision-language-action (VLA) policies inherit the size of
-the vision-language models they are built on: SmolVLA has 450M parameters and OpenVLA
-7.5B~\citep{shukor2025smolvla,kim2024openvla}. Work on efficient VLAs skips or prunes whole
-layers~\citep{yue2024deervla,zhang2025molevla,yang2025efficientvla}, a granularity fixed in
-advance. General-purpose distillation losses such as MiniLLM, GKD and
+the vision-language models they are built on~\citep{shukor2025smolvla,kim2024openvla}. Work on
+efficient VLAs skips or prunes whole layers~\citep{yue2024deervla,zhang2025molevla,yang2025efficientvla},
+a granularity fixed in advance. General-purpose distillation losses such as MiniLLM, GKD and
 DistiLLM~\citep{gu2024minillm,agarwal2024gkd,ko2024distillm} improve how a student learns but
 take its architecture as given. Structured pruning recipes such as Minitron, Sheared LLaMA and
 LLM-Pruner~\citep{muralidharan2024minitron,xia2024sheared,ma2023llmpruner} fix one granularity
@@ -120,27 +119,31 @@ Substill solves the three problems behind a bad cut. \emph{It finds what is idle
 calibration pass over unlabeled data scores every vocabulary row, layer, attention head, MLP
 unit and single weight by the output it writes, not by its size: a large weight on an input that
 is rarely active contributes little, although magnitude ranks it highly (\cref{fig:signal}).
-With half of each language model's weights zeroed, this score keeps 77--95\% of quality where
-magnitude keeps 30--88\%, and it wins on all fourteen models. \emph{It cuts without breaking what remains.} After every cut, the
-surviving weights are refitted by least squares to reproduce the full layer's output; with half
-of every MLP removed, this alone takes ConvNeXt-B from 4\% to 83\% of its accuracy, before any
-training. \emph{It cuts in the right place.} The measurement shows at which granularity a model
-is idle, and cutting there decides how much distillation can recover. The result is distilled
-into a plain model of the original class, with no custom layers to deploy. Our central claim is that \emph{the granularity of the cut decides the
-quality of the compressed model, and a single calibration pass finds the right one}. Our
-contributions are:
+\emph{It cuts without breaking what remains.} After every cut, the surviving weights are
+refitted by least squares to reproduce the full layer's output. \emph{It cuts in the right
+place.} The measurement shows at which granularity a model is idle, and cutting there decides
+how much distillation can recover. To go further than a model can spare in one step, substill
+gives each weight matrix its own share, from the loss, and takes the last part of the cut
+during distillation. The result is a plain model of the original class, with no custom layers
+to deploy, and the recipe runs unchanged on any network built from standard layers. Our central
+claim is that \emph{the granularity of the cut decides the quality of the compressed model, and
+a single calibration pass finds the right one}. Our contributions are:
 
 \begin{enumerate}[leftmargin=12pt]
   \item Substill, which scores five granularities with one statistic, refits after each cut,
-  and distills into a standard model (\cref{sec:substill}).
-  \item A study of two robot policies: SmolVLA 39\% smaller and 25.5\% faster on a CPU, and a
-  quarter of OpenVLA-7B zeroed with no added action error (\cref{sec:robots}).
+  sets a share for each weight matrix from the loss, cuts the rest during distillation, and
+  runs in one call on any network built from standard layers (\cref{sec:substill}).
+  \item A study of two robot policies: SmolVLA made smaller and faster on a CPU, and OpenVLA-7B
+  zeroed in part with no added action error (\cref{sec:robots}).
   \item A measurement of redundancy at every granularity in fourteen language models and seven
   vision models (\cref{sec:llm,sec:vision}).
-  \item Evidence that granularity determines recovery under identical training: 96\% against
-  67\% on Llama-3.2-1B over two seeds, and 99.5\% against 64\% on Qwen2.5-1.5B (one seed). LRD, our
-  subspace variant, wins all nine equal-time comparisons with prune-then-distill
+  \item Evidence that granularity determines recovery under identical training, that a share
+  per matrix cut during distillation beats pruning once and then distilling on three language
+  model families, and that LRD, our subspace variant, beats prune-then-distill at equal time
   (\cref{sec:llm}).
+  \item The same one-call cut, with its defaults, on networks it was not designed on:
+  convolutional networks, vision transformers, a fine-tuned text encoder, a state-space model
+  and a mixture of experts, ahead of magnitude pruning on every one (\cref{sec:anynet}).
 \end{enumerate}
 
 \begin{figure*}[t]
@@ -171,7 +174,8 @@ contributions are:
     Builds student from teacher & \checkmark & \checkmark & \checkmark & \checkmark & -- \\
     Compares all 5 granularities & \checkmark & \emph{partly} & -- & -- & -- \\
     Refits before training & \checkmark & -- & -- & \emph{partly} & -- \\
-    Learns what to keep in training & \checkmark & -- & -- & -- & -- \\
+    Share per matrix from the loss & \checkmark & -- & -- & \emph{partly} & -- \\
+    Cuts during distillation & \checkmark & \emph{partly} & -- & -- & -- \\
     Distills from teacher & \checkmark & \emph{partly} & -- & -- & \checkmark \\
     Plain model, original class & \checkmark & \emph{partly} & -- & \checkmark & \checkmark \\
     Shown on robot policies & \checkmark & -- & -- & -- & -- \\
@@ -180,7 +184,7 @@ contributions are:
 
   \vspace{2pt}
   \raggedright\footnotesize Prune + retrain: Minitron, Sheared LLaMA, LLM-Pruner. Fixed
-  subspace: SliceGPT, ASVD, SVD-LLM, AIR. One-shot sparsity: SparseGPT, Wanda. KD losses:
+  subspace: SliceGPT, ASVD, SVD-LLM, AIR. One-shot sparsity: SparseGPT, Wanda, OWL. KD losses:
   MiniLLM, GKD, DistiLLM.
 \end{table}
 
@@ -192,22 +196,24 @@ contributions are:
 \label{alg:substill}
 \small
 \begin{algorithmic}[1]
-\Require teacher $T$, calibration inputs $X$, target size
+\Require teacher $T$, calibration inputs $X$, target share $t$, optional loss $L$
 \State $S \gets$ copy of $T$ (optionally minus unused vocabulary)
+\State $t_m \gets$ share of matrix $m$ from $L$ (\cref{eq:saliency}), or $t$ \Comment{budget}
 \For{each block $\ell$ of $S$, first to last}
-  \State run $X$; record $A=\mathbb{E}[xx^\top]$ per layer \Comment{measure}
+  \State run $X$; record $A=\mathbb{E}[xx^\top]$ per matrix \Comment{measure}
   \State score parts by energy written (\cref{tab:granularity}) \Comment{score}
-  \State delete the lowest to $\ell$'s share of the target \Comment{cut}
+  \State delete the lowest, to $t_m - g$ in each matrix \Comment{cut}
   \State refit the rest by least squares (\cref{eq:refit}) \Comment{refit}
 \EndFor
-\State train $S$ to match $T$, deleted weights held at 0 \Comment{distill}
+\State train $S$ to match $T$; on a cubic schedule, cut each matrix \Statex \hspace{\algorithmicindent}the rest of the way to $t_m$ (\cref{eq:cubic}); deleted weights stay 0 \Comment{distill}
 \State \Return $S$, a standard model of $T$'s class
 \end{algorithmic}
 \end{algorithm}
 
 Substill prunes a trained \emph{teacher} into a smaller \emph{student}, which it then trains
 to match the teacher's outputs (\cref{alg:substill}). \emph{Calibration data} is a small
-unlabeled sample used only to record activations.
+unlabeled sample used only to record activations. The gap $g$ is zero when the whole cut is made
+before training, and positive when the last part is made during distillation.
 
 \paragraph{Calibration statistic.} A linear layer computes $y = W x$. Substill summarizes each
 layer by the Gram matrix of its input, $A = \mathbb{E}[x x^\top]$, accumulated while calibration
@@ -252,12 +258,52 @@ reproduces the full output from the kept inputs $S$:
   W'^{\top} = (A_{SS} + \lambda I)^{-1} (A_{S:} W^\top + \lambda W_{:,S}^\top),
   \label{eq:refit}
 \end{gather}
-with a small ridge $\lambda$ (1\% of the mean diagonal of $A_{SS}$). A kept input that is
-correlated with a removed one absorbs its contribution. For single weights, zeroing $W_{ij}$
+with a small ridge $\lambda$, a fixed fraction of the mean diagonal of $A_{SS}$. A kept input that
+is correlated with a removed one absorbs its contribution. For single weights, zeroing $W_{ij}$
 transfers its error to the rest of row $i$ through $A^{-1}$, the Optimal Brain Surgeon
 correction~\citep{hassibi1993obs}, applied one block of columns at a time as in
-SparseGPT~\citep{frantar2023sparsegpt}. Blocks are pruned in order, each on the inputs produced
-by the blocks already pruned, either unstructured or in the 2:4 pattern that GPUs accelerate.
+SparseGPT~\citep{frantar2023sparsegpt}. When the inputs satisfy a linear constraint, as the
+output of a LayerNorm without bias does, $A$ is singular and the column-by-column correction can
+end worse than no correction; each row therefore keeps whichever of the refitted row and the
+uncorrected cut scores lower on the damped objective of \cref{eq:refit}. Blocks are pruned in
+order, each on the inputs produced by the blocks already pruned, either unstructured or in the
+2:4 pattern that GPUs accelerate.
+
+\paragraph{Choosing units by what the refit leaves.} The energy score ranks each MLP unit by
+what it writes alone, so it can keep two units that write the same direction, and the refit
+cannot restore a direction no kept unit carries. For vision models and robot policies, substill
+can instead rank each unit by the error its deletion leaves while every other unit is refitted
+to compensate. That is the Optimal Brain Surgeon cost of a whole input column,
+$\lVert W_{:,j}\rVert^2 / [K^{-1}]_{jj}$ with $K = A + \lambda\,\mathrm{diag}(A)$. It then tries
+exact exchanges of one kept unit for one removed unit, each scored through a Schur complement
+and kept only when the refitted objective falls, for up to three rounds. Language models keep
+the energy score.
+
+\paragraph{A share for each matrix.} Matrices differ in how much the loss depends on them. Given
+a loss, substill records the squared loss gradient at every output of every matrix over a few
+backward passes of the original model, $s_i = \mathbb{E}[(\partial L/\partial y_i)^2]$, and
+estimates what zeroing each weight alone would cost~\citep{molchanov2019importance}:
+\begin{equation}
+  \Delta L_{ij} \approx \tfrac{1}{2}\, s_i\, A_{jj}\, W_{ij}^2 .
+  \label{eq:saliency}
+\end{equation}
+One threshold on $\Delta L$ across the whole model sets each matrix's share $t_m$, the fraction
+of its weights below the threshold, kept within a fixed spread of the overall target and chosen
+so that the shares add up to the target exactly. The allocation reads one matrix's saliencies at
+a time and never holds more than that.
+
+\paragraph{Cutting while distilling.} A large cut made at once leaves little for distillation to
+build on. Substill instead cuts each matrix to $t_m - g$ before training and the rest during it,
+in the spirit of gradual magnitude pruning~\citep{zhu2017prune} but scored by signal. Every few
+steps, matrix $m$ is cut to
+\begin{equation}
+  t_m(\tau) = t_m - g\,\bigl(1 - \min(1, \tau/\rho T)\bigr)^3
+  \label{eq:cubic}
+\end{equation}
+at step $\tau$ of $T$, reaching $t_m$ after a fraction $\rho$ of training. Each cut removes, in
+every row, the weights that carry the least signal on the training batches since the last
+cut, $\lvert W_{ij}\rvert\sqrt{\mathbb{E}[x_j^2]}$. Cut weights and their optimizer state stay at
+zero.
 
 \paragraph{Distillation.} Substill trains all weights of the pruned student to match the
 teacher's outputs with forward-KL distillation~\citep{hinton2015distilling}, holding removed
@@ -269,162 +315,282 @@ on the Stiefel manifold~\citep{edelman1998geometry} with a bounded step, togethe
 correction $D$ to each weight. After training, $V$ and $D$ are folded into ordinary dense
 weights.
 
+\paragraph{Any network.} Each step above needs three things from a weight matrix: its rows and
+columns, the input vectors it multiplies, and the gradient on its outputs. In a linear layer all
+three are plain; elsewhere they are hidden inside a convolution, a fused attention kernel or a
+recurrent cell. Substill views every supported weight as a stack of blocks, each an ordinary
+matrix with its own inputs (\cref{tab:support}), and sees those inputs through module hooks, a
+step-by-step version of each recurrent layer, and an interception of the linear product for
+weights that a model multiplies itself, such as the stacked experts of a mixture-of-experts
+layer. The model is cut one block of layers at a time, each on the inputs that the already-cut
+blocks produce. By default the output head and a convolutional input stem stay dense. Substill
+reports the matrices the calibration data never reached, which it leaves alone, and the
+parameters that no supported layer holds. The whole recipe is one call:
+\begin{center}
+\begin{minipage}{0.96\columnwidth}
+\footnotesize
+\begin{verbatim}
+report = substill.prune(model, calib, 0.5)
+out = substill.prune_while_distilling(
+    model, calib, train, 0.7, steps=3000,
+    lr=1e-5, loss=lambda m, b: m(**b).loss)
+\end{verbatim}
+\end{minipage}
+\end{center}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Layers substill prunes}, each as blocks of ordinary matrices
+  (blocks $\times$ rows $\times$ columns) with the inputs each block multiplies. $g$: groups;
+  $k$: kernel size.}
+  \label{tab:support}
+  \footnotesize
+  \setlength{\tabcolsep}{2.5pt}
+  \begin{tabular}{lll}
+    \toprule
+    Layer & Blocks & Inputs \\
+    \midrule
+    Linear, GPT-2 Conv1D & $1\times o\times i$ & the input \\
+    Conv 1--3D, grouped & $g\times \frac{o}{g}\times \frac{i}{g}k$ & each patch \\
+    Transposed conv & $g\times \frac{o}{g}k\times \frac{i}{g}$ & each position \\
+    Multi-head attention & $1$--$3\times o\times i$ & query, key, value, output \\
+    RNN, LSTM, GRU & per gate group & each step's input, state \\
+    Stacked experts & $E\times o\times i$ & what each expert receives \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
 \section{Experimental Setup}
 \label{sec:setup}
 
-\paragraph{Robot policies.} SmolVLA~\citep{shukor2025smolvla} on SO-100 pick-and-place,
-calibrated on 768 frames from 12 training episodes and scored on 30 held-out episodes by the
-mean squared difference from the full policy's actions with matched noise, reported as a share
-of the full policy's own mean squared error against the demonstrations. Both are squared, so
-1\% of the mean squared error is 10\% in root-mean-square terms. OpenVLA-7B
-\citep{kim2024openvla} on Bridge, calibrated on 384 frames from 48 episodes and scored on 192
-frames from 96 other episodes by how many of its seven greedy action tokens per frame match the
-full policy's, and by the mean L1 error of its arm actions against the demonstrations.
+\Cref{tab:setup} lists the models, data, scores and training for every study. \emph{Quality
+kept} is a compressed model's score as a share of the original's, and every size is a share of
+the whole model's parameters unless a table says otherwise. A cut is \emph{free} when quality
+stays within one percent of the original; for language models quality is benchmark accuracy, so
+a free cut can still raise perplexity, which the tables report alongside. The benchmark noise of
+a single evaluation is close to that threshold. All experiments ran as jobs on Anyscale.
 
-\paragraph{Language and vision models.} LLMs: Llama 3~\citep{grattafiori2024llama3},
-Mistral~\citep{jiang2023mistral}, Qwen2.5~\citep{qwen2024qwen25}, Qwen3~\citep{yang2025qwen3},
-OLMo~2~\citep{olmo2024olmo2} and SmolLM2~\citep{allal2025smollm2}, calibrated on 128 sequences
-of 2,048 C4 tokens~\citep{raffel2020t5} and scored by WikiText-2
-perplexity~\citep{merity2017wikitext} and accuracy on 1,000 items each of
-ARC-Easy~\citep{clark2018arc} and HellaSwag~\citep{zellers2019hellaswag}, above the 25\% chance
-level. Vision: ViT~\citep{dosovitskiy2021vit,steiner2022augreg}, ConvNeXt~\citep{liu2022convnext}
-and ResNet~\citep{he2016resnet} on ImageNetV2~\citep{recht2019imagenetv2}, 2,000 images to
-calibrate and 8,000 to score.
-
-\paragraph{Metrics.} \emph{Quality kept} is a compressed model's score as a share of the
-original's, and every size is a share of the whole model's parameters. A cut is \emph{free} when
-quality stays within 1\% of the original; for language models quality is benchmark accuracy,
-so a free cut can still raise perplexity (by 6\% for Qwen3-8B at 34\%), and with 1,000 items
-per benchmark the 1\% threshold is below the noise of a single evaluation. All experiments ran
-as jobs on Anyscale.
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Experimental settings.} Every study scores held-out data the calibration
+  never saw. Training is forward-KL distillation from the original, with AdamW, a short linear
+  warmup and cosine decay, on one GPU.}
+  \label{tab:setup}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{p{1.9cm}p{3.2cm}p{3.0cm}p{4.5cm}p{3.3cm}}
+    \toprule
+    Study & Models & Calibration & Quality score & Training \\
+    \midrule
+    Robot policies & SmolVLA~\citep{shukor2025smolvla}; OpenVLA-7B~\citep{kim2024openvla}
+    & SO-100: 768 frames from 12 training episodes; Bridge: 384 frames from 48 episodes
+    & SmolVLA: mean squared difference from the full policy's actions (matched noise) on 30
+    held-out episodes, as a share of its own error against the demonstrations. OpenVLA: greedy
+    action tokens matching the full policy's, and arm L1 error against the demonstrations, on
+    192 frames from 96 other episodes
+    & SmolVLA: two stages, the vision-language model on the teacher's key/value cache, then the
+    action expert on its denoising velocity \\
+    Language models & Llama~3~\citep{grattafiori2024llama3}, Mistral~\citep{jiang2023mistral},
+    Qwen2.5~\citep{qwen2024qwen25}, Qwen3~\citep{yang2025qwen3}, OLMo~2~\citep{olmo2024olmo2},
+    SmolLM2~\citep{allal2025smollm2}, Gemma, Phi-4-mini, two mixtures of experts
+    & 128 sequences of 2,048 C4 tokens~\citep{raffel2020t5}
+    & Accuracy above the 25\% chance level on 1,000 items each of ARC-Easy~\citep{clark2018arc}
+    and HellaSwag~\citep{zellers2019hellaswag}; WikiText-2
+    perplexity~\citep{merity2017wikitext}
+    & Steps of 4$\times$1,024 C4 tokens, peak rate $10^{-5}$: 6,000 steps (granularity), 3,000
+    steps (share per matrix, 32 sequences for its loss) \\
+    Vision & ViT~\citep{dosovitskiy2021vit,steiner2022augreg}, ConvNeXt~\citep{liu2022convnext},
+    ResNet~\citep{he2016resnet}, Swin-B, DeiT-B, CLIP ViT-B/16
+    & 2,000 ImageNetV2 images~\citep{recht2019imagenetv2}
+    & Top-1 accuracy on the other 8,000 ImageNetV2 images
+    & 4,000 steps on about 100 unlabeled ImageNet-train images per class \\
+    LRD & Llama-160M & WikiText-2 & WikiText-2 perplexity & Shared student shape, data order,
+    seed and optimizer across arms \\
+    Any network & \Cref{tab:anynet} & As vision and language models; SST-2: 2,048 training
+    sentences~\citep{socher2013sst}; Mamba: 16 sequences
+    & As vision and language models; SST-2: accuracy above chance on its 872 validation
+    sentences
+    & None: one shot \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
 
 \section{Robot Policies}
 \label{sec:robots}
 
-\subsection{SmolVLA: 39\% smaller, 25.5\% faster}
+\subsection{SmolVLA: smaller and faster}
 
 \paragraph{Unused modules.} SmolVLA's action expert reads only the key/value cache of its
 vision-language model, so the language-model head and the last text layer never influence an
-action. These 54.7M parameters, 12\% of the policy, can be deleted with every sampled action exactly unchanged.
+action. Deleting them leaves every sampled action exactly unchanged (\cref{tab:robots}).
 
-\paragraph{Pruning without training.} With the refit, removing MLP units changes SmolVLA's
-actions by 0.50\% of the policy's own error at 22.7\% removed and by 3.6\% at 49.2\% removed
-(\cref{fig:teaser}a); both sizes include the 12\% of unused modules. Without the refit, the same cuts cost 9.1\% and 59\%. For the halved
-policy, before any training, the refit lowers the action error by 92.3\% (95\% CI [89.9, 94.6]),
-in all 30 held-out episodes.
+\paragraph{Pruning without training.} With the refit, removing MLP units moves SmolVLA's actions
+only a little, even with half of the policy gone; without the refit, the same cuts move them
+many times further (\cref{fig:teaser}a, \cref{tab:robots}). For the halved policy, the refit
+lowers the action error in every one of the held-out episodes.
 
-\paragraph{Distillation.} We halve every MLP and recover in two short stages: first the
-vision-language model on the teacher's key/value cache, then the action expert on the teacher's
-denoising velocity. The resulting 276.3M-parameter policy's actions differ from the original's
-by a mean squared 0.019, 0.94\% of the original's own mean squared error (2.04), 1.7 times less
-than the refitted policy before training and 21 times less than the same cut with neither refit
-nor training (\cref{fig:vla}). Its own mean squared error against the demonstrations is 2.09, 2.2\% above
-the original's. It runs in 2.15\,s instead of 2.89\,s on 8 CPU threads, 25.5\% faster, and in
-0.266\,s instead of 0.280\,s on an L4 GPU.
+\paragraph{Distillation.} We halve every MLP and recover in two short stages. The distilled
+policy acts closer to the original than the refitted policy did before training, and far closer
+than the same cut with neither refit nor training (\cref{fig:vla}). Its own error against the
+demonstrations is close to the original's, and it is faster on a CPU and slightly faster on a
+GPU.
 
-\paragraph{Selection matters.} Randomly chosen units, recovered identically, end at a mean squared
-difference of 0.065; substill's selection and refit reduce the final error by 70\% (95\% CI [57, 80]).
+\paragraph{Selection matters.} Randomly chosen units, recovered identically, end well behind
+substill's selection and refit (\cref{fig:vla}).
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{figures/smolvla.pdf}
   \caption{\textbf{SmolVLA compressed by substill.} (a) Size and batch-one latency relative to
-  the original. (b) Mean squared difference from the original policy's actions on 30 held-out
-  episodes.}
+  the original, on 8 CPU threads and one L4 GPU. (b) Mean squared difference from the original
+  policy's actions on 30 held-out episodes; the original's own mean squared error against the
+  demonstrations is 2.04, and the distilled policy's 2.09. Substill's selection and refit lower
+  the final difference by 70\% against random units (95\% CI [57, 80]).}
   \label{fig:vla}
 \end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Robot policies without training.} SmolVLA: mean squared difference from
+  the full policy's actions, as a share of the policy's own error against the demonstrations;
+  every row also deletes the never-read modules. OpenVLA-7B: arm L1 error against the
+  demonstrations and action tokens identical to the full policy's; each block is one study,
+  with its own original.}
+  \label{tab:robots}
+  \footnotesize
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{llrr}
+    \toprule
+    \multicolumn{4}{l}{\emph{SmolVLA, MLP units removed}} \\
+    Removed & & With refit & No refit \\
+    \midrule
+    12.2\% & never-read modules only & 0 & 0 \\
+    17.4\% & & 0.26\% & 4.6\% \\
+    22.7\% & & 0.50\% & 9.1\% \\
+    28.0\% & & 0.76\% & 13.9\% \\
+    33.3\% & & 0.95\% & 15.2\% \\
+    38.6\% & & 1.55\% & 20.0\% \\
+    49.2\% & & 3.60\% & 59.5\% \\
+    \midrule
+    \multicolumn{4}{l}{\emph{OpenVLA-7B, single weights}} \\
+    Zeroed & Selection & L1 error & Tokens same \\
+    \midrule
+    0 & original & 0.165 & 100\% \\
+    8.1\% & substill & 0.163 & 83\% \\
+    16.8\% & substill & 0.163 & 59\% \\
+    25.5\% & substill & \textbf{0.161} & 46\% \\
+    34.2\% & substill & 0.201 & 29\% \\
+    42.9\% & substill & \textbf{0.210} & 23\% \\
+    42.9\% & magnitude & 0.227 & 20\% \\
+    \midrule
+    \multicolumn{4}{l}{\emph{OpenVLA-7B, MLP units}} \\
+    Removed & Selection & L1 error & Tokens same \\
+    \midrule
+    0 & original & 0.163 & 100\% \\
+    6.3\% & substill & 0.177 & 36\% \\
+    25.5\% & substill & 0.224 & 17\% \\
+    31.8\% & random, no refit & 0.436 & 0.3\% \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\footnotesize For the halved SmolVLA (38.6\%), the refit lowers the action error
+  by 92.3\% (95\% CI [89.9, 94.6]).
+\end{table}
 
 \subsection{OpenVLA-7B: redundancy in single weights}
 
 \paragraph{Whole units are in use.} OpenVLA is a Llama-2-7B language model that reads DINOv2
-and SigLIP features. Removing 6\% of it as whole MLP units, even with the refit, changes 64\% of
-its action tokens (\cref{fig:teaser}b), and random units amounting to a third of the model change
-99.7\%. One component never runs: SigLIP's attention-pooling head (9.9M parameters), which
-OpenVLA does not call.
+and SigLIP features. Removing even a small share of it as whole MLP units, with the refit,
+changes most of its action tokens and moves its arm actions away from the demonstrations;
+random units change almost all of them (\cref{tab:robots}). One component never runs: SigLIP's
+attention-pooling head, which OpenVLA does not call.
 
 \paragraph{Single weights are not.} We zeroed single weights in OpenVLA's language model with
-the refit and no training (\cref{fig:teaser}b). The full policy's arm actions have a mean L1
-error of 0.165 against the demonstrations; with 8\%, 17\% and 25\% of all parameters zeroed it
-is 0.163, 0.163 and 0.161. Whole MLP units at the same 25\% raise it to 0.224, 37\% more.
-The zeroed policy does act differently: at 25\% its arm actions lie 0.150 in mean L1 from the
-full policy's, nearly as far as the full policy lies from the demonstrations. Its actions are
-different ones that fit the demonstrations equally well; whether they succeed as often on a
-robot is untested. At 25\% zeroed, 46\% of action tokens remain
-identical to the original's, against 17\% for units. Beyond a quarter of the model the error
-rises: by 21\% at 34\% zeroed, and at 43\% to 0.210 with substill's selection against 0.227 with
-magnitude pruning.
+the refit and no training. Up to a quarter of all parameters, the arm actions stay as close to
+the demonstrations as the full policy's, while whole MLP units at the same size raise the error
+(\cref{fig:teaser}b, \cref{tab:robots}). The zeroed policy does act differently: its actions
+move away from the full policy's about as far as the full policy lies from the demonstrations,
+so they are different actions that fit the demonstrations equally well. Whether they succeed as
+often on a robot is untested. Beyond a quarter of the model the error rises, and substill's
+selection stays ahead of magnitude pruning.
 
 \section{Language Models}
 \label{sec:llm}
 
 \subsection{Where the redundancy lies}
 
-\begin{table}[t]
+\begin{table*}[t]
   \centering
-  \caption{LLMs without training: largest free cut at three granularities, and quality kept
-  with half of every decoder layer's weights zeroed by substill or by magnitude.
-  $^\dagger$Mixture-of-experts (OLMoE-1B-7B, Qwen1.5-MoE-A2.7B); every expert is pruned, and
-  whole units were not measured.}
+  \caption{\textbf{Fourteen language models without training.} Free cut: the largest share of
+  all parameters removed with quality within one percent. Half and 2:4: quality kept with half
+  of every decoder layer's weights zeroed, by substill or by magnitude. Heads: quality with a
+  quarter of the query heads removed. Layers: the least influential layers dropped. Weak half:
+  share of an MLP's output energy written by its weaker half of units. $^\dagger$Mixture of
+  experts; every expert is pruned, and whole units were not measured. $^*$Half of the heads.}
   \label{tab:survey}
-  \small
-  \setlength{\tabcolsep}{2.6pt}
-  \begin{tabular}{lrrrrr}
+  \footnotesize
+  \setlength{\tabcolsep}{2.9pt}
+  \begin{tabular}{lrrrrrrrrrrr}
     \toprule
-    & \multicolumn{3}{c}{Free cut} & \multicolumn{2}{c}{Half the weights} \\
-    \cmidrule(lr){2-4}\cmidrule(lr){5-6}
-    Model & Units & Vocab & Weights & substill & Magn. \\
+    & \multicolumn{3}{c}{Free cut} & \multicolumn{2}{c}{Half, quality}
+    & \multicolumn{2}{c}{2:4, quality} & Heads & \multicolumn{2}{c}{Layers} & Weak \\
+    \cmidrule(lr){2-4}\cmidrule(lr){5-6}\cmidrule(lr){7-8}\cmidrule(lr){10-11}
+    Model & Units & Vocab & Weights & substill & Magn. & substill & Magn. & quality
+    & removed & quality & half \\
     \midrule
-    Llama-3.1-8B & 0\% & 4.5\% & 17\% & \textbf{86\%} & 58\% \\
-    Qwen3-8B     & 0\% & 7.2\% & \textbf{34\%} & \textbf{95\%} & 54\% \\
-    Mistral-7B   & 0\% & 0.3\% & 29\% & \textbf{93\%} & 88\% \\
-    Qwen2.5-7B   & 0\% & 6.7\% & 8\% & \textbf{95\%} & 30\% \\
-    OLMo-2-7B    & 0\% & 2.8\% & 17\% & \textbf{90\%} & 82\% \\
-    SmolLM2-1.7B & 0\% & 0.1\% & 28\% & \textbf{84\%} & 57\% \\
-    Qwen2.5-1.5B & 0\% & 7.1\% & 25\% & \textbf{84\%} & 42\% \\
-    Llama-3.2-1B & 0\% & 7.4\% & 15\% & \textbf{77\%} & 32\% \\
-    Qwen2.5-0.5B & 6\% & \textbf{13\%} & 22\% & \textbf{89\%} & 39\% \\
-    Gemma-2-9B   & 0\% & 3.9\% & 18\% & \textbf{90\%} & 81\% \\
-    Phi-4-mini   & 0\% & 7.0\% & 25\% & \textbf{87\%} & 64\% \\
-    Gemma-3-1B   & 0\% & \textbf{14.7\%} & 14\% & \textbf{79\%} & 35\% \\
-    OLMoE$^\dagger$ & -- & 0.1\% & 9\% & \textbf{91\%} & 87\% \\
-    Qwen1.5-MoE$^\dagger$ & -- & 2.0\% & 9\% & \textbf{85\%} & 49\% \\
+    Llama-3.1-8B & 0\% & 4.5\% & 17\% & \textbf{86\%} & 58\% & \textbf{70\%} & 40\% & 95\% & 5.4\% & 97\% & 27\% \\
+    Qwen3-8B     & 0\% & 7.2\% & \textbf{34\%} & \textbf{95\%} & 54\% & \textbf{81\%} & 23\% & 94\% & 4.7\% & 91\% & 21\% \\
+    Mistral-7B   & 0\% & 0.3\% & 29\% & \textbf{93\%} & 88\% & \textbf{78\%} & 75\% & 98\% & 6.0\% & 95\% & 28\% \\
+    Qwen2.5-7B   & 0\% & 6.7\% & 8\% & \textbf{95\%} & 30\% & \textbf{88\%} & 22\% & 98\% & 6.1\% & 91\% & 22\% \\
+    OLMo-2-7B    & 0\% & 2.8\% & 17\% & \textbf{90\%} & 82\% & \textbf{77\%} & 68\% & -- & 5.5\% & 96\% & 26\% \\
+    SmolLM2-1.7B & 0\% & 0.1\% & 28\% & \textbf{84\%} & 57\% & \textbf{60\%} & 31\% & 93\% & 7.8\% & 82\% & 26\% \\
+    Qwen2.5-1.5B & 0\% & 7.1\% & 25\% & \textbf{84\%} & 42\% & \textbf{62\%} & 21\% & 66\% & 6.1\% & 91\% & 24\% \\
+    Llama-3.2-1B & 0\% & 7.4\% & 15\% & \textbf{77\%} & 32\% & \textbf{54\%} & 18\% & 95\% & 4.9\% & 90\% & 23\% \\
+    Qwen2.5-0.5B & 6\% & \textbf{13\%} & 22\% & \textbf{89\%} & 39\% & \textbf{65\%} & 20\% & 97\% & 6.0\% & 85\% & 23\% \\
+    Gemma-2-9B   & 0\% & 3.9\% & 18\% & \textbf{90\%} & 81\% & \textbf{79\%} & 66\% & 85\%$^*$ & 6.4\% & 94\% & 22\% \\
+    Phi-4-mini   & 0\% & 7.0\% & 25\% & \textbf{87\%} & 64\% & \textbf{72\%} & 27\% & -- & 5.2\% & 93\% & 26\% \\
+    Gemma-3-1B   & 0\% & \textbf{14.7\%} & 14\% & \textbf{79\%} & 35\% & \textbf{57\%} & 29\% & 95\% & 5.4\% & 85\% & 19\% \\
+    OLMoE-1B-7B$^\dagger$ & -- & 0.1\% & 9\% & \textbf{91\%} & 87\% & \textbf{77\%} & 72\% & -- & 6.1\% & 94\% & -- \\
+    Qwen1.5-MoE$^\dagger$ & -- & 2.0\% & 9\% & \textbf{85\%} & 49\% & \textbf{53\%} & 31\% & 99.5\% & 8.0\% & 90\% & -- \\
     \bottomrule
   \end{tabular}
-\end{table}
 
-\paragraph{Units, heads and layers are in use.} \Cref{tab:survey} measures all fourteen LLMs
-without training. In the dense models, the weakest half of MLP units still writes
-19--28\% of the output. Removing a quarter of the query heads costs up to 34\% of quality, and
-dropping the least influential 5--8\% of layers costs 3--18\%.
+  \vspace{2pt}
+  \raggedright\footnotesize Heads are skipped where the query norm spans all heads (OLMo-2,
+  OLMoE) or the query, key and value projections are fused (Phi-4-mini). Random single weights
+  at half keep 0--7\%. Trimmed vocabularies keep 99.7--100.3\% of benchmark accuracy; the
+  tokens they drop never occur in about 46M tokens of English web text.
+\end{table*}
 
-\paragraph{Single weights are not.} Zeroing 34\% of Qwen3-8B keeps 100.1\% of its benchmark
-accuracy (perplexity 9.94 against 9.35), Mistral-7B has a free cut of 29\% (5.35 against 5.22),
-and every model has one of at least 8\%, the experts of both mixture-of-experts models included
-(\cref{fig:teaser}c). With half of the weights zeroed,
-substill keeps 77--95\% of quality, against 30--88\% for magnitude pruning and 0--7\% for random
-weights. In the 2:4 pattern, Qwen3-8B keeps 81\% against 23\%.
+\paragraph{Units, heads and layers are in use.} \Cref{tab:survey} measures all fourteen language
+models without training. In the dense models, even the weakest half of MLP units writes a real
+share of the output, removing a quarter of the query heads costs quality on most models, and
+dropping even the few least influential layers costs several points on all of them.
 
-\paragraph{Unused vocabulary.} Tokens that never occur in about 46M tokens of English text make
-up 35\% of Llama~3's vocabulary and 47\% of Qwen's. Removing them shrinks Llama-3.1-8B by 4.5\%,
-Qwen2.5-0.5B by 13\% and Gemma-3-1B, whose vocabulary has 262k tokens, by 14.7\%, at
-99.7--100.3\% of benchmark accuracy.
+\paragraph{Single weights are not.} Every model has a free cut in single weights, the experts of
+both mixture-of-experts models included, and on some it is a third of the model
+(\cref{fig:teaser}c). With half of the weights zeroed, substill's selection beats magnitude
+pruning on all fourteen models, often by a wide margin, and random weights keep almost nothing.
+The same holds in the 2:4 pattern.
+
+\paragraph{Unused vocabulary.} Large vocabularies hold many tokens that never occur in English
+web text. Removing their rows is free, and it removes the most from the small models whose
+vocabularies are a large part of their parameters (\cref{tab:survey}).
 
 \subsection{Granularity determines recovery}
 
-We removed a third of Llama-3.2-1B in seven ways (the 2:4 pattern fixes its share at 39\%)
-and distilled each student identically for
-6,000 steps of 4$\times$1,024 C4 tokens at a peak learning rate of $10^{-5}$ (\cref{fig:arms}).
-The standard width cut, which removes MLP units, recovers to 67\%, and removing unused
-vocabulary before the MLP units raises this to 77.5\%. Single weights start at 91\% before
-training and end at 95.9\%, with perplexity 11.31 against 9.50 for the original and 18.10 for
-the width cut. Whole layers, rated worst by the analysis, finish last at 54\%. The comparison
-holds training fixed, not cost: the single-weight student keeps the dense shape, so it saves
-memory and time only with sparse kernels, and its training took 1.55 times as long.
+We removed a third of Llama-3.2-1B in seven ways (the 2:4 pattern fixes a slightly larger
+share) and distilled each student identically (\cref{fig:arms,tab:arms}). The standard width
+cut, which removes MLP units, recovers far less than single weights, and removing unused
+vocabulary first helps it. Single weights start highest before training and
+end highest after it, with the lowest perplexity. Whole layers, rated worst by the analysis,
+finish last. The comparison holds training fixed, not cost: the single-weight student keeps the
+dense shape, so it saves memory and time only with sparse kernels, and its training took longer.
 
-\paragraph{Robustness.} With a second data order, single weights reach 95.1\% (perplexity
-11.29) and the width cut 69.7\% (18.13). The two seeds differ by at most 2.3 points, the two
-cuts by 25 or more. On Qwen2.5-1.5B, under the same schedule, the gap widens: single weights
-reach 99.5\% (perplexity 9.62, against 8.91 for the original) and the width cut 64.0\% (14.55).
+\paragraph{Robustness.} A second data order moves each student by a small fraction of the gap
+between them, and on Qwen2.5-1.5B, under the same schedule, the gap between single weights and
+the width cut widens (\cref{tab:arms}).
 
 \begin{figure}[t]
   \centering
@@ -435,25 +601,100 @@ reach 99.5\% (perplexity 9.62, against 8.91 for the original) and the width cut 
   \label{fig:arms}
 \end{figure}
 
-\subsection{LRD against prune-then-distill and fixed subspaces}
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Recovery by granularity}, 6,000 identical distillation steps. Quality kept
+  before and after training, perplexity after, and training time on one L40S. The original
+  Llama-3.2-1B has perplexity 9.50, and Qwen2.5-1.5B 8.91. $^*$Over kept targets.}
+  \label{tab:arms}
+  \footnotesize
+  \setlength{\tabcolsep}{2.4pt}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    Cut & Removed & Before & After & PPL & Time \\
+    \midrule
+    \multicolumn{6}{l}{\emph{Llama-3.2-1B}} \\
+    Single weights & 33\% & \textbf{91\%} & \textbf{96\%} & \textbf{11.31} & 71 min \\
+    \quad second data order & & & 95\% & 11.29 & \\
+    Single weights, 2:4 & 39\% & 55\% & 79\% & 16.28 & 71 min \\
+    Vocab + units & 33\% & 64\% & 78\% & 16.03$^*$ & 51 min \\
+    Vocab + heads + units & 33\% & 52\% & 75\% & 18.35$^*$ & 51 min \\
+    MLP units (width) & 33\% & 54\% & 67\% & 18.10 & 46 min \\
+    \quad second data order & & & 70\% & 18.13 & \\
+    Heads + units & 33\% & 46\% & 65\% & 20.30 & 46 min \\
+    Whole layers & 35\% & 20\% & 54\% & 30.50 & 44 min \\
+    \midrule
+    \multicolumn{6}{l}{\emph{Qwen2.5-1.5B}} \\
+    Single weights & & & \textbf{99.5\%} & \textbf{9.62} & \\
+    MLP units (width) & & & 64.0\% & 14.55 & \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
-\paragraph{Prune-then-distill.} On Llama-160M compressed 3.07$\times$ on WikiText-2, with student
-shape, data order, seed and optimizer shared, LRD reaches perplexity 83.2 after 2,048 steps
-against 86.5 for the prune-then-distill recipe behind Minitron, and 61.1 against 63.6 after
-8,192 steps; every LRD seed outperformed every baseline seed. At equal time on one L4, LRD
-won all nine seed and budget pairs, by more as the budget grew (\cref{tab:time}).
+\subsection{Removing more: a share per matrix, cut during training}
 
-\paragraph{Fixed subspaces.} The subspaces chosen by activation SVD, SVD-LLM and AIR, rebuilt in
-the same pipeline, perform equally (74.96, 74.97 and 75.00). Learning the subspace reaches
-71.25, 4.9--5.0\% lower than each of them; against AIR the difference is $-$3.75 perplexity
-(95\% Welch CI [$-$5.16, $-$2.34], six seeds each), and all six LRD seeds beat all six AIR seeds
-(\cref{fig:svd}). Both arms ran at a learning rate of $10^{-3}$; at the better rate of
-$3\times10^{-4}$, found on a separate held-out slice, the margin over the fixed basis is 2.7\%
-(95\% CI [2.4, 3.1], three seeds).
+At the largest cuts, how the cut is spread and when it is made both matter
+(\cref{tab:budget}). Giving each weight matrix its own share from the loss and cutting the last
+part during distillation beats pruning once to the target and then distilling on both models
+where we compared them. The two changes add up: the share per matrix helps on its own, and
+cutting during training adds more. Against equal shares, the share per matrix wins on every
+model and at every size we measured, with lower perplexity in every comparison. At the
+largest cut, all three runs with a share per matrix beat every run with equal shares on
+Llama-3.2-1B; on Qwen2.5-0.5B the two overlap in quality but separate completely in perplexity.
+Gemma-3-1B, whose layers alternate sliding-window and full attention, behaves the same way
+over three orders of the training data.
 
 \begin{table}[t]
   \centering
-  \caption{LRD against prune-then-distill on Llama-160M shrunk 3$\times$: WikiText-2
+  \caption{\textbf{A share per matrix, cut during distillation}: quality kept after 3,000
+  distillation steps, with WikiText-2 perplexity. Top: mean over runs (range), with the number
+  of runs. Bottom: both arms from the same job; one run each, except Gemma-3-1B, the mean of
+  three data orders.}
+  \label{tab:budget}
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \begin{tabular}{lrr}
+    \toprule
+    70\% removed & Qwen2.5-0.5B & Llama-3.2-1B \\
+    \midrule
+    Prune once, then distill & 58.6\% (29.1), 2 & 56.2\% (26.4), 2 \\
+    \quad + share per matrix & 63.0\% (25.4), 1 & 58.1\% (24.4), 1 \\
+    Cut during training & 65.0\% (26.6--27.6), 10 & 58.1\% (25.2--25.4), 7 \\
+    \quad + share per matrix & \textbf{67.0\%} (24.3--24.5), 3 & \textbf{60.9\%} (23.6--23.7), 3 \\
+    \midrule
+    Same job & Equal shares & Share per matrix \\
+    \midrule
+    Qwen2.5-0.5B, 50\% & 94.3\% (15.8) & \textbf{99.7\%} (15.3) \\
+    Qwen2.5-0.5B, 60\% & 81.6\% (19.3) & \textbf{85.6\%} (18.2) \\
+    Llama-3.2-1B, 50\% & 87.6\% (13.3) & \textbf{90.3\%} (13.0) \\
+    Llama-3.2-1B, 60\% & 74.8\% (17.2) & \textbf{78.0\%} (16.5) \\
+    Gemma-3-1B, 70\% & 59.2\% (21.3) & \textbf{62.4\%} (20.6--20.8) \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\footnotesize Quality ranges at 70\%: 58.1--59.1, 62.3--67.2 and 66.2--68.4\%
+  on Qwen; 56.1--56.2, 57.4--58.9 and 59.4--62.4\% on Llama. Gemma splits each batch in two;
+  its three runs gain 2.7 to 3.7 points each, and its first ran before the refit guard of
+  \cref{sec:substill}.
+\end{table}
+
+\subsection{LRD against prune-then-distill and fixed subspaces}
+
+\paragraph{Prune-then-distill.} On Llama-160M compressed threefold, with student shape, data
+order, seed and optimizer shared, LRD reaches a lower perplexity than the prune-then-distill
+recipe behind Minitron at both step budgets, and every LRD seed outperformed every baseline
+seed. At equal time on one GPU, LRD won every seed and budget pair, by more as the budget grew
+(\cref{tab:time}).
+
+\paragraph{Fixed subspaces.} The subspaces chosen by activation SVD, SVD-LLM and AIR, rebuilt in
+the same pipeline, perform the same. Learning the subspace improves on all three, and every LRD
+seed beats every AIR seed (\cref{fig:svd}). The margin shrinks, but stays, at a better learning
+rate found on a separate held-out slice.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{LRD against prune-then-distill} on Llama-160M shrunk threefold: WikiText-2
   perplexity, mean of three seeds. Bottom: equal seconds on one L4, with 95\% intervals.}
   \label{tab:time}
   \small
@@ -477,26 +718,26 @@ $3\times10^{-4}$, found on a separate held-out slice, the margin over the fixed 
   \includegraphics[width=\columnwidth]{figures/svd.pdf}
   \caption{\textbf{Three fixed subspace rules tie; the learned subspace improves on all three.}
   WikiText-2 perplexity after identical distillation of Llama-160M; mean and standard deviation
-  over six seeds (three for SVD-LLM).}
+  over six seeds (three for SVD-LLM). Against AIR, LRD lowers perplexity by 3.75 (95\% Welch CI
+  [2.34, 5.16]). At a learning rate of $3\times10^{-4}$, chosen on a separate held-out slice,
+  the margin over the fixed basis is 2.7\% (95\% CI [2.4, 3.1], three seeds).}
   \label{fig:svd}
 \end{figure}
 
 \section{Vision Models}
 \label{sec:vision}
 
-\paragraph{Whole units are redundant.} In the vision transformers, whole MLP units are idle. When
-they are removed with the refit, ViT-L/16 has a
-free cut of 13\% and keeps 98.9\% of its accuracy with a fifth removed (\cref{fig:vision}). With
-half of every MLP removed, ViT-B/16 keeps 89\% with substill's selection and 9\% with random
-units, and on ConvNeXt-B the refit alone is worth 79 points (83\% against 4\%). Swin-B, DeiT-B and CLIP
-ViT-B/16 keep 81--85\% with a third of their parameters removed; without the refit, CLIP keeps
-5\%. ResNet-50 is the
-exception: with 52\% removed it keeps only 26\% before training (\cref{tab:recovery}).
+\paragraph{Whole units are redundant.} In the vision transformers, whole MLP units are idle.
+Removed with the refit, they give a free cut on every transformer and keep most of the accuracy
+with half of every MLP gone (\cref{fig:vision,tab:vision}). The refit is what makes this
+possible: without it, the same cut breaks ConvNeXt-B and CLIP ViT-B/16, and random units do
+worse still. ResNet-50 is the exception, with no free cut and little accuracy left before
+training.
 
-\paragraph{Recovery in minutes.} After 4,000 steps on about 100 unlabeled images per class,
-ViT-L/16 with a third removed returns to 98\% in 29 minutes, and ResNet-50 recovers from 26\% to
-84\% in 9 minutes (\cref{tab:recovery}). Random units without the refit, trained identically,
-finish 2.3 to 5.5 top-1 points lower (4 to 7 points of quality kept).
+\paragraph{Recovery in minutes.} A short distillation on unlabeled images brings each model back
+close to the original, ResNet-50 included, in minutes on one GPU (\cref{tab:vision}). Random units
+without the refit, trained identically, finish behind on every model.
+
 
 \begin{figure}[t]
   \centering
@@ -508,50 +749,196 @@ finish 2.3 to 5.5 top-1 points lower (4 to 7 points of quality kept).
 
 \begin{table}[t]
   \centering
-  \caption{Vision models before and after a short distillation (4,000 steps, one L40S).
-  ``Rand.'' trains identically from random units without the refit.}
-  \label{tab:recovery}
-  \small
-  \setlength{\tabcolsep}{3.2pt}
-  \begin{tabular}{lrrrrr}
+  \caption{\textbf{Vision models}, half of every MLP's units removed: quality kept without
+  training (substill's selection with and without the refit, and random units), and after
+  4,000 distillation steps on one L40S (random: random units without the refit, trained
+  identically). Free: the free cut. Cut: the share of all parameters that half of every MLP
+  holds.}
+  \label{tab:vision}
+  \footnotesize
+  \setlength{\tabcolsep}{2.2pt}
+  \begin{tabular}{lrrrrrrrr}
     \toprule
-    Model & Removed & Before & Distilled & Rand. & Time \\
+    & & & \multicolumn{3}{c}{No training} & \multicolumn{3}{c}{Distilled} \\
+    \cmidrule(lr){4-6}\cmidrule(lr){7-9}
+    Model & Free & Cut & Refit & None & Rand. & Ours & Rand. & Time \\
     \midrule
-    ViT-L/16     & 33\% & 95\% & \textbf{98\%} & 93\% & 29 min \\
-    ConvNeXt-B   & 47\% & 83\% & \textbf{95\%} & 88\% & 18 min \\
-    ViT-B/16     & 33\% & 89\% & \textbf{94\%} & 88\% & 13 min \\
-    ResNet-50    & 52\% & 26\% & \textbf{84\%} & 80\% & 9 min \\
+    ViT-L/16 & 13\% & 33\% & \textbf{95\%} & 72\% & 46\% & \textbf{98\%} & 93\% & 29\,m \\
+    ViT-B/16 & 7\% & 33\% & \textbf{89\%} & 41\% & 9\% & \textbf{94\%} & 88\% & 13\,m \\
+    ConvNeXt-B & 12\% & 47\% & \textbf{83\%} & 4\% & 0\% & \textbf{95\%} & 88\% & 18\,m \\
+    ResNet-50 & 0\% & 52\% & \textbf{26\%} & 0\% & 0\% & \textbf{84\%} & 80\% & 9\,m \\
+    Swin-B & 6\% & 32\% & \textbf{84\%} & 51\% & 51\% & & & \\
+    DeiT-B & 7\% & 33\% & \textbf{81\%} & 59\% & 29\% & & & \\
+    CLIP ViT-B/16 & 7\% & 33\% & \textbf{85\%} & 5\% & 2\% & & & \\
     \bottomrule
   \end{tabular}
+\end{table}
+
+\paragraph{Choosing units by what the refit leaves.} Ranking units by the error left after the
+refit (\cref{sec:substill}) improves on the energy score before any training
+(\cref{tab:exchange}). The halved SmolVLA stays closer to the full policy's actions on both
+sets of held-out frames, whichever half of the training frames calibrates it. The vision models
+keep more accuracy in nine of ten pairs, by small margins.
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Choosing units by the error after the refit} (exchange) against the energy
+  score, both refitted, no training, one run each. SmolVLA with every MLP halved: mean squared
+  difference from the full policy's actions (lower is better), with the reduction and its 95\%
+  interval over the 30 held-out episodes; A and B calibrate on alternate halves of the training
+  frames. Vision: ImageNetV2 top-1 with each MLP at 75\% or 50\% of its units.}
+  \label{tab:exchange}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llrl}
+    \toprule
+    & & Energy & Exchange \\
+    \midrule
+    \multicolumn{4}{l}{\textit{SmolVLA, action difference}} \\
+    Test frames & A & 0.0316 & \textbf{0.0221} (30\% [13, 41]) \\
+    Later frames & A & 0.0230 & \textbf{0.0184} (20\% [$-26$, 51]) \\
+    Test frames & B & 0.0310 & \textbf{0.0254} (18\% [$-1$, 32]) \\
+    Later frames & B & 0.0240 & \textbf{0.0180} (25\% [$-9$, 49]) \\
+    \midrule
+    \multicolumn{4}{l}{\textit{Vision, top-1 (\%)}} \\
+    ViT-B/16 & 75\% & 73.56 & \textbf{73.81} \\
+             & 50\% & 67.04 & \textbf{67.35} \\
+    ConvNeXt-B & 75\% & 74.65 & \textbf{74.79} \\
+               & 50\% & 63.30 & \textbf{64.54} \\
+    DeiT-B & 75\% & 65.29 & \textbf{65.58} \\
+           & 50\% & 57.79 & \textbf{57.95} \\
+    Swin-B & 75\% & 73.10 & \textbf{73.11} \\
+           & 50\% & 63.98 & \textbf{64.54} \\
+    CLIP ViT-B/16 & 75\% & \textbf{74.52} & 74.38 \\
+                  & 50\% & 65.35 & \textbf{66.12} \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\footnotesize The exchange's ridge was set after a first round on ViT-B/16,
+  ConvNeXt-B and SmolVLA (A); DeiT-B, Swin-B, CLIP ViT-B/16 and SmolVLA (B) confirmed it.
+\end{table}
+
+\section{Any Network}
+\label{sec:anynet}
+
+The studies above prune transformers and robot policies through code written for each family.
+Here the one-call API prunes networks of other kinds with its defaults: four convolutional
+networks with batch norm, squeeze-and-excitation blocks and depthwise convolutions
+(ResNet-50~\citep{he2016resnet}, MobileNetV3-Large~\citep{howard2019mobilenetv3},
+EfficientNet-B0~\citep{tan2019efficientnet}, ConvNeXt-T~\citep{liu2022convnext}), two vision
+transformers (ViT-B/16, Swin-T~\citep{liu2021swin}), DistilBERT fine-tuned on
+SST-2~\citep{sanh2019distilbert,socher2013sst}, the state-space model
+Mamba-790m~\citep{gu2023mamba} and the mixture of experts OLMoE-1B-7B~\citep{muennighoff2024olmoe}.
+The control zeroes the same matrices to the same shares by magnitude. The rules for these runs
+were written down before they ran, in the repository.
+
+With half of every pruned matrix removed and no training, substill's cut keeps more of every
+network than magnitude pruning of the same matrices (\cref{fig:anynet,tab:anynet}). Magnitude
+pruning breaks the two networks built on depthwise convolutions and squeeze-and-excitation
+blocks outright. Under substill they keep a large part of their accuracy, and ResNet-50 keeps
+nearly all of its own where magnitude loses close to half. ConvNeXt, the vision transformers,
+the text encoder and the mixture of experts keep most of their quality either way. Substill
+still keeps more. In the 2:4 pattern it is ahead on every network whose matrices take it. On
+the mixture of experts, with each expert pruned on the tokens routed to it, the one call
+reproduces the single-weight study of \cref{tab:survey}, which used separate code.
+Magnitude pruning breaks the state-space model as well. Substill keeps most of its quality,
+though the API cannot reach the convolution and step-size weights that Mamba uses directly.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/anynet.pdf}
+  \caption{\textbf{Any network, one shot}: quality kept with half of every pruned matrix's
+  weights removed and no training, substill against magnitude pruning of the same matrices.}
+  \label{fig:anynet}
+\end{figure}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Any network, one shot}: quality kept with no training. Matrices: how many
+  \texttt{substill.prune} found and pruned, and their share of all parameters. 2:4 runs only
+  where four divides every matrix's inputs, which depthwise convolutions' do not.}
+  \label{tab:anynet}
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    & & \multicolumn{2}{c}{Half} & \multicolumn{2}{c}{2:4} \\
+    \cmidrule(lr){3-4}\cmidrule(lr){5-6}
+    Model & Matrices & Ours & Magn. & Ours & Magn. \\
+    \midrule
+    ResNet-50 & 52 (92\%) & \textbf{96.1\%} & 55.4\% & \textbf{84.7\%} & 19.0\% \\
+    MobileNetV3-L & 62 (76\%) & \textbf{47.5\%} & 0.1\% & & \\
+    EfficientNet-B0 & 80 (75\%) & \textbf{67.7\%} & 0.5\% & & \\
+    ConvNeXt-T & 57 (97\%) & \textbf{97.3\%} & 95.2\% & & \\
+    ViT-B/16 & 48 (98\%) & \textbf{99.5\%} & 95.2\% & \textbf{97.7\%} & 85.1\% \\
+    Swin-T & 51 (97\%) & \textbf{94.4\%} & 88.2\% & \textbf{80.9\%} & 60.2\% \\
+    DistilBERT-SST2 & 37 (64\%) & \textbf{98.3\%} & 96.1\% & \textbf{100.6\%} & 86.3\% \\
+    Mamba-790m & 144 (88\%) & \textbf{81.8\%} & 24.2\% & \textbf{70.6\%} & 19.0\% \\
+    OLMoE-1B-7B & 96 (97\%) & \textbf{90.8\%} & 87.2\% & \textbf{78.1\%} & 71.9\% \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{2pt}
+  \raggedright\footnotesize Output heads and convolutional stems stay dense. Perplexity, original,
+  substill and magnitude: OLMoE 7.78, 10.52 and 12.01; Mamba 11.80, 17.03 and above $10^{36}$.
 \end{table}
 
 \section{Why Substill Works}
 \label{sec:recipe}
 
-Each part of substill can be switched off, and each one carries its own share of the result.
+Each part of substill can be switched off, and each one carries its own share of the result
+(\cref{tab:ablation}).
 
-\paragraph{The score finds what is idle.} At half the weights, substill's signal-weighted
-selection keeps 77--95\% of language-model quality, against 30--88\% for magnitude and 0--7\%
-for random weights (\cref{tab:survey}). On OpenVLA at 43\% zeroed, it leaves an arm error of
-0.210 against 0.227 for magnitude.
+\paragraph{The score finds what is idle.} Without training, substill's signal-weighted selection
+keeps far more of every language model than magnitude pruning, and on OpenVLA it leaves a lower
+arm error at the largest cut we measured.
 
-\paragraph{The refit repairs the cut.} Before any training, the refit is worth 79 points on
-ConvNeXt-B and cuts SmolVLA's action error by 92\%. After identical distillation, selection and refit together
-leave SmolVLA's mean squared difference from the original 70\% below that of random units.
+\paragraph{The refit repairs the cut.} Before any training, the refit is the difference between a
+broken vision model and a working one, and it removes most of SmolVLA's added action error.
+After identical distillation, selection and refit together still leave SmolVLA closer to the
+original than random units do.
 
 \paragraph{The measurement picks the granularity.} Under identical distillation, cutting
-Llama-3.2-1B where it is idle, in single weights, is worth 25 to 29 points over the standard width
-cut, and 35 points on Qwen2.5-1.5B. The refit and the distillation were the same in every arm,
-so the gap belongs to the granularity alone.
+Llama-3.2-1B where it is idle, in single weights, is worth far more than the standard width cut,
+and more again on Qwen2.5-1.5B. The refit and the distillation were the same in every arm, so
+the gap belongs to the granularity alone.
 
-\paragraph{Distillation finishes the job, quickly.} On one GPU it takes ResNet-50 from 26\% to
-84\% in 9 minutes, ViT-L/16 back to 98\% in 29 minutes, and Llama-3.2-1B's single-weight cut from
-91\% to 96\% in 71 minutes.
+\paragraph{A share per matrix, cut during training, removes more.} At the largest cuts, both
+changes help on three model families, and they add up.
 
-\paragraph{The recipe.} Remove what is never read first: SmolVLA's unused modules (12\%) and
-unused vocabulary (up to 14.7\% of a language model) cost almost nothing. Then cut where the
-measurement points (MLP units in vision transformers and ConvNeXt, single weights in language
-models and OpenVLA, whole layers last), refit after every cut, and distill.
+\paragraph{Distillation finishes the job, quickly.} On one GPU it brings each vision model back
+in minutes and the single-weight Llama-3.2-1B in a little over an hour.
+
+\paragraph{The recipe.} Remove what is never read first: SmolVLA's unused modules and unused
+vocabulary cost almost nothing. Then cut where the measurement points (MLP units in vision
+transformers and ConvNeXt, single weights in language models and OpenVLA, whole layers last),
+refit after every cut, and distill. To remove more, give each matrix its own share and cut the
+last part during distillation.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{What each step is worth}: each step against the same pipeline without it.}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{llllrr}
+    \toprule
+    Step & Against & Setting & Measure & Without & With \\
+    \midrule
+    Signal score & magnitude & 14 LLMs, half the weights, no training & quality kept & 30--88\% & \textbf{77--95\%} \\
+    & & OpenVLA-7B, 43\% zeroed, no training & arm L1 error & 0.227 & \textbf{0.210} \\
+    Refit & no refit & vision, half of every MLP, no training & quality kept & 0--72\% & \textbf{26--95\%} \\
+    & & SmolVLA, half of every MLP, no training & action difference & 0.409 & \textbf{0.032} \\
+    Selection and refit & random units & SmolVLA, distilled & action difference & 0.065 & \textbf{0.019} \\
+    Granularity & MLP units & Llama-3.2-1B, a third removed, distilled & quality kept & 67\%, 70\% & \textbf{96\%, 95\%} \\
+    & & Qwen2.5-1.5B, the same & quality kept & 64.0\% & \textbf{99.5\%} \\
+    Share per matrix & equal shares & Qwen2.5-0.5B, Llama-3.2-1B, 70\%, cut in training & quality kept & 65.0\%, 58.1\% & \textbf{67.0\%, 60.9\%} \\
+    Cut in training & cut once & the same, with a share per matrix & quality kept & 63.0\%, 58.1\% & \textbf{67.0\%, 60.9\%} \\
+    Distillation & none & ResNet-50, ViT-L/16, Llama-3.2-1B weights & quality kept & 26\%, 95\%, 91\% & \textbf{84\%, 98\%, 96\%} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
 
 \section{Related Work}
 \label{sec:related}
@@ -562,17 +949,27 @@ and the lottery ticket~\citep{frankle2019lottery}. Channel pruning with least-sq
 reconstruction~\citep{he2017channel,luo2017thinet} is the ancestor of our unit refit. ShortGPT
 and Gromov et al.\ drop whole layers~\citep{men2024shortgpt,gromov2024deeper}, and Minitron,
 Sheared LLaMA and LLM-Pruner prune structures and then
-retrain~\citep{muralidharan2024minitron,xia2024sheared,ma2023llmpruner}.
+retrain~\citep{muralidharan2024minitron,xia2024sheared,ma2023llmpruner}. DepGraph prunes the
+structures of any network by grouping coupled parameters~\citep{fang2023depgraph}; substill
+covers any network at the level of single weights and units through the matrices each layer
+multiplies.
 
 \paragraph{Relation to Wanda and SparseGPT.} Substill's energy score $A_{jj}W_{ij}^2$ ranks the
 weights in a row exactly as Wanda's $|W_{ij}|\,\lVert x_j\rVert$ does~\citep{sun2024wanda}. With
 the refit, the single-weight step is SparseGPT~\citep{frantar2023sparsegpt}: the same saliency,
-mask selection and update, block by block; every single-weight result here uses it. No prior method scores every
-granularity with one statistic, compares them on the same model and distills from the one where
-it is most redundant.
+mask selection and update, block by block, with a per-row guard for singular statistics; every
+single-weight result here uses it. No prior method scores every granularity with one statistic,
+compares them on the same model and distills from the one where it is most redundant.
 
-\paragraph{Efficient robot policies.} DeeR-VLA and MoLe-VLA skip layers at run time, and EfficientVLA
-prunes the language model's most similar layers without
+\paragraph{Shares and schedules.} OWL gives each layer of a language model its own sparsity from
+its outlier activations~\citep{yin2024owl}; substill sets each matrix's share from the loss, with
+a first-order Fisher estimate~\citep{molchanov2019importance}. Gradual magnitude pruning cuts
+on a cubic schedule during training~\citep{zhu2017prune}, and the Optimal BERT Surgeon does so
+with second-order scores~\citep{kurtic2022obert}; substill starts from a refitted cut and
+continues it during distillation from the original.
+
+\paragraph{Efficient robot policies.} DeeR-VLA and MoLe-VLA skip layers at run time, and
+EfficientVLA prunes the language model's most similar layers without
 training~\citep{yue2024deervla,zhang2025molevla,yang2025efficientvla}. All three work at the
 granularity of whole layers, which is the one our measurements rate worst in the language models
 we studied; substill measures every granularity first and keeps a plain, static model.
@@ -587,13 +984,20 @@ a student that the user supplies, whereas substill constructs the student.
 \label{sec:limits}
 
 Both robot policies are scored offline on recorded frames, not by task success on a robot or in
-simulation; SmolVLA on one task, and OpenVLA only without training. Among the granularity
-comparisons, only the two main Llama-3.2-1B students have two seeds, and Qwen2.5-1.5B has one; accuracy on 1,000 items varies by about 1.5 points from noise alone. The free cut is conservative: Qwen2.5-7B's is
-8\%, yet it keeps 95\% with 43\% removed. Zeroed weights
-save memory and time only with sparse storage or kernels, such as those for 2:4 sparsity.
-Phi-4-mini was measured only as its instruction-tuned release. Finally, vocabularies were
-trimmed using English text, and LRD's gain is established only at
-160M parameters: at 1.3B the measured trend is not significant ($p=0.35$, four seeds).
+simulation; SmolVLA on one task, and OpenVLA only without training. Few comparisons have more
+than one run: among the granularity comparisons only the two main Llama-3.2-1B students have
+two, the share per matrix has three runs at the largest cut on three models and one elsewhere,
+and the any-network runs have one each. Benchmark accuracy on a thousand items moves by about as
+much as the free-cut threshold from noise alone, so the free cut is conservative: a model can
+keep most of its quality well beyond it. Zeroed weights save memory and time only with sparse
+storage or kernels, such as those for 2:4 sparsity. Phi-4-mini was measured only as its
+instruction-tuned release, vocabularies were trimmed using English text, and LRD's gain is
+established only at small scale; at the next size we tried, the trend is not significant. The
+gains from a share per matrix and from cutting during training are measured on decoder
+language models, and choosing units by the error after the refit is measured only before
+training, one run per pair. The any-network API leaves alone the weights a model multiplies in ways it
+does not see, such as Mamba's convolution and step-size projection in recent Transformers
+releases, and reports them.
 
 \section{Conclusion}
 \label{sec:conclusion}
@@ -601,17 +1005,15 @@ trimmed using English text, and LRD's gain is established only at
 Compression has mostly asked how to train a smaller model well. Our measurements say the earlier
 question matters more: where is the model idle? The answer is different for every family we
 examined: whole modules in SmolVLA, MLP units in vision transformers, single weights in language
-models and OpenVLA. A cut made anywhere else is a mistake the same training does not undo; on
-Llama-3.2-1B, choosing the granularity was worth 25 to 29 points of recovered quality.
+models and OpenVLA. A cut made anywhere else is a mistake the same training does not undo.
 
-Substill answers that question with three steps that each earn their place: a signal-weighted score finds
-what is idle, a least-squares refit repairs the cut before training starts, and a short
-distillation recovers the rest. The payoff is largest where models must fit the hardware they
-run on. SmolVLA becomes 39\% smaller and 25.5\% faster on a CPU, with a
-mean squared action difference of 1\% of its own mean squared error, and a quarter of
-OpenVLA-7B can be zeroed with no increase in action error against the demonstrations. Before a
-model is compressed, retrained or deployed, it should be measured. Substill, its code and every
-result file are released so that anyone can run that measurement on their own network.
+Substill answers that question with steps that each earn their place: a signal-weighted score
+finds what is idle, a least-squares refit repairs the cut before training starts, a share for
+each matrix and a cut finished during distillation go further, and a short distillation recovers
+the rest. The payoff is largest where models must fit the hardware they run on, such as the
+computer a robot carries. Before a model is compressed, retrained or deployed, it should be
+measured. Substill, its code and every result file are released so that anyone can run that
+measurement on their own network, whatever it is built from.
 
 \bibliographystyle{plainnat}
 \bibliography{refs}

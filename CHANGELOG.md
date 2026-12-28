@@ -12,7 +12,7 @@
   matrices the calibration data never reached and the weights no supported layer holds. Tested
   on small MLP, CNN, LSTM, transformer-encoder, ViT, GPT-2, Llama, Mamba, Whisper and Mixtral
   models. On GPU, one shot at 50% with no training, it keeps more quality than magnitude
-  pruning of the same matrices on each of eight networks, for example ResNet-50 at 96.1% of
+  pruning of the same matrices on each of nine networks, for example ResNet-50 at 96.1% of
   its top-1 against 55.4% ([experiments/anynet](experiments/anynet/README.md)).
 - `substill.compression.matrices`: each layer's weight as `(blocks, out, in)` matrices, and
   `watch` to see what each one multiplies. `register` adds a custom module whose weights go

@@ -2,7 +2,8 @@
 
 Figures are drawn at the size they print (6.75 in page width, 3.25 in column width), so 7 pt here
 is 7 pt on paper. Data comes from docs/results/ through scripts/make_figures.py and
-scripts/junk/summarize.py, the same sources as the README charts.
+scripts/junk/summarize.py, the same sources as the README charts, and from
+experiments/anynet/results/.
 
 python papers/substill/figures/build.py   (needs matplotlib and pillow)
 """
@@ -486,6 +487,66 @@ def svd(path):
     plt.close(fig)
 
 
+ANYNET = ROOT / "experiments" / "anynet" / "results"
+NETWORKS = [  # (result file, model name prefix, label), in the order drawn
+    ("any-cnn", "tv_resnet50", "ResNet-50"),
+    ("any-cnn", "tv_mobilenet_v3_large", "MobileNetV3-L"),
+    ("any-cnn", "tv_efficientnet_b0", "EfficientNet-B0"),
+    ("any-cnn", "tv_convnext_tiny", "ConvNeXt-T"),
+    ("any-vit", "tv_vit_b_16", "ViT-B/16"),
+    ("any-vit", "tv_swin_t", "Swin-T"),
+    ("any-sst2", "distilbert", "DistilBERT-SST2"),
+    ("any-mamba-d", "state-spaces/mamba", "Mamba-790m"),
+    ("any-olmoe", "allenai/OLMoE", "OLMoE-1B-7B"),
+]
+
+
+def anynet_rows():
+    """(label, magnitude, substill): quality kept at 50% with no training, per network."""
+    rows = []
+    for tag, model, label in NETWORKS:
+        f = ANYNET / f"{tag}.json"
+        if not f.exists():
+            continue
+        entry = next(e for e in json.loads(f.read_text())["models"] if e["model"].startswith(model))
+        q = {r["arm"]: r["score"]["quality"] for r in entry["runs"] if "score" in r}
+        rows.append((label, q["magnitude-50"], q["substill-50"]))
+    return rows
+
+
+def anynet(path):
+    """Half of every pruned matrix, no training: magnitude against substill on new networks."""
+    rows = anynet_rows()
+    height = 0.24 * len(rows) + 0.75  # inches: a row each, plus room for the axis and legend
+    fig, ax = plt.subplots(figsize=(3.25, height))
+    fig.subplots_adjust(left=0.27, right=0.97, top=1 - 0.28 / height, bottom=0.42 / height)
+    grid(ax, "x")
+    y = np.arange(len(rows))[::-1]
+    for yi, (_, mag, sub) in zip(y, rows, strict=True):
+        ax.plot([mag * 100, sub * 100], [yi, yi], color=C["muted"], lw=1.2, zorder=1)
+        ax.scatter(mag * 100, yi, s=22, color=GRAY, zorder=2, lw=0)
+        ax.scatter(sub * 100, yi, s=22, color=C["aqua"], zorder=3, lw=0)
+        ax.text(sub * 100 + 2.5, yi, f"{sub:.0%}", va="center", fontsize=6.3, color=C["ink"])
+    ax.set_yticks(y, [f"{label}" for label, *_ in rows])
+    ax.set_xlim(-2, 112)
+    ax.set_xticks([0, 25, 50, 75, 100], ["0%", "25%", "50%", "75%", "100%"])
+    ax.set_xlabel("quality kept, half of every matrix removed, no training")
+    ax.tick_params(axis="y", length=0)
+    ax.scatter([], [], s=22, color=C["aqua"], label="substill")
+    ax.scatter([], [], s=22, color=GRAY, label="magnitude, same matrices")
+    ax.legend(
+        loc="lower left",
+        bbox_to_anchor=(-0.02, 1.0),
+        ncol=2,
+        frameon=False,
+        handletextpad=0.2,
+        columnspacing=1.0,
+        borderaxespad=0.1,
+    )
+    fig.savefig(path)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     for name, draw in {
         "teaser": teaser,
@@ -494,6 +555,7 @@ if __name__ == "__main__":
         "arms": arms,
         "smolvla": vla,
         "svd": svd,
+        "anynet": anynet,
     }.items():
         draw(HERE / f"{name}.pdf")
         print(f"{name}.pdf")

@@ -77,6 +77,7 @@ No GPU or download handy? Clone the repository and run `python examples/learned_
 
 | You have | Use | Measured on |
 |---|---|---|
+| Any network built from linear, convolutional, attention, recurrent or expert layers | [`substill.prune`, `substill.prune_while_distilling`](https://stephenoffer.github.io/substill/guide.html#any-network-prune-then-prune-while-distilling) | Ahead of magnitude pruning on CNNs, vision transformers, a text classifier, a mixture of experts and Mamba |
 | A Llama or Mistral LLM | [`learned_restriction_distill`](https://stephenoffer.github.io/substill/guide.html) | Llama-160M, 3× smaller |
 | Another transformer, such as a robot policy | [`narrow_mlp`](#shrink-the-mlps-of-another-transformer) and its helpers | SmolVLA, 39% smaller |
 | A ResNet classifier | [`substill.vision`](https://stephenoffer.github.io/substill/guide.html) | ResNet-50 on CIFAR-10, about 2 points better than random init |
@@ -134,6 +135,21 @@ Shrink Llama-160M 3× and train both ways on the same data for the same number o
 </picture>
 
 SVD-based compressors decide what to keep with a fixed rule. We rebuilt three of those rules inside the same pipeline and trained them identically. They tie with each other, and learning what to keep beats all three.
+
+### Any network, one call
+
+```python
+import substill
+
+report = substill.prune(model, calibration_batches, sparsity=0.5)  # in place, no training
+student = substill.prune_while_distilling(
+    model, calibration_batches, train_batches, sparsity=0.7, steps=3000, lr=1e-5, loss=loss
+).student  # a pruned copy, distilled from the original
+```
+
+Zero half of every weight matrix this way, with no training and the output head and any convolutional stem left dense, and every network we tried keeps more than it does under magnitude pruning of the same matrices. ResNet-50 keeps 96% of its ImageNetV2 accuracy; magnitude pruning leaves it 55%. MobileNetV3-Large keeps 47% against 0.1%, and ViT-B/16 99.5% against 95%. DistilBERT fine-tuned on SST-2 keeps 98% of its accuracy above chance against 96%. On ARC-Easy and HellaSwag, OLMoE-1B-7B keeps 91% of its above-chance accuracy against 87%, and the state-space model Mamba-790m 82% against 24%. In the 2:4 pattern substill is ahead on all six networks that take it ([every run](experiments/anynet/README.md)).
+
+To remove more, `prune_while_distilling` gives each matrix its own share from the loss and cuts the last 20 points during distillation. `experiments/refine` measured that recipe, assembled by hand from the same functions, on two language models at 70% of decoder weights over 3,000 steps. Qwen2.5-0.5B keeps 67.0% of its quality against 58.6% for pruning once and then distilling, and Llama-3.2-1B 60.9% against 56.2% (three runs of the recipe each, two of the baseline).
 
 ## How it compares
 

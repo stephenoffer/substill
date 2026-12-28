@@ -45,7 +45,11 @@ bash scripts/junk/submit.sh any-vit g6e.4xlarge anynet oneshot vision \
 bash scripts/junk/submit.sh any-sst2 g6e.4xlarge anynet oneshot sst2 \
   distilbert/distilbert-base-uncased-finetuned-sst-2-english
 bash scripts/junk/submit.sh any-mamba g6e.4xlarge anynet oneshot llm \
-  state-spaces/mamba-790m-hf --calib-seqs 16 --budget-seqs 8
+  state-spaces/mamba-790m-hf --calib-seqs 16 --budget-seqs 8   # out of memory in budget-50; rerun as:
+M="anynet oneshot llm state-spaces/mamba-790m-hf --calib-seqs 16 --budget-seqs 8"
+bash scripts/junk/submit.sh any-mamba-d g6e.4xlarge $M --arms substill-50 magnitude-50
+bash scripts/junk/submit.sh any-mamba-c g6e.4xlarge $M --arms substill-2:4 magnitude-2:4
+bash scripts/junk/submit.sh any-mamba-e g6e.4xlarge $M --arms budget-50 --loss-tokens 512
 bash scripts/junk/submit.sh any-olmoe g6e.4xlarge anynet oneshot llm allenai/OLMoE-1B-7B-0924
 bash scripts/junk/submit.sh any-vitb-kd g6e.4xlarge anynet distill vision \
   tv_vit_b_16:ViT_B_16_Weights.IMAGENET1K_V1
@@ -60,7 +64,10 @@ bash scripts/junk/submit.sh any-qwen-kd g6e.4xlarge anynet distill llm Qwen/Qwen
 Mamba-790m runs on transformers' plain PyTorch scan, a Python loop over the 2,048 positions,
 because no CUDA kernels are installed. Each stage of the cut runs the model up to that stage,
 so Mamba calibrates on 16 windows of 2,048 tokens rather than 128. That is 32,768 tokens
-against at most 3,072 inputs per matrix.
+against at most 3,072 inputs per matrix. Each cut takes about 55 minutes on an L40S. A backward
+pass through the same scan at 2,048 tokens does not fit in its 44 GB, so `budget-50` takes the
+loss on the first 512 tokens of each window (`--loss-tokens 512`). Run the lines above from
+bash: zsh does not split `$M` into words.
 
 **Checks before the runs (CPU, not in the model set):**
 
@@ -89,18 +96,25 @@ found and pruned, holding the share of all parameters shown):
 | ViT-B/16 | 48 (98.1%) | **99.5%** | 99.5% | 95.2% | **97.7%** | 85.1% |
 | Swin-T | 51 (97.0%) | **94.4%** | 95.4% | 88.2% | **80.9%** | 60.2% |
 | DistilBERT-SST2 | 37 (64.3%) | **98.3%** | 100.6% | 96.1% | **100.6%** | 86.3% |
-| Mamba-790m | | pending | | | | |
+| Mamba-790m | 144 (88.0%) | **81.8%** | 81.6% | 24.2% | **70.6%** | 19.0% |
 | OLMoE-1B-7B | 96 (97.0%) | **90.8%** | 93.6% | 87.2% | **78.1%** | 71.9% |
 
 The originals: top-1 70.3%, 62.2%, 66.2%, 71.6%, 69.8% and 69.4% on the 8,000 held-out
 ImageNetV2 images; DistilBERT 91.1% on SST-2 validation; OLMoE ARC-Easy 76.8%, HellaSwag 65.4%
 and WikiText-2 perplexity 7.78 (10.52 for `substill-50`, 9.98 for `budget-50`, 12.01 for
-`magnitude-50`). Depthwise convolutions have 9 or 25 inputs per row, which four does not
+`magnitude-50`); Mamba ARC-Easy 56.8%, HellaSwag 53.1% and perplexity 11.80 (17.03 for
+`substill-50`, 16.58 for `budget-50`; magnitude pruning broke it, at about 10^37 for half and
+10^41 for 2:4). Mamba's arms ran as three jobs, because the first job, with every arm, ran out
+of memory in `budget-50`'s backward pass after `substill-50`. `any-mamba-d.json` has
+`substill-50` and `magnitude-50` (the `substill-50` cut matched the first job's to every
+digit), `any-mamba-c.json` the 2:4 arms, and `any-mamba-e.json` `budget-50` with
+`--loss-tokens 512`. Depthwise convolutions have 9 or 25 inputs per row, which four does not
 divide, so 2:4 skipped those models. Every model's output head stayed dense, and the four
-CNNs' convolutional stems too. Nothing was left unreached except ConvNeXt-T's 18 layer-scale
-vectors, `(channels, 1, 1)` parameters that the run reported as matrices. Since then they are
+CNNs' convolutional stems too. Nothing was left unreached except Mamba's `conv1d` and `dt_proj`
+(48 each, as in the checks before the runs) and ConvNeXt-T's 18 layer-scale vectors, `(channels, 1, 1)` parameters that the run reported as matrices. Since then they are
 listed as uncovered parameters instead, and nothing pruned changes. The uncovered parameters are ViT's class
-token and position embeddings, Swin's relative position tables and OLMoE's routers.
+token and position embeddings, Swin's relative position tables, OLMoE's routers and Mamba's
+`A_log`.
 
 **Pruning while distilling**, 70% removed, 3,000 steps (quality kept):
 
@@ -113,12 +127,13 @@ token and position embeddings, Swin's relative position tables and OLMoE's route
 
 **Rules:**
 
-1. `substill-50` beats `magnitude-50` on every model: 8 of 8 so far, Mamba pending. By 2.1
-   points on ConvNeXt-T up to 47 on MobileNetV3-Large and 67 on EfficientNet-B0.
-2. `substill-2:4` beats `magnitude-2:4` on every model it ran on: 5 of 5 so far, Mamba pending.
-3. `budget-50` beats `substill-50` on more than half the models: 7 of 8. Passes. The loss is
-   MobileNetV3-Large (9.0% against 47.5%), as on MobileNetV3-Small in the checks before the
-   runs. ViT-B/16's win is 0.04 points, a tie.
+1. `substill-50` beats `magnitude-50` on every model: passes, 9 of 9. By 2.1 points on
+   ConvNeXt-T up to 47 on MobileNetV3-Large, 58 on Mamba-790m and 67 on EfficientNet-B0.
+2. `substill-2:4` beats `magnitude-2:4` on every model it ran on: passes, 6 of 6.
+3. `budget-50` beats `substill-50` on more than half the models: passes, 7 of 9. The losses
+   are MobileNetV3-Large (9.0% against 47.5%), as on MobileNetV3-Small in the checks before
+   the runs, and Mamba-790m by 0.2 points (81.6% against 81.8%, though its perplexity is lower,
+   16.58 against 17.03). ViT-B/16's win is 0.04 points, a tie.
 4. `gradual` beats `oneshot-distill` by more than one point on each of ViT-B/16, ResNet-50 and
    DistilBERT-SST2: fails. DistilBERT passes (+1.1), but both vision models lose: ViT-B/16 by
    0.7 points and ResNet-50 by 1.2. Both arms cut to 70% by step 1,800 of 3,000 (18 cuts) and

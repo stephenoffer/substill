@@ -218,7 +218,8 @@ convolution) stay dense unless you pass `layers`. The report names the matrices 
 data never reached, which are left alone, and in `uncovered` the parameters no supported layer
 holds. A custom module that sends its weights through `torch.nn.functional.linear` can be added
 with `substill.compression.matrices.register`. A module that uses a layer's weight directly,
-as Hugging Face's Mamba does with `dt_proj.weight`, leaves that layer unreached. Hugging Face
+as Hugging Face's Mamba does with `conv1d.weight` and `dt_proj.weight` in its plain PyTorch
+path, leaves that layer unreached. Hugging Face
 mixture-of-experts models are switched to their one-expert-at-a-time path while substill runs,
 so each expert is pruned on the tokens routed to it.
 
@@ -226,6 +227,28 @@ so each expert is pruned on the tokens routed to it.
 Give it more input vectors than the layer has inputs (tokens, or image positions for a
 convolution): a 4,864-wide down-projection needs more than 4,864 calibration tokens. With
 fewer, the refit fits the calibration data and loses part of its advantage on new data.
+
+**Measured on.** With the defaults and no training, `substill.prune` keeps more quality than
+magnitude pruning of the same matrices on every network below, both at half of every matrix
+and in the 2:4 pattern. Quality is top-1 accuracy on 8,000 held-out ImageNetV2 images for the
+vision models, accuracy above chance on SST-2 validation for DistilBERT, and accuracy above
+chance on ARC-Easy and HellaSwag for OLMoE and Mamba, each as a share of the original's. The runs and
+their rules are in [`experiments/anynet`](https://github.com/stephenoffer/substill/tree/main/experiments/anynet).
+
+| Network | Matrices pruned | Half: substill | Half: magnitude | 2:4: substill | 2:4: magnitude |
+|---|---:|---:|---:|---:|---:|
+| ResNet-50 | 52 | 96.1% | 55.4% | 84.7% | 19.0% |
+| MobileNetV3-Large | 62 | 47.5% | 0.1% | | |
+| EfficientNet-B0 | 80 | 67.7% | 0.5% | | |
+| ConvNeXt-T | 57 | 97.3% | 95.2% | | |
+| ViT-B/16 | 48 | 99.5% | 95.2% | 97.7% | 85.1% |
+| Swin-T | 51 | 94.4% | 88.2% | 80.9% | 60.2% |
+| DistilBERT, SST-2 | 37 | 98.3% | 96.1% | 100.6% | 86.3% |
+| OLMoE-1B-7B | 96 | 90.8% | 87.2% | 78.1% | 71.9% |
+| Mamba-790m | 144 | 81.8% | 24.2% | 70.6% | 19.0% |
+
+The blank 2:4 cells are networks with depthwise convolutions, whose rows of 9 or 25 weights
+four does not divide.
 
 ## Single weights (any linear layer)
 
@@ -310,8 +333,9 @@ three runs use different orders of the training data. WikiText-2 perplexity fall
 row, and no two rows' ranges overlap (Qwen 29.1, 26.6–27.6, 24.3–24.5; Llama 26.4,
 25.2–25.4, 23.6–23.7). At 50% and 60% removed, the budget per layer also beat equal cuts in each of
 four single runs on these two models, by 2.7 to 5.4 points, with lower perplexity in each. On
-Gemma-3-1B at 70% removed, in one run each with gradient accumulation over two batches, the
-budget per layer keeps 63.1% against 60.4% for equal cuts (perplexity 20.8 against 21.3).
+Gemma-3-1B at 70% removed, with gradient accumulation over two batches, the budget per layer
+keeps 62.4% against 59.2% for equal cuts on average over three orders of the training data
+(+2.7 to +3.7 points in each), with lower perplexity in every run (20.6–20.8 against 21.3).
 
 `substill.prune_while_distilling` runs this recipe in one call (see
 [Any network](#any-network-prune-then-prune-while-distilling)); the numbers above come from
