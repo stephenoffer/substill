@@ -316,8 +316,8 @@ def test_prune_while_distilling_reaches_the_targets_and_leaves_the_original(kind
     model, calib = CASES[kind]()
     before = {n: p.detach().clone() for n, p in model.named_parameters()}
     loss = (lambda m, ids: m(ids, labels=ids).loss) if kind == "llama" else None
-    result = prune_while_distilling(
-        model, calib, calib, 0.6, steps=12, lr=1e-3, loss=loss, every=3, ramp=0.5
+    result = prune_while_distilling(  # start_gap given: the cnn's own default, as vision, is 0
+        model, calib, calib, 0.6, steps=12, lr=1e-3, loss=loss, start_gap=0.2, every=3, ramp=0.5
     )
     for n, p in model.named_parameters():
         assert torch.equal(p, before[n]), n
@@ -366,6 +366,38 @@ def test_stacked_experts_are_pruned_block_by_block():
     assert ((model.up == 0).sum(-1) == 4).all()  # every row of every expert
     unrouted = prune_weights(before[3], None, report.targets[0], how="magnitude")
     assert torch.equal(model.up[3], unrouted)  # no input reached it: cut by magnitude
+
+
+@pytest.mark.parametrize(
+    ("case", "kind", "lr", "gap"), [("cnn", "vision", 1e-4, 0.0), ("llama", "language", 1e-5, 0.2)]
+)
+def test_prune_while_distilling_defaults_by_kind(case, kind, lr, gap):
+    model, calib = CASES[case]()
+    result = prune_while_distilling(model, calib, calib, 0.6, steps=6, every=3, ramp=1)
+    assert (result.kind, result.lr, result.start_gap) == (kind, lr, gap)
+    first, last = result.cuts[0]["sparsity"], result.pruned.overall
+    assert first == pytest.approx(last) if gap == 0 else first < last - 0.01
+
+
+def test_an_explicit_argument_wins_over_the_kind():
+    model, calib = CASES["cnn"]()
+    result = prune_while_distilling(
+        model, calib, calib, 0.6, steps=6, lr=1e-3, start_gap=0.2, every=3, ramp=1
+    )
+    assert (result.kind, result.lr, result.start_gap) == ("vision", 1e-3, 0.2)
+    assert result.cuts[0]["sparsity"] < result.pruned.overall - 0.01  # cut during training
+    result = prune_while_distilling(model, calib, calib, 0.6, steps=6, kind="language", every=3)
+    assert (result.kind, result.lr, result.start_gap) == ("language", 1e-5, 0.2)
+
+
+def test_a_model_of_no_known_kind_must_pass_lr():
+    model, calib = CASES["mlp"]()
+    with pytest.raises(ValueError, match="pass lr.*None"):
+        prune_while_distilling(model, calib, calib, 0.6, steps=6)
+    with pytest.raises(ValueError, match="kind must be one of"):
+        prune_while_distilling(model, calib, calib, 0.6, steps=6, lr=1e-3, kind="audio")
+    result = prune_while_distilling(model, calib, calib, 0.6, steps=6, lr=1e-3, every=3)
+    assert (result.kind, result.start_gap) == (None, 0.2)
 
 
 def test_an_expert_no_token_reaches_in_training_is_cut_by_magnitude():

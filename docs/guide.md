@@ -203,7 +203,7 @@ model and a list (or `DataLoader`) of calibration batches, and run the same thre
    inputs that have come through the layers already pruned. Each row keeps the weights that
    write the most signal, and the rest are refitted to keep its output.
 3. **The rest during training** (`prune_while_distilling` only). The copy is cut to
-   `start_gap` (0.2) below each layer's target, then trained to match the original while
+   `start_gap` below each layer's target, then trained to match the original while
    `GradualPruner` removes the rest over the first `ramp` (60%) of the steps.
 
 ```python
@@ -214,11 +214,22 @@ report = substill.prune(model, calib, sparsity=0.5)  # in place
 print(f"{report.overall:.0%} zeroed; dense: {report.dense}; not reached: {report.unseen}")
 
 result = substill.prune_while_distilling(
-    model, calib, train_loader, sparsity=0.7, steps=3000, lr=1e-5,
+    model, calib, train_loader, sparsity=0.7, steps=3000,  # lr and start_gap: by model kind
     loss=lambda m, batch: F.cross_entropy(m(batch[0]), batch[1]),  # optional: a share per layer
 )
 student = result.student  # the original model is unchanged
 ```
+
+**Settings by model kind.** `prune_while_distilling` takes its learning rate and starting gap
+from the runs measured on the model's kind, as `substill.model_kind(model)` guesses it (see
+[MLP narrowing](#mlp-narrowing-any-transformer) for how). Anything you pass wins, and `kind=` corrects
+a wrong guess. `result.kind`, `result.lr` and `result.start_gap` say what was used.
+
+| Kind | `lr` | `start_gap` |
+|---|---|---|
+| `"language"` | `1e-5` | `0.2`: the last 20 points are cut during training |
+| `"vision"` | `1e-4` | `0`: cut once to the target, then distill, which kept more of ViT-B/16 and ResNet-50 at 70% |
+| `"policy"`, or no kind | pass `lr` | `0.2` |
 
 A batch can be a dict (passed by name), a tensor, or a tuple such as `(images, labels)` or
 `(input_ids, attention_mask)`; for anything else, pass `forward=lambda model, batch: ...`. The

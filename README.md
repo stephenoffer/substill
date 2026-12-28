@@ -149,7 +149,7 @@ student = substill.prune_while_distilling(
 
 Zero half of every weight matrix this way, with no training and the output head and any convolutional stem left dense, and every network we tried keeps more than it does under magnitude pruning of the same matrices. ResNet-50 keeps 96% of its ImageNetV2 accuracy; magnitude pruning leaves it 55%. MobileNetV3-Large keeps 47% against 0.1%, and ViT-B/16 99.5% against 95%. DistilBERT fine-tuned on SST-2 keeps 98% of its accuracy above chance against 96%. On ARC-Easy and HellaSwag, OLMoE-1B-7B keeps 91% of its above-chance accuracy against 87%, and the state-space model Mamba-790m 82% against 24%. In the 2:4 pattern substill is ahead on all six networks that take it ([every run](experiments/anynet/README.md)).
 
-To remove more, `prune_while_distilling` gives each matrix its own share from the loss and cuts the last 20 points during distillation. `experiments/refine` measured that recipe, assembled by hand from the same functions, on two language models at 70% of decoder weights over 3,000 steps. Qwen2.5-0.5B keeps 67.0% of its quality against 58.6% for pruning once and then distilling, and Llama-3.2-1B 60.9% against 56.2% (three runs of the recipe each, two of the baseline).
+To remove more from a language model, `prune_while_distilling` gives each matrix its own share from the loss and cuts the last 20 points during distillation. `experiments/refine` measured that recipe, assembled by hand from the same functions, on two language models at 70% of decoder weights over 3,000 steps. Qwen2.5-0.5B keeps 67.0% of its quality against 58.6% for pruning once and then distilling, and Llama-3.2-1B 60.9% against 56.2% (three runs of the recipe each, two of the baseline).
 
 ## How it compares
 

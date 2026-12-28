@@ -74,6 +74,13 @@
   matrix at a time. Before, it held a float32 saliency for every pruned weight at once, about
   26 GB for OLMoE-1B-7B. `layer_sparsities` takes any iterable, and an empty one raises
   `ValueError` instead of `ZeroDivisionError`.
+- `prune_while_distilling` picks `lr` and `start_gap` by the model's kind (`model_kind`), and
+  a value passed explicitly wins, as does `kind=`. A language model gets `lr=1e-5` and
+  `start_gap=0.2`, as before, and a vision model `lr=1e-4` and `start_gap=0`: it is cut once
+  to its target and then distilled, which kept more of ViT-B/16 and ResNet-50 at 70% in
+  `experiments/anynet`. Any other model must pass `lr`, and a missing one raises `ValueError`.
+  `Distilled` records `kind`, `lr` and `start_gap`. Calls that pass `lr` keep working; to keep
+  cutting a vision model during training, pass `start_gap=0.2`.
 - A three-dimensional parameter with one input column, such as ConvNeXt's `(channels, 1, 1)`
   layer scale, is no longer taken for a stack of matrices. `substill.prune` had reported
   ConvNeXt-T's 18 layer scales as unseen matrices; they are now listed as uncovered parameters.

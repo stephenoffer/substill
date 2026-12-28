@@ -22,11 +22,15 @@ or of an ``nn.Sequential`` of one module type, such as a transformer layer or a 
 block), each pass stopping once the forward pass leaves the block; when a weight is used more
 than once in a forward pass, every pass runs to the end.
 
+:func:`prune_while_distilling` picks its learning rate and starting gap by the model's kind
+(:func:`substill.kinds.model_kind`), from the runs measured on that kind; any value passed
+explicitly wins.
+
 Example::
 
     report = substill.prune(model, calib, sparsity=0.5)  # one shot, refitted
     result = substill.prune_while_distilling(
-        model, calib, train, sparsity=0.7, steps=3000, lr=1e-5,
+        model, calib, train, sparsity=0.7, steps=3000,  # lr 1e-5: a language model
         loss=lambda m, ids: m(ids, labels=ids).loss,  # per-matrix budget (optional)
     )
     student = result.student
@@ -56,6 +60,7 @@ from substill.compression.matrices import (
     watch,
 )
 from substill.compression.weight_prune import prune_weights
+from substill.kinds import KINDS, Kind, model_kind
 from substill.losses.generative_kd import forward_kl
 from substill.util.batches import logits_of, run, to_device
 from substill.util.device import accum_device, eval_mode, resolve_device
@@ -106,12 +111,27 @@ class Distilled:
         pruned: Its matrices, targets and final sparsity.
         losses: The distillation loss at every step.
         cuts: When the pruner cut, and the sparsity after each cut.
+        kind: The model's kind, as given or as :func:`~substill.kinds.model_kind` guessed it.
+        lr: The peak learning rate used.
+        start_gap: The starting gap used.
     """
 
     student: nn.Module
     pruned: Pruned
     losses: list[float]
     cuts: list[dict]
+    kind: Kind | None
+    lr: float
+    start_gap: float
+
+
+# prune_while_distilling's defaults by kind; a kind not listed gets START_GAP and must pass lr.
+# The rates are those of the measured runs (experiments/refine and experiments/anynet). A
+# vision model starts at its target: cutting during training lost there to a one-shot start
+# with the same distillation (ViT-B/16 and ResNet-50, 70% removed in 3,000 steps).
+LEARNING_RATES: dict[str, float] = {"language": 1e-5, "vision": 1e-4}
+START_GAPS: dict[str, float] = {"vision": 0.0}
+START_GAP = 0.2
 
 
 class _StopError(Exception):
@@ -362,12 +382,13 @@ def prune_while_distilling(
     train: Iterable,
     sparsity: float,
     steps: int,
-    lr: float,
+    lr: float | None = None,
     *,
+    kind: Kind | None = None,
     loss: Loss | None = None,
     kd: Callable[[Any, Any, Any], Tensor] | None = None,
     spread: float = 0.1,
-    start_gap: float = 0.2,
+    start_gap: float | None = None,
     ramp: float = 0.6,
     every: int = 100,
     layers: Iterable[nn.Module | Matrix] | None = None,
@@ -387,6 +408,7 @@ def prune_while_distilling(
     first ``ramp`` of training, until each matrix reaches its target. Optimizer and schedule
     are those of the measured runs: AdamW (betas 0.9 and 0.95, no weight decay), linear warmup
     over 2% of the steps, then cosine decay; the gradient norm is clipped at ``grad_clip``.
+    ``lr`` and ``start_gap`` default by the model's kind; a value passed explicitly wins.
 
     Args:
         model: The original; it is not changed.
@@ -394,14 +416,18 @@ def prune_while_distilling(
         train: Training batches, cycled until ``steps`` steps have run.
         sparsity: The final share of the pruned matrices' weights to remove.
         steps: Optimizer steps.
-        lr: Peak learning rate. The measured language-model runs used ``1e-5``.
+        lr: Peak learning rate. Default: by kind, ``1e-5`` for a language model and ``1e-4``
+            for a vision model, the rates of the measured runs; any other model must pass it.
+        kind: ``"language"``, ``"vision"`` or ``"policy"``. Default: guessed by
+            :func:`~substill.kinds.model_kind`.
         loss: As in :func:`prune`: gives each matrix its own target.
         kd: ``kd(student_out, teacher_out, batch)``, the distillation loss. Default: forward
             KL between the two outputs' logits (``.logits``, the tensor itself, or a tuple's
             first item), which suits classifiers and language models; pass another for outputs
             that are not logits.
         spread: As in :func:`prune`.
-        start_gap: How far below its target each matrix starts.
+        start_gap: How far below its target each matrix starts. Default: by kind, ``0`` for
+            a vision model (cut once, then distill) and ``0.2`` for any other.
         ramp: Share of ``steps`` spent pruning.
         every: Steps between cuts.
         layers: As in :func:`prune`, given as ``model``'s own modules or matrices.
@@ -414,7 +440,23 @@ def prune_while_distilling(
 
     Returns:
         A :class:`Distilled` result.
+
+    Raises:
+        ValueError: If ``kind`` is not one of :data:`~substill.kinds.KINDS`, or ``lr`` is not
+            given for a model whose kind has no measured rate.
     """
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
+    kind = model_kind(model) if kind is None else kind
+    if lr is None:
+        if kind not in LEARNING_RATES:
+            raise ValueError(
+                f"pass lr: substill has measured rates for {tuple(LEARNING_RATES)} models, and "
+                f"this model's kind is {kind!r}"
+            )
+        lr = LEARNING_RATES[kind]
+    if start_gap is None:
+        start_gap = START_GAPS.get(kind, START_GAP)
     forward = forward or run
     memo: dict = {}
     student = copy.deepcopy(model, memo)
@@ -442,7 +484,7 @@ def prune_while_distilling(
             pruner.remove()
     student.eval()
     report = Pruned(mats, targets, dense=dense, unseen=unseen, uncovered=uncovered(student))
-    return Distilled(student, report.measure(), losses, pruner.log)
+    return Distilled(student, report.measure(), losses, pruner.log, kind, lr, start_gap)
 
 
 def _distill(teacher, student, train, steps, lr, kd, forward, dev, clip, amp, pruner, on_step):
