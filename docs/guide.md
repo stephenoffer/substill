@@ -75,6 +75,7 @@ function-identical to the trained module and carries zero inference overhead.
 | `steps` | `2000` | training steps |
 | `lr` | `3e-4` | AdamW LR for the Euclidean residual `D` (was `1e-3` before 0.5; 3e-4 gives about 10% lower perplexity) |
 | `v_lr` | `0.0` | Stiefel step for `V`, in **radians of subspace rotation per step**; `0` selects the default. Dimensionless, so it needs no per-teacher constant (see `learned_restriction.md` §9c) |
+| `v_every` | `4` | update `V` once every this many steps, caching the student weights in between; every step's gradient still reaches `V`. Runs take 14–23% less time. Was every step before 0.5; `1` reproduces earlier results |
 | `kd` | `"forward_kl"` | KD objective: `forward_kl` / `reverse_kl` / `distillm_skl` / `distillm_srkl` (DistiLLM's skew KL and skew reverse KL); `skew_kl` is `KL(p_s ‖ 0.1·p_t + 0.9·p_s)`, a weak signal bounded by 0.105 nats per token, kept for older results |
 | `basis` | `"pca"` | `V0` initializer: `pca` / `identity` / `gn` |
 | `free_core` | `True` | train `V` **and** `D` jointly (the verified winner) |
@@ -120,7 +121,9 @@ print(report.kind, report.select)  # language energy, for a causal language mode
 or `fc1`/`fc2` layers and records each one's Gram on the calibration batches, leaving out
 positions an `attention_mask` marks as padding. It keeps `keep` of each MLP's units, in
 multiples of 32, refits the down-projection and narrows the MLP in place. A Hugging Face
-model's `config.intermediate_size` follows, so `save_pretrained` output reloads.
+model's `config.intermediate_size` follows, so `save_pretrained` output reloads. A dict batch
+is passed by name, `model(**batch)`; a LeRobot policy takes its batch whole, so pass
+`forward=lambda policy, batch: policy(batch)`.
 
 **Settings by model kind.** How it picks the units depends on what `substill.model_kind(model)`
 says the model is. What you pass wins: `select="energy"`, `"obs"` or `"swaps"` to choose the
@@ -128,10 +131,21 @@ method, or `kind=` when the guess is wrong. `report.kind` and `report.select` sa
 
 | Kind | Recognized by | Units chosen by |
 |---|---|---|
-| `"language"` | a class name with `ForCausalLM` or `LMHeadModel` | output energy (`energy_units`, `refit_writer`) |
-| `"vision"` | a timm or torchvision model, or a Hugging Face config with `num_channels` | the error after the refit (`exchange_units`, below) |
 | `"policy"` | a LeRobot policy, or a class name with `Policy`, `VLA` or `ActionPrediction` | the error after the refit |
-| `None` | anything else, such as an encoder classifier or CLIP | output energy |
+| `"vision"` | a timm or torchvision model, or a Hugging Face config with `num_channels` and no `vocab_size` | the error after the refit (`exchange_units`, below) |
+| `"language"` | a class name with `ForCausalLM` or `LMHeadModel` | output energy (`energy_units`, `refit_writer`) |
+| `None` | a model with both a text and a vision tower (CLIP, LLaVA), or any other Hugging Face model with a `vocab_size`, such as an encoder classifier | output energy |
+
+The checks run in that order, except that a model with both towers is `None` before the vision
+check. When none of them applies, the first convolution or embedding in `model.modules()`
+decides: an `nn.Conv2d` or `nn.Conv3d` means `"vision"`, and an `nn.Embedding` means
+`"language"` when the last `nn.Linear` predicts that embedding's vocabulary. Anything else is
+`None`.
+
+`shrink_mlps` finds MLPs by their layer names, so it needs a model that uses them. timm's ViT,
+DeiT, Swin and ConvNeXt name theirs `fc1`/`fc2`; torchvision's ViT, Swin and ConvNeXt number
+their MLP layers instead, and `shrink_mlps` raises `ValueError` on them. The vision results
+below are on timm models.
 
 The same steps by hand:
 
@@ -178,13 +192,13 @@ for m, gram in zip(mlps, rec.gram):
 Halving every MLP of SmolVLA this way, with no training, leaves its actions 41% closer to the
 full policy's than the energy refit does on the 30 held-out test frames (mean squared
 difference 0.019 against 0.032), and 43% closer on the 30 later frames. Calibrated on the
-other half of the training frames, the gains are 32% and 45%. On five vision models (ViT-B/16,
-DeiT-B, CLIP ViT-B/16, Swin-B and ConvNeXt-B) at 75% and 50% of each MLP, it keeps more
-ImageNet top-1 in 9 of the 10 cases, by 0.8 points on average and up to 2.2 (ConvNeXt-B at
-half width). The gain is in the start: after SmolVLA's two-stage distillation, a start chosen
+other half of the training frames, the gains are 32% and 45%. On five timm vision models
+(ViT-B/16, DeiT-B, CLIP ViT-B/16, Swin-B and ConvNeXt-B) at 75% and 50% of each MLP, it keeps
+more ImageNetV2 top-1 in 9 of the 10 cases, by 0.8 points on average and up to 2.2 (ConvNeXt-B
+at half width). The gain is in the start: after SmolVLA's two-stage distillation, a start chosen
 with one-shot ranking and swaps ended level with the energy start (0.018 against 0.019 on the
 test frames, 0.0081 against 0.0079 on the later ones), so it matters most when the shrunk model
-is used without training or trained briefly. For language models, keep `energy_units` and
+is used without training. For language models, keep `energy_units` and
 `refit_writer`, which is what `shrink_mlps` does for them.
 
 It solves dense float64 systems, slower than the energy refit: 30 seconds for all of SmolVLA's
@@ -200,8 +214,9 @@ and every arm's numbers are in
 a pruned copy, trained to match the original while the last weights are cut. Both take the
 model and a list (or `DataLoader`) of calibration batches, and run the same three steps:
 
-1. **A share per layer.** With a `loss`, a few backward passes through the original estimate what
-   zeroing each weight would cost, and one threshold over the whole model gives each layer its
+1. **A share per layer.** With a `loss`, one backward pass through the original per calibration
+   batch (every batch, unless `budget_batches` sets how many) estimates what zeroing each weight
+   would cost, and one threshold over the whole model gives each layer its
    share, within `spread` (0.1) of the target. Without one, every layer gets the same share.
 2. **A refitted cut.** Layers are pruned in the order the forward pass reaches them, each on
    inputs that have come through the layers already pruned. Each row keeps the weights that
@@ -217,6 +232,7 @@ import substill
 report = substill.prune(model, calib, sparsity=0.5)  # in place
 print(f"{report.overall:.0%} zeroed; dense: {report.dense}; not reached: {report.unseen}")
 
+# or, starting from the unpruned model:
 result = substill.prune_while_distilling(
     model, calib, train_loader, sparsity=0.7, steps=3000,  # lr and start_gap: by model kind
     loss=lambda m, batch: F.cross_entropy(m(batch[0]), batch[1]),  # optional: a share per layer
@@ -232,7 +248,7 @@ a wrong guess. `result.kind`, `result.lr` and `result.start_gap` say what was us
 | Kind | `lr` | `start_gap` |
 |---|---|---|
 | `"language"` | `1e-5` | `0.2`: the last 20 points are cut during training |
-| `"vision"` | `1e-4` | `0`: cut once to the target, then distill, which kept more of ViT-B/16 and ResNet-50 at 70% |
+| `"vision"` | `1e-4` | `0`: cut once to the target, then distill, which kept more of ViT-B/16 and ResNet-50 at 70% (one run each, by 0.7 and 1.2 points) |
 | `"policy"`, or no kind | pass `lr` | `0.2` |
 
 A batch can be a dict (passed by name), a tensor, or a tuple such as `(images, labels)` or
@@ -287,15 +303,17 @@ their rules are in [`experiments/anynet`](https://github.com/stephenoffer/substi
 | OLMoE-1B-7B | 96 | 90.8% | 87.2% | 78.1% | 71.9% |
 | Mamba-790m | 144 | 81.8% | 24.2% | 70.6% | 19.0% |
 
-The blank 2:4 cells are networks with depthwise convolutions, whose rows of 9 or 25 weights
+The blank 2:4 cells are networks with depthwise convolutions, whose rows of 9, 25 or 49 weights
 four does not divide.
 
 ## Single weights (any linear layer)
 
-Language models use nearly all of their MLP units, but not all of their weights. Score each
-weight by the output energy it writes, `W_ij² · E[x_j²]`, zero the weakest, and let the rest of
-the row absorb the error through the inverse Gram matrix (the Optimal Brain Surgeon correction,
-in SparseGPT's column order). Prune one decoder layer at a time, recording each layer's Grams on
+Language models use nearly all of their MLP units, but not all of their weights. Each weight
+writes output energy `W_ij² · E[x_j²]`. The default rule zeroes the weights that cost least to
+remove once the rest of the row has absorbed their error through the inverse Gram matrix: it
+scores each by `W_ij² / [A⁻¹]_jj`, with `A = E[x xᵀ]`, which equals the energy when inputs are
+uncorrelated (the Optimal Brain Surgeon correction, in SparseGPT's column order). Prune one
+decoder layer at a time, recording each layer's Grams on
 the outputs of the layers already pruned, then distill with the zeroed weights held at zero.
 
 ```python
@@ -312,9 +330,9 @@ for layer in model.model.layers:
         lin.weight.data = prune_weights(lin.weight.data, gram, sparsity=0.5)  # or n=2, m=4
 ```
 
-`how` picks the rule: `"refit"` (default), `"energy"` (score only, no refit), `"magnitude"` or
-`"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate. Zeroed weights save memory and
-time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the full layer-by-layer
+`how` picks the rule: `"refit"` (default, above), `"energy"` (rank by `W_ij² · E[x_j²]`, no
+refit), `"magnitude"` or `"random"`. `n=2, m=4` gives the 2:4 pattern GPUs accelerate. Zeroed
+weights save memory and time only with sparse storage or kernels. `scripts/junk/llm_weights.py` has the full layer-by-layer
 loop; on fourteen LLMs, two of them mixture-of-experts, it removes 8–34% of all parameters with quality within 1% and no training
 ([results](junk.md#single-weights)).
 
@@ -365,7 +383,7 @@ accuracy on ARC-Easy and HellaSwag:
 |---|---:|---:|
 | Prune to 70% once, then distill | 58.6% | 56.2% |
 | Prune while distilling, every layer 70% | 65.0% | 58.1% |
-| Prune while distilling, a budget per layer | **67.0%** | **60.9%** |
+| Prune while distilling, a budget per layer | **67.0%** | **60.8%** |
 
 Each figure is a mean over runs: two, ten and three on Qwen (58.1–59.1%, 62.3–67.2%,
 66.2–68.4%), two, seven and three on Llama (56.1–56.2%, 57.4–58.9%, 59.4–62.4%); the last row's
@@ -377,9 +395,10 @@ Gemma-3-1B at 70% removed, with gradient accumulation over two batches, the budg
 keeps 62.4% against 59.2% for equal cuts on average over three orders of the training data
 (+2.7 to +3.7 points in each), with lower perplexity in every run (20.6–20.8 against 21.3).
 
-`substill.prune_while_distilling` runs this recipe in one call (see
-[Any network](#any-network-prune-then-prune-while-distilling)); the numbers above come from
-`experiments/refine`, which calls the same building blocks.
+The numbers above come from `experiments/refine`, which assembles the recipe by hand from these
+building blocks. `substill.prune_while_distilling` runs the same steps in one call (see
+[Any network](#any-network-prune-then-prune-while-distilling)). One run of it on Qwen2.5-0.5B
+matched the recipe's per-matrix shares, cut schedule and perplexity (24.29 against 24.3–24.5).
 
 ## Vision (ResNet)
 

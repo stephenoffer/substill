@@ -276,12 +276,14 @@ with half of Llama-3.1-8B's heads gone, the energy ranking with refit keeps 83%,
 
 ### Single weights
 
-`substill.compression.weight_prune` scores each weight by the output energy it writes,
+`substill.compression.weight_prune` measures the output energy each weight writes,
 `W_ij² · E[x_j²]`. A large weight on an input that is nearly always zero writes nothing, and
 magnitude pruning keeps it anyway. When it zeroes weights it moves their error onto the rest of
 the row through the inverse Gram matrix (the Optimal Brain Surgeon correction, applied in
-SparseGPT's column order). Every linear layer in the decoder is pruned, layer by layer, each
-from the inputs that the already-pruned layers before it produce, on the same 128 × 2,048 C4
+SparseGPT's column order), and it picks them with that correction in view, by
+`W_ij² / [A⁻¹]_jj`, with `A = E[x xᵀ]`, which equals the energy when inputs are uncorrelated.
+The "score alone" column below ranks by the energy with no correction. Every linear layer in
+the decoder is pruned, layer by layer, each from the inputs that the already-pruned layers before it produce, on the same 128 × 2,048 C4
 calibration tokens. Embeddings and the output head are left dense, so a sparsity of 50% removes
 35–49% of the whole model. In the two mixture-of-experts models every expert is pruned too.
 
@@ -305,7 +307,7 @@ Quality kept (WikiText-2 perplexity in brackets; the original's is under the mod
 | OLMoE-1B-7B (7.78) | 9% | 100% (7.8) | 98% (8.2) | 91% (10.5) | 90% (10.6) | 87% (12.0) | 3% | 77% (16.2) | 72% (24.2) |
 | Qwen1.5-MoE-A2.7B (7.19) | 9% | 100% (7.2) | 95% (7.5) | 85% (10.1) | 83% (10.7) | 49% (175) | 3% | 53% (28.3) | 31% (645) |
 
-The signal is what finds the junk: at half the weights, the energy score beats magnitude on
+The signal is what finds the junk: at half the weights, substill's cut beats magnitude on
 every one of the fourteen models, by 4 points on Mistral-7B and OLMoE up to 66 on Qwen2.5-7B,
 and in the 2:4 pattern by 3 to 65 points. The refit adds 1 to 10 points on eleven of them; on
 OLMo-2-7B, Gemma-2-9B and Phi-4-mini the score alone did as well or slightly better. Qwen2.5-7B's free cut is only 8% because it reads 97.6% at 17%,

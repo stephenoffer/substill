@@ -25,7 +25,7 @@
 - `substill.compression.gradual.GradualPruner`: prune during training on a cubic schedule, by the
   signal each weight carries on the training batches; cut weights stay at zero, optimizer state
   included. With per-layer budgets, at 70% removed after 3,000 distillation steps, Qwen2.5-0.5B
-  keeps 67.0% of its quality and Llama-3.2-1B 60.9% on average, against 58.6% and 56.2% for prune
+  keeps 67.0% of its quality and Llama-3.2-1B 60.8% on average, against 58.6% and 56.2% for prune
   once, then distill. On Gemma-3-1B, over three orders of the training data, the budget keeps
   62.4% against 59.2% for equal cuts on average ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
 - `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
@@ -45,10 +45,9 @@
   refit rather than by each unit's energy, then refit. By default units are dropped in 64
   blocks, every unit's cost updated after each, so two units that carry the same signal are not
   both dropped, then exact swaps are tried (`initial="greedy"`, `rounds=3`). Halving every MLP
-  of SmolVLA with no training, its actions end 41% closer to the full policy's on held-out
-  frames (mean squared difference 0.019 against 0.032); five vision models keep 0.8 points more
-  ImageNet top-1 on average. From an outside review's patch, measured at the survey's scale in
-  `experiments/exchange`.
+  of SmolVLA with no training, its actions end 32–45% closer to the full policy's on held-out
+  frames; five timm vision models keep 0.8 points more ImageNetV2 top-1 on average. From an
+  outside review's patch, measured at the survey's scale in `experiments/exchange`.
 - MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
   `refit_writer`, `narrow_mlp`.
 - `substill.experimental`, for tools that may change in any release: shared-query attention routes
@@ -78,7 +77,8 @@
   a value passed explicitly wins, as does `kind=`. A language model gets `lr=1e-5` and
   `start_gap=0.2`, as before, and a vision model `lr=1e-4` and `start_gap=0`: it is cut once
   to its target and then distilled, which kept more of ViT-B/16 and ResNet-50 at 70% in
-  `experiments/anynet`. Any other model must pass `lr`, and a missing one raises `ValueError`.
+  `experiments/anynet` (one run each, by 0.7 and 1.2 points). Any other model must pass `lr`,
+  and a missing one raises `ValueError`.
   `Distilled` records `kind`, `lr` and `start_gap`. Calls that pass `lr` keep working; to keep
   cutting a vision model during training, pass `start_gap=0.2`.
 - A three-dimensional parameter with one input column, such as ConvNeXt's `(channels, 1, 1)`

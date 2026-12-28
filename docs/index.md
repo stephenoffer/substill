@@ -20,7 +20,9 @@ an action. In each of fourteen popular LLMs, 8–34% of the weights can be zeroe
 training while benchmark quality stays within 1%. The usual fix cuts in a fixed place and
 retrains to win back what was lost. That retraining is slow, and when the cut is in the wrong
 place, the same training does not close the gap: on Llama-3.2-1B, cutting single weights
-instead of MLP units was worth 25 to 29 points of quality after identical distillation.
+instead of MLP units was worth 25 to 29 points of quality after identical distillation. (The
+model with zeroed weights keeps its dense shape, so it saves memory and time only with sparse
+kernels.)
 
 `substill` builds the small model from the big model's own weights, keeping only the directions
 the big model actually uses. The small model starts from what the big one already learned, then
@@ -94,7 +96,7 @@ The [junk survey](junk.md) has every run and control.
 :alt: Quality kept with half of every MLP deleted and no retraining: ViT-L 95%, ViT-B 89%, CLIP ViT-B 85%, Swin-B 84%, ConvNeXt-B 83%, DeiT-B 81%, OLMo-2-7B 67%, the other LLMs 46-61%, ResNet-50 26%
 ```
 
-These results are offline for the robot policies and at 160M parameters for LLM distillation. The
+These results are offline for the robot policies and at 160M parameters for LRD. The
 [capacity audit](capacity_audit.md) has every run behind them and what they do not show yet.
 
 ## Install

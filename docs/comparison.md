@@ -20,10 +20,10 @@ code.
 | **Sheared LLaMA** | Learn a pruning mask, then continue pretraining | Keeps a learned blend of directions, not just a subset of neurons, and learns it in the same stage that trains the model. Learns from the original model's full predictions, not from raw text alone |
 | **LLM-Pruner** | Prune coupled structures, then LoRA recovery | Uniform layer widths, so the result saves and loads with `save_pretrained` / `from_pretrained`. LLM-Pruner's own README says its pruned models need `torch.load` |
 | **Magnitude pruning** | Zero the smallest weights | Scores each weight by the signal it carries, then refits the rest of its row. **Measured:** better on all 14 LLMs with half the weights zeroed and no training, 77–95% of quality kept against 30–88% ([survey](junk.md#single-weights)) |
-| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace beats the PCA rule by 5% |
-| **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture. **Measured:** beats the activation-SVD rule by 5% |
-| **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above. **Measured:** beats the SVD-LLM rule by 5% |
-| **AIR** | Activation- and influence-weighted low-rank | **Measured:** beats the AIR rule by 5%, every run better than every AIR run |
+| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace beats the PCA rule by 5% at the earlier settings, 2.7% with both tuned ([below](#against-the-svd-family-learning-beats-every-fixed-rule)) |
+| **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture. **Measured:** beats the activation-SVD rule by 5% at the earlier settings |
+| **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above. **Measured:** beats the SVD-LLM rule by 5% at the earlier settings |
+| **AIR** | Activation- and influence-weighted low-rank | **Measured:** beats the AIR rule by 5% at the earlier settings, every run better than every AIR run |
 | **MiniLLM** | Reverse-KL distillation into a smaller model you supply | Substill also *builds* the student from the teacher's weights, so it starts from what the teacher knows. Reverse KL ships with substill (`kd="reverse_kl"`) |
 | **GKD** | On-policy distillation into a smaller model you supply | Same: substill builds and initializes the student, starting it from what the teacher knows |
 | **DistiLLM** | Skew-KL distillation into a smaller model you supply | Same, and DistiLLM's skew KL and skew reverse KL ship with substill (`kd="distillm_skl"`, `kd="distillm_srkl"`) |
@@ -85,7 +85,10 @@ the improvement are 0.8–2.1%, 1.9–3.1% and 2.2–3.3%.*
 SliceGPT, ASVD, SVD-LLM and AIR each choose the directions to keep with a fixed formula. We
 put each formula inside the same pipeline and trained all of them identically. The formulas
 tie with each other. Substill, which learns the directions, beats all of them by 5%, and all
-six of its runs beat all six runs of the best formula (p < 0.001).
+six of its runs beat all six runs of the best formula (p < 0.001). These runs used LRD's
+earlier settings: learning rate 1e-3, with `V` updated every step. At the current default
+rate, 3e-4, chosen for both arms on a separate held-out slice, learning the directions beats
+the same model with its basis frozen by 2.7% (95% interval 2.4–3.1%, three runs each).
 
 | How the directions are chosen | Perplexity |
 |---|---:|

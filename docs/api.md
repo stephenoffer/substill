@@ -1,15 +1,16 @@
 # API reference
 
-Everything below except the last section is available directly on the top-level `substill`
-namespace (`import substill`).
+Everything below is available directly on the top-level `substill` namespace
+(`import substill`), except the three sections that name their own module: the pruning
+building blocks, vision, and experimental.
 
 Most users need only the first section. The rest is there for building a custom pipeline,
 where every stage below is public and usable on its own.
 
-**What is stable.** Only names in `substill.__all__` and `substill.vision.__all__` are
-stable. `substill.experimental` may change in any release, and any other submodule can change
-without notice. A renamed or removed stable name keeps working for at least
-one minor release with a `DeprecationWarning`.
+**What is stable.** The names in `substill.__all__` and `substill.vision.__all__`, and the
+pruning building blocks listed below. `substill.experimental` may change in any release, and
+any other name in a submodule can change without notice. A renamed or removed stable name
+keeps working for at least one minor release with a `DeprecationWarning`.
 
 ## Prune any network
 
@@ -168,6 +169,45 @@ attention, recurrent or stacked-expert layers, then prune further while distilli
 
    substill.convert_gpt2_to_factored
    substill.convert_llama_to_factored
+```
+
+## Pruning building blocks
+
+The steps that `substill.prune` and `substill.prune_while_distilling` run, for assembling the
+recipe by hand ([guide](guide.md#removing-more-a-budget-per-layer-cut-during-training)). Import
+them from their modules, such as `from substill.compression.gradual import GradualPruner`.
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.compression.weight_prune.prune_weights
+   substill.compression.allocation.OutputSensitivity
+   substill.compression.allocation.loss_saliency
+   substill.compression.allocation.layer_sparsities
+   substill.compression.gradual.GradualPruner
+   substill.compression.matrices.Matrix
+   substill.compression.matrices.as_matrices
+   substill.compression.matrices.watch
+   substill.compression.matrices.register
+   substill.compression.matrices.uncovered
+```
+
+## Vision (ResNet)
+
+`substill.vision`, which you import explicitly (`from substill import vision`)
+([guide](guide.md#vision-resnet)).
+
+```{eval-rst}
+.. autosummary::
+   :toctree: _autosummary
+   :nosignatures:
+
+   substill.vision.channel_variance_scores
+   substill.vision.build_resnet_student
+   substill.vision.distill_classifier
+   substill.vision.top1_accuracy
 ```
 
 ## Experimental

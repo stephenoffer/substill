@@ -97,7 +97,7 @@ We measured it on 23 popular open models: fourteen LLMs up to 14B parameters (tw
 - **A third of ViT-L/16 is junk.** Delete 33% of its parameters, distill for 29 minutes on one GPU, and it keeps 98% of its ImageNetV2 accuracy. ConvNeXt-B at 47% deleted keeps 95% after 18 minutes.
 - **Over a fifth of SmolVLA goes with no training at all.** Delete 23% of the robot policy and its actions move by less than 1% of its own error against the human demonstrations, both measured as mean squared error. Delete half and they move by 3.6%.
 - **The junk is specific weights.** Delete random units instead, without the refit, and the same models collapse: ViT-B keeps 9% of its accuracy instead of 89%, and Llama-3.1-8B's perplexity goes to 17,214 instead of 21.
-- **In LLMs the junk is in single weights.** LLMs use their MLP units, heads and layers, but scored weight by weight, 8–34% of every one we tested can go with no training and quality within 1% (34% of Qwen3-8B, 29% of Mistral-7B, 25% of Phi-4-mini). Zero a third of Llama-3.2-1B this way and distill for 6,000 steps, and it keeps 96% of its quality; the usual width cut with the same training keeps 67%. Up to 15% of an LLM is vocabulary that English text never uses.
+- **In LLMs the junk is in single weights.** LLMs use their MLP units, heads and layers, but scored weight by weight, 8–34% of every one we tested can go with no training and quality within 1% (34% of Qwen3-8B, 29% of Mistral-7B, 25% of Phi-4-mini). Zero a third of Llama-3.2-1B this way and distill for 6,000 steps, and it keeps 96% of its quality; the usual width cut with the same training keeps 67%. The zeroed model keeps its dense shape, so it saves memory and time only with sparse kernels. Up to 15% of an LLM is vocabulary that English text never uses.
 - **Substill beats magnitude pruning on all fourteen LLMs.** Zero half of every weight with no training, and substill's choice keeps 77–95% of quality where magnitude keeps 30–88%: Qwen2.5-7B keeps 95% instead of 30%.
 
 <picture>
@@ -142,14 +142,16 @@ SVD-based compressors decide what to keep with a fixed rule. We rebuilt three of
 import substill
 
 report = substill.prune(model, calibration_batches, sparsity=0.5)  # in place, no training
+
+# or, starting from the unpruned model: a pruned copy, distilled from the original
 student = substill.prune_while_distilling(
     model, calibration_batches, train_batches, sparsity=0.7, steps=3000, lr=1e-5, loss=loss
-).student  # a pruned copy, distilled from the original
+).student
 ```
 
 Zero half of every weight matrix this way, with no training and the output head and any convolutional stem left dense, and every network we tried keeps more than it does under magnitude pruning of the same matrices. ResNet-50 keeps 96% of its ImageNetV2 accuracy; magnitude pruning leaves it 55%. MobileNetV3-Large keeps 47% against 0.1%, and ViT-B/16 99.5% against 95%. DistilBERT fine-tuned on SST-2 keeps 98% of its accuracy above chance against 96%. On ARC-Easy and HellaSwag, OLMoE-1B-7B keeps 91% of its above-chance accuracy against 87%, and the state-space model Mamba-790m 82% against 24%. In the 2:4 pattern substill is ahead on all six networks that take it ([every run](experiments/anynet/README.md)).
 
-To remove more from a language model, `prune_while_distilling` gives each matrix its own share from the loss and cuts the last 20 points during distillation. `experiments/refine` measured that recipe, assembled by hand from the same functions, on two language models at 70% of decoder weights over 3,000 steps. Qwen2.5-0.5B keeps 67.0% of its quality against 58.6% for pruning once and then distilling, and Llama-3.2-1B 60.9% against 56.2% (three runs of the recipe each, two of the baseline).
+To remove more from a language model, `prune_while_distilling` gives each matrix its own share from the loss and cuts the last 20 points during distillation. `experiments/refine` assembled that recipe by hand from the library's building blocks and measured it on two language models at 70% of decoder weights over 3,000 steps. Qwen2.5-0.5B keeps 67.0% of its quality against 58.6% for pruning once and then distilling, and Llama-3.2-1B 60.8% against 56.2% (three runs of the recipe each, two of the baseline). One run of `prune_while_distilling` itself, on Qwen2.5-0.5B, matched that recipe's per-matrix shares, cut schedule and perplexity (24.29 against 24.3–24.5).
 
 ## How it compares
 
@@ -157,7 +159,7 @@ To remove more from a language model, `prune_while_distilling` gives each matrix
 |---|---|---|
 | Minitron | Prune, then distill | **Lower perplexity in every run**: 6 of 6 at equal training steps, 9 of 9 at equal GPU time |
 | Magnitude pruning | Zero the smallest weights | **Better on all 14 LLMs** with half the weights zeroed and no training: 77–95% of quality kept against 30–88% |
-| SliceGPT, ASVD, SVD-LLM, AIR | Keep directions chosen by a fixed formula | **5% lower perplexity** than every formula, all six runs better |
+| SliceGPT, ASVD, SVD-LLM, AIR | Keep directions chosen by a fixed formula | **5% lower perplexity** than every formula at the earlier settings (lr 1e-3, `V` updated every step), all six runs better; 2.7% lower than the same model with its basis frozen, both tuned at lr 3e-4 |
 | Sheared LLaMA, LLM-Pruner | Prune whole structures (heads, neurons, layers), then retrain | Keeps a *learned blend* of directions, learned while it trains |
 | MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model for you from the big one's weights, and trains with reverse KL (MiniLLM's divergence) or skew KL (DistiLLM's, `kd="distillm_skl"`) |
 
@@ -165,7 +167,7 @@ Substill also returns a plain model of the original class. Factored SVD layers, 
 
 ## Shrink the MLPs of another transformer
 
-This is how SmolVLA got smaller: rank the neurons, keep the best half, then refit the output weights so the survivors cover for the rest. The refit alone cuts the error 13× before any training.
+This is how SmolVLA got smaller: rank the neurons by the output energy they write, keep the best half, then refit the output weights so the survivors cover for the rest. The refit alone cuts the error 13× before any training. The published 39% policy used this energy selection, which `shrink_mlps` gives with `select="energy"`; on a robot policy it now chooses by the error after the refit unless told otherwise (below).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/mlp_narrowing-dark.gif">
@@ -177,7 +179,7 @@ This is how SmolVLA got smaller: rank the neurons, keep the best half, then refi
 report = substill.shrink_mlps(model, calibration_batches, keep=0.5)  # in place
 ```
 
-Then train the smaller model to copy the original. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`), and the steps can be run [one at a time](https://stephenoffer.github.io/substill/guide.html#mlp-narrowing-any-transformer).
+Then train the smaller model to copy the original. A dict batch is passed by name, `model(**batch)`; a LeRobot policy takes its batch whole, so pass `forward=lambda policy, batch: policy(batch)`. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`), and the steps can be run [one at a time](https://stephenoffer.github.io/substill/guide.html#mlp-narrowing-any-transformer).
 
 How it picks the neurons depends on the model, and anything you pass wins. For a robot policy or a vision model it picks them by the error left after the refit, which on SmolVLA leaves 32–45% less action error on held-out frames before any training. For a language model it ranks them by output energy.
 
@@ -197,7 +199,7 @@ The small model is the big one restricted to a subspace: every weight becomes `V
 ## What's next
 
 - The SmolVLA results are offline, on recorded episodes of one task. Nobody has measured task success on a robot or in simulation.
-- LLM quality is measured at 160M parameters. A 1.05B student of a 4B teacher trains on a single L40S GPU but hasn't had a full-length run.
+- LRD's gains over prune-then-distill and the SVD rules are measured at 160M parameters. A 1.05B student of a 4B teacher trains on a single L40S GPU but hasn't had a full-length run.
 
 Have a robot, a simulator or a larger teacher? Those are the results we want most. [Open an issue](https://github.com/stephenoffer/substill/issues) and tell us what you find.
 

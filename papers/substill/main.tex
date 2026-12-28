@@ -138,9 +138,9 @@ a single calibration pass finds the right one}. Our contributions are:
   \item A measurement of redundancy at every granularity in fourteen language models and seven
   vision models (\cref{sec:llm,sec:vision}).
   \item Evidence that granularity determines recovery under identical training, that a share
-  per matrix cut during distillation beats pruning once and then distilling on three language
-  model families, and that LRD, our subspace variant, beats prune-then-distill at equal time
-  (\cref{sec:llm}).
+  per matrix cut during distillation beats pruning once and then distilling on Qwen2.5-0.5B and
+  Llama-3.2-1B, that the share per matrix also wins on Gemma-3-1B, and that LRD, our subspace
+  variant, beats prune-then-distill at equal time (\cref{sec:llm}).
   \item The same one-call cut, with its defaults, on networks it was not designed on:
   convolutional networks, vision transformers, a fine-tuned text encoder, a state-space model
   and a mixture of experts, ahead of magnitude pruning on every one (\cref{sec:anynet}).
@@ -332,6 +332,7 @@ parameters that no supported layer holds. The whole recipe is one call:
 \footnotesize
 \begin{verbatim}
 report = substill.prune(model, calib, 0.5)
+# or, from the unpruned model:
 out = substill.prune_while_distilling(
     model, calib, train, 0.7, steps=3000,
     lr=1e-5, loss=lambda m, b: m(**b).loss)
@@ -638,8 +639,9 @@ At the largest cuts, how the cut is spread and when it is made both matter
 (\cref{tab:budget}). Giving each weight matrix its own share from the loss and cutting the last
 part during distillation beats pruning once to the target and then distilling on both models
 where we compared them. The two changes add up: the share per matrix helps on its own, and
-cutting during training adds more. Against equal shares, the share per matrix wins on every
-model and at every size we measured, with lower perplexity in every comparison. At the
+cutting during training adds more. Against equal shares, with distillation, the share per
+matrix wins on the three decoder language models and at every sparsity we measured, with lower
+perplexity in every comparison. At the
 largest cut, all three runs with a share per matrix beat every run with equal shares on
 Llama-3.2-1B; on Qwen2.5-0.5B the two overlap in quality but separate completely in perplexity.
 Gemma-3-1B, whose layers alternate sliding-window and full attention, behaves the same way
@@ -661,7 +663,7 @@ over three orders of the training data.
     Prune once, then distill & 58.6\% (29.1), 2 & 56.2\% (26.4), 2 \\
     \quad + share per matrix & 63.0\% (25.4), 1 & 58.1\% (24.4), 1 \\
     Cut during training & 65.0\% (26.6--27.6), 10 & 58.1\% (25.2--25.4), 7 \\
-    \quad + share per matrix & \textbf{67.0\%} (24.3--24.5), 3 & \textbf{60.9\%} (23.6--23.7), 3 \\
+    \quad + share per matrix & \textbf{67.0\%} (24.3--24.5), 3 & \textbf{60.8\%} (23.6--23.7), 3 \\
     \midrule
     Same job & Equal shares & Share per matrix \\
     \midrule
@@ -911,7 +913,8 @@ and more again on Qwen2.5-1.5B. The refit and the distillation were the same in 
 the gap belongs to the granularity alone.
 
 \paragraph{A share per matrix, cut during training, removes more.} At the largest cuts, both
-changes help on three model families, and they add up.
+changes help on Qwen2.5-0.5B and Llama-3.2-1B, and they add up; the share per matrix also helps
+on Gemma-3-1B.
 
 \paragraph{Distillation finishes the job, quickly.} On one GPU it brings each vision model back
 in minutes and the single-weight Llama-3.2-1B in a little over an hour.
@@ -919,8 +922,8 @@ in minutes and the single-weight Llama-3.2-1B in a little over an hour.
 \paragraph{The recipe.} Remove what is never read first: SmolVLA's unused modules and unused
 vocabulary cost almost nothing. Then cut where the measurement points (MLP units in vision
 transformers and ConvNeXt, single weights in language models and OpenVLA, whole layers last),
-refit after every cut, and distill. To remove more, give each matrix its own share and cut the
-last part during distillation.
+refit after every cut, and distill. To remove more from a language model, give each matrix its
+own share and cut the last part during distillation.
 
 \begin{table*}[t]
   \centering
@@ -939,8 +942,8 @@ last part during distillation.
     Selection and refit & random units & SmolVLA, distilled & action difference & 0.065 & \textbf{0.019} \\
     Granularity & MLP units & Llama-3.2-1B, a third removed, distilled & quality kept & 67\%, 70\% & \textbf{96\%, 95\%} \\
     & & Qwen2.5-1.5B, the same & quality kept & 64.0\% & \textbf{99.5\%} \\
-    Share per matrix & equal shares & Qwen2.5-0.5B, Llama-3.2-1B, 70\%, cut in training & quality kept & 65.0\%, 58.1\% & \textbf{67.0\%, 60.9\%} \\
-    Cut in training & cut once & the same, with a share per matrix & quality kept & 63.0\%, 58.1\% & \textbf{67.0\%, 60.9\%} \\
+    Share per matrix & equal shares & Qwen2.5-0.5B, Llama-3.2-1B, 70\%, cut in training & quality kept & 65.0\%, 58.1\% & \textbf{67.0\%, 60.8\%} \\
+    Cut in training & cut once & the same, with a share per matrix & quality kept & 63.0\%, 58.1\% & \textbf{67.0\%, 60.8\%} \\
     Distillation & none & ResNet-50, ViT-L/16, Llama-3.2-1B weights & quality kept & 26\%, 95\%, 91\% & \textbf{84\%, 98\%, 96\%} \\
     \bottomrule
   \end{tabular}

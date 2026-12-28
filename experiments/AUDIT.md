@@ -58,7 +58,7 @@ replicates.
 | Synapses learning 100× faster | 65.4% and 56.7% against `gradual`'s means of 65.0% and 58.1%: fails, closed |
 | Learned scores comparable across layers | Learns a real topology (query matrices 81–84% removed, value 50–52%); 65.4% and 60.9%: fails on Qwen, closed |
 | Wider per-layer budget, one-shot (±0.25) | +5.7 to +9.7 on 3 of 6 cuts, no loss beyond noise: misses the 4-of-6 bar |
-| Library gradual + per-layer budget (`experiments/refine`) | **68.4% and 62.4%**, above all seventeen `gradual` runs: passes. Over three data orders: **67.0% and 60.9%**, +2.0 and +2.8 over `gradual`'s means, perplexity lower in every run |
+| Library gradual + per-layer budget (`experiments/refine`) | **68.4% and 62.4%**, above all seventeen `gradual` runs: passes. Over three data orders: **67.0% and 60.8%**, +2.0 and +2.7 over `gradual`'s means, perplexity lower in every run |
 | Replay with the teacher's own text | First run void (2,080-token padded rows); rerun 62.3%, and 64.2% half and half, against C4's 66.6%: fails, closed |
 
 ## Verdict
@@ -66,7 +66,7 @@ replicates.
 Cross-layer flexibility does pay, in one specific form: **where** the cut goes, not **how** the
 remaining weights are wired. A per-layer budget from one backward pass, used as the targets
 of gradual pruning during distillation, is the best recipe found: at 70% removed, on average
-over three orders of the training data, 67.0% of Qwen2.5-0.5B's quality and 60.9% of
+over three orders of the training data, 67.0% of Qwen2.5-0.5B's quality and 60.8% of
 Llama-3.2-1B's, against 58.6% and 56.2% for substill's original prune-then-distill and 65.0%
 and 58.1% for gradual pruning with every layer equal. The first run of it (68.4% and 62.4%)
 was the luckiest of three. Both pieces are now in the library

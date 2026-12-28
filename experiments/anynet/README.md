@@ -108,7 +108,7 @@ and WikiText-2 perplexity 7.78 (10.52 for `substill-50`, 9.98 for `budget-50`, 1
 of memory in `budget-50`'s backward pass after `substill-50`. `any-mamba-d.json` has
 `substill-50` and `magnitude-50` (the `substill-50` cut matched the first job's to every
 digit), `any-mamba-c.json` the 2:4 arms, and `any-mamba-e.json` `budget-50` with
-`--loss-tokens 512`. Depthwise convolutions have 9 or 25 inputs per row, which four does not
+`--loss-tokens 512`. Depthwise convolutions have 9, 25 or 49 inputs per row, which four does not
 divide, so 2:4 skipped those models. Every model's output head stayed dense, and the four
 CNNs' convolutional stems too. Nothing was left unreached except Mamba's `conv1d` and `dt_proj`
 (48 each, as in the checks before the runs) and ConvNeXt-T's 18 layer-scale vectors, `(channels, 1, 1)` parameters that the run reported as matrices. Since then they are
