@@ -15,9 +15,10 @@ def _batches(vocab=61, n=4):
     return [{"input_ids": torch.randint(0, vocab, (2, 12))} for _ in range(n)]
 
 
-def _mistral():
+def _mistral(**kw):
     torch.manual_seed(0)
     cfg = transformers.MistralConfig(
+        **kw,
         vocab_size=61,
         hidden_size=32,
         intermediate_size=64,
@@ -59,6 +60,15 @@ def test_build_student_keeps_the_teacher_s_class_and_settings():
     student = build_student(t, prof, arch_multiplier=0.5)
     assert type(student) is transformers.MistralForCausalLM
     assert student.config.sliding_window == 8 and student.config.bos_token_id == 3
+
+
+@pytest.mark.parametrize("attn", [None, "eager", "sdpa"])
+def test_a_student_runs_the_teacher_s_attention_implementation(attn):
+    from substill.util.hf import student_like
+
+    t = _mistral() if attn is None else _mistral(attn_implementation=attn)
+    student = student_like(t, hidden_size=16, head_dim=8)
+    assert student.config._attn_implementation == t.config._attn_implementation
 
 
 def test_a_qwen2_student_keeps_its_attention_biases():
