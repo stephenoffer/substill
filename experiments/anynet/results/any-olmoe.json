@@ -1,0 +1,828 @@
+{
+ "mode": "oneshot",
+ "family": "llm",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-any-olmoe.json",
+  "mode": "oneshot",
+  "family": "llm",
+  "models": [
+   "allenai/OLMoE-1B-7B-0924"
+  ],
+  "arms": null,
+  "target": 0.7,
+  "steps": 3000,
+  "lr": 1e-05,
+  "batch": null,
+  "every": 100,
+  "calib_seqs": 128,
+  "budget_seqs": 32,
+  "mc": 1000,
+  "ppl_windows": 64,
+  "seed": 0
+ },
+ "models": [
+  {
+   "model": "allenai/OLMoE-1B-7B-0924",
+   "parameters": 6919161856,
+   "base": {
+    "wikitext2_ppl": 7.780972325663511,
+    "arc_easy": 0.768,
+    "hellaswag": 0.654,
+    "quality": 1.0
+   },
+   "runs": [
+    {
+     "arm": "substill-50",
+     "prune_seconds": 892.324477402,
+     "sparsity": 0.5,
+     "matrices": 96,
+     "pruned_weights": 6710886400,
+     "dense": [
+      "lm_head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "model.layers.0.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.1.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.2.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.3.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.4.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.5.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.6.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.7.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.8.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.9.mlp.gate.weight",
+       131072
+      ]
+     ],
+     "uncovered_weights": 2097152,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "wikitext2_ppl": 10.517419320369086,
+      "arc_easy": 0.727,
+      "hellaswag": 0.61,
+      "quality": 0.9078091106290671
+     }
+    },
+    {
+     "arm": "budget-50",
+     "prune_seconds": 1079.838712515,
+     "sparsity": 0.49967742919921876,
+     "matrices": 96,
+     "pruned_weights": 6710886400,
+     "dense": [
+      "lm_head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "model.layers.0.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.1.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.2.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.3.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.4.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.5.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.6.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.7.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.8.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.9.mlp.gate.weight",
+       131072
+      ]
+     ],
+     "uncovered_weights": 2097152,
+     "targets": [
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.5287,
+      0.6,
+      0.6,
+      0.4612,
+      0.4,
+      0.6,
+      0.4938,
+      0.6,
+      0.6,
+      0.4,
+      0.4,
+      0.545,
+      0.4599,
+      0.6,
+      0.6,
+      0.4,
+      0.4,
+      0.5383,
+      0.4826,
+      0.6,
+      0.6,
+      0.4,
+      0.4,
+      0.5379,
+      0.4817,
+      0.6,
+      0.6,
+      0.4,
+      0.4,
+      0.5421,
+      0.4887,
+      0.6,
+      0.6,
+      0.4,
+      0.4,
+      0.5252,
+      0.4794,
+      0.6,
+      0.5952,
+      0.4,
+      0.4,
+      0.5373,
+      0.4932,
+      0.6,
+      0.5715,
+      0.4,
+      0.4,
+      0.5311,
+      0.4866,
+      0.6,
+      0.5388,
+      0.4,
+      0.4,
+      0.5227,
+      0.4679,
+      0.6,
+      0.5187,
+      0.4,
+      0.4,
+      0.5019,
+      0.4398,
+      0.6,
+      0.475,
+      0.4,
+      0.4,
+      0.5042,
+      0.4577,
+      0.6,
+      0.4551,
+      0.4,
+      0.4,
+      0.4638,
+      0.4158,
+      0.6,
+      0.5024,
+      0.4,
+      0.4,
+      0.4736,
+      0.4335,
+      0.6,
+      0.5934,
+      0.4,
+      0.4,
+      0.4585,
+      0.4128,
+      0.6,
+      0.5947,
+      0.4,
+      0.4,
+      0.4088,
+      0.4
+     ],
+     "score": {
+      "wikitext2_ppl": 9.98165602071236,
+      "arc_easy": 0.743,
+      "hellaswag": 0.62,
+      "quality": 0.9360086767895877
+     }
+    },
+    {
+     "arm": "magnitude-50",
+     "prune_seconds": 0.9224996039997677,
+     "sparsity": 0.5,
+     "matrices": 96,
+     "pruned_weights": 6710886400,
+     "dense": [
+      "lm_head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "model.layers.0.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.1.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.2.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.3.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.4.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.5.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.6.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.7.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.8.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.9.mlp.gate.weight",
+       131072
+      ]
+     ],
+     "uncovered_weights": 2097152,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "wikitext2_ppl": 12.0069498235565,
+      "arc_easy": 0.709,
+      "hellaswag": 0.595,
+      "quality": 0.8720173535791754
+     }
+    },
+    {
+     "arm": "substill-2:4",
+     "prune_seconds": 902.6184179090001,
+     "sparsity": 0.5,
+     "matrices": 96,
+     "pruned_weights": 6710886400,
+     "dense": [
+      "lm_head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "model.layers.0.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.1.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.2.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.3.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.4.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.5.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.6.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.7.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.8.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.9.mlp.gate.weight",
+       131072
+      ]
+     ],
+     "uncovered_weights": 2097152,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "wikitext2_ppl": 16.283081006504897,
+      "arc_easy": 0.648,
+      "hellaswag": 0.572,
+      "quality": 0.7809110629067244
+     }
+    },
+    {
+     "arm": "magnitude-2:4",
+     "prune_seconds": 2.9749045730000034,
+     "sparsity": 0.5,
+     "matrices": 96,
+     "pruned_weights": 6710886400,
+     "dense": [
+      "lm_head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "model.layers.0.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.1.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.2.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.3.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.4.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.5.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.6.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.7.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.8.mlp.gate.weight",
+       131072
+      ],
+      [
+       "model.layers.9.mlp.gate.weight",
+       131072
+      ]
+     ],
+     "uncovered_weights": 2097152,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "wikitext2_ppl": 24.18381418882135,
+      "arc_easy": 0.607,
+      "hellaswag": 0.556,
+      "quality": 0.7190889370932754
+     }
+    }
+   ]
+  }
+ ],
+ "seconds": 3575.462332652
+}

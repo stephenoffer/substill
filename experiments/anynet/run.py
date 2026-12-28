@@ -222,7 +222,10 @@ def llm(name, args):
         order = torch.randperm(len(rows), generator=torch.Generator().manual_seed(args.seed))
         return [rows[order[i : i + size]] for i in range(0, len(rows), size)]
 
-    loss = lambda m, ids: m(ids, labels=ids).loss  # noqa: E731
+    def loss(m, ids):  # the budget's backward passes; a shorter prefix fits a scan in memory
+        ids = ids[:, : args.loss_tokens]
+        return m(ids, labels=ids).loss
+
     return model, calib, loss, score, train, args.budget_seqs
 
 
@@ -342,6 +345,7 @@ def main():
     p.add_argument("--every", type=int, default=100)
     p.add_argument("--calib-seqs", type=int, default=128, help="llm calibration windows")
     p.add_argument("--budget-seqs", type=int, default=32, help="llm budget windows")
+    p.add_argument("--loss-tokens", type=int, help="llm: tokens of each budget window (all)")
     p.add_argument("--mc", type=int, default=1000, help="llm: items per multiple-choice task")
     p.add_argument("--ppl-windows", type=int, default=64, help="llm: WikiText-2 windows")
     p.add_argument("--seed", type=int, default=0)

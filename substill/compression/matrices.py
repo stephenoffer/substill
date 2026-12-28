@@ -26,7 +26,8 @@ recurrent gates run inside fused kernels. :func:`find` returns a :class:`Matrix`
   the fused experts of a mixture-of-experts layer: one block per leading index, multiplying
   whatever ``torch.nn.functional.linear`` is given with that block (as Hugging Face's eager
   experts do, ``F.linear(x, experts.gate_up_proj[e])``). A stack used any other way is never
-  reported, and so is left alone.
+  reported, and so is left alone. A stack with one input column, such as ConvNeXt's
+  ``(channels, 1, 1)`` layer scale, is not a matrix: it is listed by :func:`uncovered`.
 
 Embeddings are lookups, not products, and are left out (removing unused vocabulary removes
 their rows). A module of another type whose weights go through
@@ -268,7 +269,9 @@ def _of(prefix: str, m: nn.Module) -> list[Matrix]:
     return [  # stacks of matrices, such as fused experts, seen when F.linear takes a block
         Matrix(f"{prefix}{n}", m, p, *p.shape, lambda t: t, lambda v: v, "functional")
         for n, p in m.named_parameters(recurse=False)
-        if p.dim() == 3 and len(p) > 1
+        # one input column is a scale, such as ConvNeXt's (C, 1, 1) layer_scale: a row keeps
+        # its one weight, so nothing in it could be pruned
+        if p.dim() == 3 and len(p) > 1 and p.shape[-1] > 1
     ]
 
 

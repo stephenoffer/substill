@@ -1,0 +1,992 @@
+{
+ "mode": "oneshot",
+ "family": "vision",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-any-vit.json",
+  "mode": "oneshot",
+  "family": "vision",
+  "models": [
+   "tv_vit_b_16:ViT_B_16_Weights.IMAGENET1K_V1",
+   "tv_swin_t:Swin_T_Weights.IMAGENET1K_V1"
+  ],
+  "arms": null,
+  "target": 0.7,
+  "steps": 3000,
+  "lr": 0.0001,
+  "batch": null,
+  "every": 100,
+  "calib_seqs": 128,
+  "budget_seqs": 32,
+  "mc": 1000,
+  "ppl_windows": 64,
+  "seed": 0
+ },
+ "models": [
+  {
+   "model": "tv_vit_b_16:ViT_B_16_Weights.IMAGENET1K_V1",
+   "parameters": 86567656,
+   "base": {
+    "top1": 0.69775,
+    "quality": 1.0
+   },
+   "runs": [
+    {
+     "arm": "substill-50",
+     "prune_seconds": 32.84705359100002,
+     "sparsity": 0.5,
+     "matrices": 48,
+     "pruned_weights": 84934656,
+     "dense": [
+      "conv_proj.weight",
+      "heads.head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "encoder.pos_embedding",
+       151296
+      ],
+      [
+       "class_token",
+       768
+      ]
+     ],
+     "uncovered_weights": 152064,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.694125,
+      "quality": 0.9948047294876389
+     }
+    },
+    {
+     "arm": "budget-50",
+     "prune_seconds": 44.010739882000024,
+     "sparsity": 0.49939416866335606,
+     "matrices": 48,
+     "pruned_weights": 84934656,
+     "dense": [
+      "conv_proj.weight",
+      "heads.head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "encoder.pos_embedding",
+       151296
+      ],
+      [
+       "class_token",
+       768
+      ]
+     ],
+     "uncovered_weights": 152064,
+     "targets": [
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.6,
+      0.5233,
+      0.6,
+      0.5296,
+      0.6,
+      0.4287,
+      0.6,
+      0.4,
+      0.5713,
+      0.4,
+      0.6,
+      0.4,
+      0.5657,
+      0.4,
+      0.6,
+      0.4,
+      0.5194,
+      0.4,
+      0.572,
+      0.4,
+      0.5163,
+      0.4,
+      0.5883,
+      0.4,
+      0.5223,
+      0.4,
+      0.5896,
+      0.4,
+      0.4934,
+      0.4,
+      0.6,
+      0.4,
+      0.4,
+      0.4,
+      0.6,
+      0.4,
+      0.4,
+      0.4,
+      0.5529,
+      0.4,
+      0.4,
+      0.4
+     ],
+     "score": {
+      "top1": 0.694375,
+      "quality": 0.9951630240057326
+     }
+    },
+    {
+     "arm": "magnitude-50",
+     "prune_seconds": 0.013280571999985114,
+     "sparsity": 0.5,
+     "matrices": 48,
+     "pruned_weights": 84934656,
+     "dense": [
+      "conv_proj.weight",
+      "heads.head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "encoder.pos_embedding",
+       151296
+      ],
+      [
+       "class_token",
+       768
+      ]
+     ],
+     "uncovered_weights": 152064,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.664,
+      "quality": 0.9516302400573272
+     }
+    },
+    {
+     "arm": "substill-2:4",
+     "prune_seconds": 36.189082645999974,
+     "sparsity": 0.5,
+     "matrices": 48,
+     "pruned_weights": 84934656,
+     "dense": [
+      "conv_proj.weight",
+      "heads.head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "encoder.pos_embedding",
+       151296
+      ],
+      [
+       "class_token",
+       768
+      ]
+     ],
+     "uncovered_weights": 152064,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.681625,
+      "quality": 0.9768900035829453
+     }
+    },
+    {
+     "arm": "magnitude-2:4",
+     "prune_seconds": 0.04099494100000811,
+     "sparsity": 0.5,
+     "matrices": 48,
+     "pruned_weights": 84934656,
+     "dense": [
+      "conv_proj.weight",
+      "heads.head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "encoder.pos_embedding",
+       151296
+      ],
+      [
+       "class_token",
+       768
+      ]
+     ],
+     "uncovered_weights": 152064,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.594125,
+      "quality": 0.8514869222500896
+     }
+    }
+   ]
+  },
+  {
+   "model": "tv_swin_t:Swin_T_Weights.IMAGENET1K_V1",
+   "parameters": 28288354,
+   "base": {
+    "top1": 0.694,
+    "quality": 1.0
+   },
+   "runs": [
+    {
+     "arm": "substill-50",
+     "prune_seconds": 22.465387910000004,
+     "sparsity": 0.5,
+     "matrices": 51,
+     "pruned_weights": 27426816,
+     "dense": [
+      "features.0.0.weight",
+      "head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "features.7.0.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.7.1.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.5.0.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.1.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.2.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.3.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.4.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.5.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.3.0.attn.relative_position_bias_table",
+       1014
+      ],
+      [
+       "features.3.1.attn.relative_position_bias_table",
+       1014
+      ]
+     ],
+     "uncovered_weights": 23322,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.654875,
+      "quality": 0.9436239193083574
+     }
+    },
+    {
+     "arm": "budget-50",
+     "prune_seconds": 28.822404472000017,
+     "sparsity": 0.49922645005888194,
+     "matrices": 51,
+     "pruned_weights": 27426816,
+     "dense": [
+      "features.0.0.weight",
+      "head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "features.7.0.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.7.1.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.5.0.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.1.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.2.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.3.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.4.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.5.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.3.0.attn.relative_position_bias_table",
+       1014
+      ],
+      [
+       "features.3.1.attn.relative_position_bias_table",
+       1014
+      ]
+     ],
+     "uncovered_weights": 23322,
+     "targets": [
+      0.6,
+      0.4,
+      0.521,
+      0.4104,
+      0.6,
+      0.4,
+      0.4369,
+      0.495,
+      0.4,
+      0.6,
+      0.4,
+      0.4,
+      0.4,
+      0.5209,
+      0.4,
+      0.4,
+      0.4829,
+      0.4,
+      0.6,
+      0.4,
+      0.4,
+      0.4,
+      0.5431,
+      0.4,
+      0.4,
+      0.4012,
+      0.4373,
+      0.4,
+      0.4028,
+      0.4731,
+      0.516,
+      0.4,
+      0.4259,
+      0.5253,
+      0.4422,
+      0.4,
+      0.4878,
+      0.6,
+      0.5303,
+      0.4486,
+      0.5354,
+      0.6,
+      0.4,
+      0.4473,
+      0.4,
+      0.4575,
+      0.5496,
+      0.5655,
+      0.5015,
+      0.6,
+      0.6
+     ],
+     "score": {
+      "top1": 0.66175,
+      "quality": 0.9535302593659942
+     }
+    },
+    {
+     "arm": "magnitude-50",
+     "prune_seconds": 0.009542171000020971,
+     "sparsity": 0.5,
+     "matrices": 51,
+     "pruned_weights": 27426816,
+     "dense": [
+      "features.0.0.weight",
+      "head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "features.7.0.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.7.1.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.5.0.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.1.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.2.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.3.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.4.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.5.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.3.0.attn.relative_position_bias_table",
+       1014
+      ],
+      [
+       "features.3.1.attn.relative_position_bias_table",
+       1014
+      ]
+     ],
+     "uncovered_weights": 23322,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.611875,
+      "quality": 0.881664265129683
+     }
+    },
+    {
+     "arm": "substill-2:4",
+     "prune_seconds": 23.92075314599998,
+     "sparsity": 0.5,
+     "matrices": 51,
+     "pruned_weights": 27426816,
+     "dense": [
+      "features.0.0.weight",
+      "head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "features.7.0.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.7.1.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.5.0.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.1.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.2.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.3.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.4.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.5.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.3.0.attn.relative_position_bias_table",
+       1014
+      ],
+      [
+       "features.3.1.attn.relative_position_bias_table",
+       1014
+      ]
+     ],
+     "uncovered_weights": 23322,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.561125,
+      "quality": 0.8085374639769453
+     }
+    },
+    {
+     "arm": "magnitude-2:4",
+     "prune_seconds": 0.01763082200000099,
+     "sparsity": 0.5,
+     "matrices": 51,
+     "pruned_weights": 27426816,
+     "dense": [
+      "features.0.0.weight",
+      "head.weight"
+     ],
+     "unseen": [],
+     "uncovered": [
+      [
+       "features.7.0.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.7.1.attn.relative_position_bias_table",
+       4056
+      ],
+      [
+       "features.5.0.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.1.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.2.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.3.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.4.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.5.5.attn.relative_position_bias_table",
+       2028
+      ],
+      [
+       "features.3.0.attn.relative_position_bias_table",
+       1014
+      ],
+      [
+       "features.3.1.attn.relative_position_bias_table",
+       1014
+      ]
+     ],
+     "uncovered_weights": 23322,
+     "targets": [
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5,
+      0.5
+     ],
+     "score": {
+      "top1": 0.417875,
+      "quality": 0.6021253602305476
+     }
+    }
+   ]
+  }
+ ],
+ "seconds": 324.50805195600003
+}

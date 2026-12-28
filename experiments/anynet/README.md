@@ -75,6 +75,62 @@ A row loses whole weights, so a matrix with a share of its own loses slightly fe
 share. `budget-50` removed 49.95% of DistilBERT's pruned weights and 49.7% of MobileNetV3-Small's, against 50.0%
 and 49.9% for `substill-50`. Each run records what it removed.
 
-## Results
+## Results (2026-12-27, commit 5a40caf)
 
-Pending.
+**One shot, no training** (quality kept; `matrices` is how many matrices `substill.prune`
+found and pruned, holding the share of all parameters shown):
+
+| Model | Matrices (share) | `substill-50` | `budget-50` | `magnitude-50` | `substill-2:4` | `magnitude-2:4` |
+|---|---:|---:|---:|---:|---:|---:|
+| ResNet-50 | 52 (91.7%) | **96.1%** | 97.4% | 55.4% | **84.7%** | 19.0% |
+| MobileNetV3-Large | 62 (76.1%) | **47.5%** | 9.0% | 0.1% | skipped | skipped |
+| EfficientNet-B0 | 80 (74.8%) | **67.7%** | 82.5% | 0.5% | skipped | skipped |
+| ConvNeXt-T | 57 (97.1%) | **97.3%** | 97.7% | 95.2% | skipped | skipped |
+| ViT-B/16 | 48 (98.1%) | **99.5%** | 99.5% | 95.2% | **97.7%** | 85.1% |
+| Swin-T | 51 (97.0%) | **94.4%** | 95.4% | 88.2% | **80.9%** | 60.2% |
+| DistilBERT-SST2 | 37 (64.3%) | **98.3%** | 100.6% | 96.1% | **100.6%** | 86.3% |
+| Mamba-790m | | pending | | | | |
+| OLMoE-1B-7B | 96 (97.0%) | **90.8%** | 93.6% | 87.2% | **78.1%** | 71.9% |
+
+The originals: top-1 70.3%, 62.2%, 66.2%, 71.6%, 69.8% and 69.4% on the 8,000 held-out
+ImageNetV2 images; DistilBERT 91.1% on SST-2 validation; OLMoE ARC-Easy 76.8%, HellaSwag 65.4%
+and WikiText-2 perplexity 7.78 (10.52 for `substill-50`, 9.98 for `budget-50`, 12.01 for
+`magnitude-50`). Depthwise convolutions have 9 or 25 inputs per row, which four does not
+divide, so 2:4 skipped those models. Every model's output head stayed dense, and the four
+CNNs' convolutional stems too. Nothing was left unreached except ConvNeXt-T's 18 layer-scale
+vectors, `(channels, 1, 1)` parameters that the run reported as matrices. Since then they are
+listed as uncovered parameters instead, and nothing pruned changes. The uncovered parameters are ViT's class
+token and position embeddings, Swin's relative position tables and OLMoE's routers.
+
+**Pruning while distilling**, 70% removed, 3,000 steps (quality kept):
+
+| Model | `gradual` | `oneshot-distill` |
+|---|---:|---:|
+| ViT-B/16 | 96.0% | 96.7% |
+| ResNet-50 | 93.4% | 94.6% |
+| DistilBERT-SST2 | 97.2% | 96.1% |
+| Qwen2.5-0.5B (`gradual` only) | 62.5% (perplexity 24.29) | |
+
+**Rules:**
+
+1. `substill-50` beats `magnitude-50` on every model: 8 of 8 so far, Mamba pending. By 2.1
+   points on ConvNeXt-T up to 47 on MobileNetV3-Large and 67 on EfficientNet-B0.
+2. `substill-2:4` beats `magnitude-2:4` on every model it ran on: 5 of 5 so far, Mamba pending.
+3. `budget-50` beats `substill-50` on more than half the models: 7 of 8. Passes. The loss is
+   MobileNetV3-Large (9.0% against 47.5%), as on MobileNetV3-Small in the checks before the
+   runs. ViT-B/16's win is 0.04 points, a tie.
+4. `gradual` beats `oneshot-distill` by more than one point on each of ViT-B/16, ResNet-50 and
+   DistilBERT-SST2: fails. DistilBERT passes (+1.1), but both vision models lose: ViT-B/16 by
+   0.7 points and ResNet-50 by 1.2. Both arms cut to 70% by step 1,800 of 3,000 (18 cuts) and
+   end at the same sparsity.
+5. Qwen2.5-0.5B in 65.0–69.6%: fails, at 62.5%. Everything but the benchmark accuracy matches
+   `experiments/refine`'s run on the same data order (`ref1-q05-a`, 68.4%). The per-matrix
+   shares agree to 5e-5, the 18 cuts land at the same steps and sparsities, the distillation
+   loss agrees to within 0.01 at every logged step, and the perplexity is slightly lower (24.29
+   against 24.37, inside refine's 24.3–24.5). ARC-Easy is 45.3% against 47.8% and HellaSwag
+   41.7% against 42.7%. Quality is accuracy above chance relative to the original's, and
+   Qwen2.5-0.5B is only 29.6 points above chance, so one point of accuracy is 3.4 points of
+   quality. The one known difference in the code is the refit guard of 9dcb0ff, which came
+   after refine's first runs and changes the starting cut slightly. The API reproduces the
+   recipe's mechanics and perplexity; the benchmark number did not reproduce within the range
+   set before the run.

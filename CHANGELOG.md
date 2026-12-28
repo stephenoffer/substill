@@ -11,7 +11,9 @@
   output head and a convolutional input stem stay dense by default. The report lists the
   matrices the calibration data never reached and the weights no supported layer holds. Tested
   on small MLP, CNN, LSTM, transformer-encoder, ViT, GPT-2, Llama, Mamba, Whisper and Mixtral
-  models.
+  models. On GPU, one shot at 50% with no training, it keeps more quality than magnitude
+  pruning of the same matrices on each of eight networks, for example ResNet-50 at 96.1% of
+  its top-1 against 55.4% ([experiments/anynet](experiments/anynet/README.md)).
 - `substill.compression.matrices`: each layer's weight as `(blocks, out, in)` matrices, and
   `watch` to see what each one multiplies. `register` adds a custom module whose weights go
   through `F.linear`, and `uncovered` lists the parameters nothing covers.
@@ -24,8 +26,8 @@
   signal each weight carries on the training batches; cut weights stay at zero, optimizer state
   included. With per-layer budgets, at 70% removed after 3,000 distillation steps, Qwen2.5-0.5B
   keeps 67.0% of its quality and Llama-3.2-1B 60.9% on average, against 58.6% and 56.2% for prune
-  once, then distill. On Gemma-3-1B, in one run each, the budget keeps 63.1% against 60.4% for
-  equal cuts ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
+  once, then distill. On Gemma-3-1B, over three orders of the training data, the budget keeps
+  62.4% against 59.2% for equal cuts on average ([guide](docs/guide.md#removing-more-a-budget-per-layer-cut-during-training)).
 - `LRDConfig.v_every`: update `V` every few steps and cache the student weights in between, so
   most steps skip rebuilding them. `V` still gets every step's exact gradient.
 - A comparison page, [docs/comparison.md](docs/comparison.md).
@@ -58,6 +60,10 @@
   matrix at a time. Before, it held a float32 saliency for every pruned weight at once, about
   26 GB for OLMoE-1B-7B. `layer_sparsities` takes any iterable, and an empty one raises
   `ValueError` instead of `ZeroDivisionError`.
+- A three-dimensional parameter with one input column, such as ConvNeXt's `(channels, 1, 1)`
+  layer scale, is no longer taken for a stack of matrices. `substill.prune` had reported
+  ConvNeXt-T's 18 layer scales as unseen matrices; they are now listed as uncovered parameters.
+  Nothing pruned changes.
 
 - `kd="distillm_skl"` and `kd="distillm_srkl"` give DistiLLM's skew KL and skew reverse KL.
   `kd="skew_kl"` stays `KL(p_s || 0.1 p_t + 0.9 p_s)`, which is neither and is bounded by 0.105

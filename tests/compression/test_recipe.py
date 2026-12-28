@@ -385,6 +385,14 @@ def test_a_stack_used_any_other_way_is_left_alone_and_reported():
     assert report.unseen == ["up"] and torch.equal(model.up, before)
 
 
+def test_a_scale_shaped_like_a_stack_is_not_a_matrix():
+    torchvision = pytest.importorskip("torchvision")
+    model = torchvision.models.convnext_tiny().eval()  # each block: (C, 1, 1) layer_scale
+    report = prune(model, [torch.randn(2, 3, 64, 64)], 0.5)
+    assert report.unseen == []
+    assert {"features.1.0.layer_scale", "features.7.2.layer_scale"} <= dict(report.uncovered).keys()
+
+
 def test_hugging_face_experts_are_pruned():
     transformers = pytest.importorskip("transformers")
     config = transformers.MixtralConfig(
