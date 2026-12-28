@@ -207,6 +207,32 @@ MLPs on one L4 GPU, against 2. The defaults are the measured setting (`initial="
 and every arm's numbers are in
 [`experiments/exchange`](https://github.com/stephenoffer/substill/tree/main/experiments/exchange).
 
+### Refitting on the narrowed network (language models)
+
+The energy refit fits each down-projection on the original model's activations, one layer at a
+time. Once earlier layers are narrowed, a kept unit sees different inputs. `refit="paired"`
+keeps the same units but refits each block's down-projection in turn on the narrowed network's
+own activations, toward mostly what the original MLP would write there, plus some of what it
+wrote on the original inputs and some of the drift the block receives:
+
+```python
+report = substill.shrink_mlps(model, calibration_batches, keep=0.5, refit="paired")
+```
+
+With every MLP of Qwen2.5-0.5B, Llama-3.2-1B, Qwen2.5-1.5B and SmolLM2-1.7B at 75% or 50% of
+its units, and no training, it gave lower WikiText-2 perplexity than the energy refit in 7 of
+the 8 cases (the eighth level) and 3.5% lower on geometric mean. The gain grows with the cut:
+1.7–1.8% at 75%, and 5.5–8.3% at half width on three of the four models. One run per case,
+calibrated on 128 C4 windows of 2,048 tokens; the experiment is in
+[`experiments/paired`](https://github.com/stephenoffer/substill/tree/main/experiments/paired).
+
+It works on decoders whose blocks add the MLP's write to the residual stream unscaled (Llama,
+Qwen2, SmolLM2), with `select="energy"`; it checks both, and that replaying the blocks
+reproduces the model's forward pass, before changing anything. It holds every calibration
+batch's hidden states twice, and took 9–52 seconds on one L40S for these models. Whether its
+lead survives distillation is being measured, so the default stays the energy refit.
+`substill.refit_paired_writer` is the solver, for other block layouts.
+
 
 ## Any network: prune, then prune while distilling
 

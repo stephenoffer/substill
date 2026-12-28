@@ -50,6 +50,9 @@ autodoc_typehints = "description"
 autodoc_member_order = "bysource"
 napoleon_google_docstring = True
 napoleon_numpy_docstring = True
+# A dataclass's "Attributes:" section as a field list: autodoc already documents its fields,
+# and a second description of each would be a duplicate-object warning.
+napoleon_use_ivar = True
 # Heavy runtime deps are mocked so the site builds without a GPU stack when needed.
 autodoc_mock_imports = ["transformers", "datasets", "omegaconf", "torchvision"]
 
