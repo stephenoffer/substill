@@ -74,6 +74,38 @@ def test_absorb_at_full_width_reproduces_teacher(tiny):
     assert torch.allclose(a, b, atol=1e-4), (a - b).abs().max()
 
 
+def test_student_keeps_the_teachers_attention_scaling_and_token_ids():
+    """The student starts from the teacher's config, so a teacher that scales attention by
+    layer depth is still reproduced at full width, and generate() stops on its eos id."""
+    from transformers import GPT2Config, GPT2LMHeadModel
+
+    torch.manual_seed(0)
+    cfg = GPT2Config(
+        vocab_size=64,
+        n_positions=32,
+        n_embd=24,
+        n_layer=2,
+        n_head=4,
+        n_inner=48,
+        scale_attn_by_inverse_layer_idx=True,
+        bos_token_id=7,
+        eos_token_id=7,
+    )
+    teacher = GPT2LMHeadModel(cfg).eval()
+    for blk in teacher.transformer.h:  # peaked attention, so its scale shows in the logits
+        blk.attn.c_attn.weight.data.normal_(0.0, 0.5)
+    calib = [{"input_ids": torch.randint(0, 60, (2, 16))}]
+    ffn = [_ffn_basis(teacher, i, calib, 48, "cpu") for i in range(2)]
+    student = build_narrow_gpt2(teacher, 24, 48)
+    absorb_gpt2(teacher, student, torch.eye(24), ffn)
+    assert student.config.scale_attn_by_inverse_layer_idx
+    assert student.config.eos_token_id == 7
+    ids = calib[0]["input_ids"]
+    with torch.no_grad():
+        a, b = teacher(input_ids=ids).logits, student.eval()(input_ids=ids).logits
+    assert torch.allclose(a, b, atol=1e-4), (a - b).abs().max()
+
+
 @pytest.mark.parametrize("method", ["identity", "select", "select_gn", "pca", "gn"])
 def test_residual_basis_orthonormal(tiny, method):
     model, calib = tiny

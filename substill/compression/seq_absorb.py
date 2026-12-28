@@ -89,7 +89,7 @@ Four findings worth keeping, all counter to the intuition that motivated this:
    coordinate system*, so the student's layers compose the way the teacher's do. That
    is exactly the property a layerwise refit trades away.
 
-Everything here is an *initialization*: the output is a stock ``GPT2LMHeadModel``
+Everything here is an *initialization*: the output is a model of the teacher's class
 with plain ``nn.Linear``/``Conv1D`` weights and zero inference overhead. The module
 is retained because these are reproducible negative results with a working harness,
 not because the mechanism is recommended. ``scripts/analysis/bench.py`` regenerates the table;
@@ -112,6 +112,7 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from ..util.device import accum_device, resolve_device
+from ..util.hf import student_like
 from .llama_absorb import calib_forward
 
 BasisMethod = Literal["identity", "random_sel", "select", "select_gn", "pca", "gn"]
@@ -378,10 +379,13 @@ def gamma_fold_gpt2(teacher: nn.Module) -> nn.Module:
 def build_narrow_gpt2(
     teacher: nn.Module, k: int, inner: int, *, n_head: int | None = None, n_layer: int | None = None
 ):
-    """Build a stock narrow ``GPT2LMHeadModel``.
+    """Build an empty narrow model of the teacher's class.
 
     Has residual width ``k``, FFN width ``inner``, and optionally fewer layers
-    than the teacher.
+    than the teacher. The config starts from the teacher's, so what is not a width carries
+    over: the bos/eos/pad ids, the attention scaling options, the norm epsilon, the
+    activation and the position count. Dropout is off and ``lm_head`` is tied to ``wte``,
+    which the absorption fills.
 
     By default the student keeps the teacher's head width, ``k // head_dim`` heads, when
     ``k`` is a multiple of it: an absorbed head is then one whole teacher head, with the
@@ -390,8 +394,6 @@ def build_narrow_gpt2(
     teacher's, so each one's softmax mixes parts of several teacher heads, and a warning
     says so.
     """
-    from transformers import GPT2Config, GPT2LMHeadModel
-
     t = teacher.config
     if n_head is None:
         head_dim = int(t.n_embd) // int(t.n_head)
@@ -408,20 +410,17 @@ def build_narrow_gpt2(
                 RuntimeWarning,
                 stacklevel=2,
             )
-    cfg = GPT2Config(
-        vocab_size=int(t.vocab_size),
-        n_positions=int(getattr(t, "n_positions", 1024)),
+    return student_like(
+        teacher,
         n_embd=int(k),
         n_layer=int(n_layer or t.n_layer),
         n_head=int(n_head),
         n_inner=int(inner),
-        activation_function=getattr(t, "activation_function", "gelu_new"),
         resid_pdrop=0.0,
         embd_pdrop=0.0,
         attn_pdrop=0.0,
-        layer_norm_epsilon=float(getattr(t, "layer_norm_epsilon", 1e-5)),
+        tie_word_embeddings=True,
     )
-    return GPT2LMHeadModel(cfg)
 
 
 @torch.no_grad()

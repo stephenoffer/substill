@@ -122,7 +122,9 @@
   14 ms less GPU time per step at Llama-160M on an L4.
 - LRD's default learning rate is 3e-4 (was 1e-3), for about 10% lower perplexity.
 - A student has its teacher's class and keeps every setting that isn't a size. A Mistral teacher
-  gives a `MistralForCausalLM`; it used to give a `LlamaForCausalLM`.
+  gives a `MistralForCausalLM`; it used to give a `LlamaForCausalLM`. `build_narrow_gpt2` keeps
+  a GPT-2 teacher's attention scaling and bos/eos/pad ids, so full-width absorption reproduces
+  a teacher that scales attention by layer depth.
 - `device=None` is the default everywhere and means "where the model already is". A model
   dispatched with `device_map` is never moved.
 - LRD needs less GPU memory with a bf16 teacher, so students above 1B parameters fit on one GPU.
