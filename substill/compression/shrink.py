@@ -8,6 +8,7 @@ depends on the model's kind (:func:`substill.kinds.model_kind`) unless ``select`
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -39,7 +40,7 @@ class ShrunkMLPs:
         kind: The model's kind, as given or as :func:`~substill.kinds.model_kind` guessed it.
         select: How units were chosen: ``"energy"``, ``"obs"`` or ``"swaps"``.
         widths: Each narrowed MLP's name and its width before and after.
-        unseen: MLPs the calibration batches never reached, left as they were.
+        unseen: MLPs with no unmasked calibration rows, left as they were.
     """
 
     kind: Kind | None
@@ -110,10 +111,13 @@ def shrink_mlps(
         raise ValueError(f"keep must be in (0, 1], got {keep}")
     if kind is not None and kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
-    if not ridge > 0:
-        raise ValueError(f"ridge must be positive, got {ridge}")
+    if not math.isfinite(ridge) or ridge <= 0:
+        raise ValueError(f"ridge must be positive and finite, got {ridge}")
+    if not math.isfinite(gram_gb) or gram_gb <= 0:
+        raise ValueError("gram_gb must be positive and finite")
     kind = model_kind(model) if kind is None else kind
-    select = select or SELECT.get(kind, "energy")
+    if select is None:
+        select = SELECT.get(kind, "energy")
     if select not in ("energy", "obs", "swaps"):
         raise ValueError(f"select must be 'energy', 'obs' or 'swaps', got {select!r}")
     mlps = {
@@ -136,7 +140,13 @@ def shrink_mlps(
     mask = None
 
     def real(_, a):
-        return a[mask] if mask is not None and a.shape[:-1] == mask.shape else a
+        if mask is None:
+            return a
+        if a.shape[:-1] == mask.shape:
+            return a[mask.to(a.device)]
+        if a.ndim == 2 and mask.ndim == 2 and a.shape[0] == mask.numel():
+            return a[mask.reshape(-1).to(a.device)]
+        return a
 
     fits, unseen = {}, []
     for group in groups:
@@ -146,11 +156,11 @@ def shrink_mlps(
                 m_ = attention_mask_of(batch)
                 mask = None if m_ is None else m_.bool()
                 forward(model, batch)
-        for name, gram in zip(group, rec.gram, strict=True):
+        for name, gram, rows in zip(group, rec.gram, rec.count, strict=True):
             w = _writer(mlps[name]).weight
             n = w.shape[1]
-            k = min(n, max(ROUND, round(keep * n / ROUND) * ROUND))
-            if gram is None:
+            k = n if keep == 1 else min(n, max(ROUND, round(keep * n / ROUND) * ROUND))
+            if gram is None or not rows:
                 unseen.append(name)
             elif k < n and select == "energy":
                 units = energy_units(gram, w, k)
@@ -160,13 +170,13 @@ def shrink_mlps(
                 one_shot = {"initial": "obs", "rounds": 0} if select == "obs" else {}
                 fit = exchange_units(gram, w, k, ridge=ridge, **one_shot)
                 fits[name] = fit.units, fit.writer
-        del rec
+        del rec, gram
     widths = {}
     for name, (units, writer) in fits.items():
         widths[name] = _writer(mlps[name]).in_features, len(units)
         narrow_mlp(mlps[name], units, writer_weight=writer)
     config = getattr(model, "config", None)
     after = {_writer(m).in_features for m in mlps.values()}
-    if isinstance(getattr(config, "intermediate_size", None), int) and len(after) == 1:
+    if fits and isinstance(getattr(config, "intermediate_size", None), int) and len(after) == 1:
         config.intermediate_size = after.pop()
     return ShrunkMLPs(kind, select, widths, tuple(unseen))

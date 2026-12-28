@@ -16,6 +16,7 @@ gave 12x lower action error to the full policy than keeping the columns, before 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Sequence
 
 import torch
@@ -57,16 +58,22 @@ class GramRecorder:
             a = a if self.select is None else self.select(module, a)
             a = a.reshape(-1, a.shape[-1])
             a = a if a.dtype == torch.float64 else a.float()  # at least fp32
-            g = (a.T @ a).to(accum_device(a.device), torch.float64)  # Apple GPU: sum on CPU
+            with torch.autocast(device_type=a.device.type, enabled=False):
+                g = (a.T @ a).to(accum_device(a.device), torch.float64)
             self.gram[i] = g if self.gram[i] is None else self.gram[i] + g
             self.count[i] += len(a)
 
         return hook
 
     def __enter__(self) -> GramRecorder:
-        self._handles = [
-            w.register_forward_pre_hook(self._hook(i)) for i, w in enumerate(self.writers)
-        ]
+        if self._handles:
+            raise RuntimeError("this GramRecorder is already recording")
+        try:
+            for i, w in enumerate(self.writers):
+                self._handles.append(w.register_forward_pre_hook(self._hook(i)))
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *exc) -> None:
@@ -90,10 +97,19 @@ def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
     Raises:
         ValueError: If ``keep`` is out of range or ``gram`` doesn't match ``writer``.
     """
-    if not 0 < keep <= writer.shape[1] or gram.shape != (writer.shape[1],) * 2:
+    _check_writer(writer)
+    if (
+        type(keep) is not int
+        or not 0 < keep <= writer.shape[1]
+        or gram.shape != (writer.shape[1],) * 2
+    ):
         raise ValueError("keep must be in [1, width] and gram must be width x width")
-    score = gram.diagonal() * writer.to(gram.device, torch.float64).square().sum(0)
-    return score.topk(keep).indices.sort().values
+    device = accum_device(gram.device)
+    diag = gram.diagonal().to(device, torch.float64)
+    score = diag * writer.to(device, torch.float64).square().sum(0)
+    if not score.isfinite().all() or (diag < 0).any():
+        raise ValueError("expected finite scores and a nonnegative Gram diagonal")
+    return score.topk(keep).indices.sort().values.to(gram.device)
 
 
 @torch.no_grad()
@@ -105,7 +121,8 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
         writer: The original down-projection weight, ``(out, n)``.
         units: Indices of the kept units, from :func:`energy_units`.
         ridge: Pull toward the kept columns, relative to the mean diagonal of the kept
-            units' Gram block.
+            units' Gram block. Zero uses the minimum-change least-squares solution,
+            including for duplicate activations.
 
     Returns:
         An ``(out, len(units))`` weight in the writer's dtype and device. When the kept units
@@ -116,29 +133,51 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
         ValueError: If ``ridge`` is negative, ``units`` is not a valid selection, or ``gram``
             does not match ``writer`` or is not finite.
     """
-    if ridge < 0:
-        raise ValueError("ridge must be non-negative")
+    if not math.isfinite(ridge) or ridge < 0:
+        raise ValueError("ridge must be non-negative and finite")
+    _check_writer(writer)
     n = writer.shape[1]
     if gram.shape != (n, n):
         raise ValueError(f"gram must be {(n, n)} to match the writer, got {tuple(gram.shape)}")
     _check_units(units, n)
-    g = gram.double()
+    g = gram.to(accum_device(gram.device), torch.float64)
     if not torch.isfinite(g).all():
         raise ValueError("gram must be finite")
-    S = units.to(g.device)
+    S = units.to(g.device, torch.long)
     W = writer.to(g.device, torch.float64)
     G = g[S][:, S]
     if not G.diagonal().any():  # no kept unit ever fired: the prior is the only answer
-        return writer[:, units.to(writer.device)].detach().clone()
+        return writer[:, S.to(writer.device)].detach().clone()
     lam = ridge * G.diagonal().mean()
-    rhs = g[S] @ W.T + lam * W[:, S].T
-    eye = torch.eye(len(S), dtype=g.dtype, device=g.device)
-    return torch.linalg.solve(G + lam * eye, rhs).T.to(writer.dtype).to(writer.device)
+    target = g[S] @ W.T
+    prior = W[:, S].T
+    if ridge == 0:
+        # Preserve the prior on the null space. Using pinv on the target alone
+        # would erase unobserved directions even when keeping every unit.
+        solution = prior + torch.linalg.pinv(G, hermitian=True) @ (target - G @ prior)
+    else:
+        G.diagonal().add_(lam)
+        solution = torch.linalg.solve(G, target + lam * prior)
+    result = solution.T.to(writer)
+    if not result.isfinite().all():
+        raise ValueError("nonfinite fit at writer precision")
+    return result
+
+
+def _check_writer(writer: Tensor) -> None:
+    if writer.ndim != 2 or not writer.numel() or not writer.is_floating_point():
+        raise ValueError("writer must be a nonempty floating point matrix")
+    if not writer.isfinite().all():
+        raise ValueError("writer must be finite")
 
 
 def _check_units(units: Tensor, width: int) -> None:
     """Raise unless ``units`` is a nonempty 1-D integer tensor of distinct indices in range."""
-    if units.dim() != 1 or not units.numel() or units.is_floating_point() or units.is_complex():
+    if (
+        units.dim() != 1
+        or not units.numel()
+        or units.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64)
+    ):
         raise ValueError(f"units must be a nonempty 1-D integer tensor, got {tuple(units.shape)}")
     if int(units.min()) < 0 or int(units.max()) >= width:
         raise ValueError(
@@ -205,7 +244,7 @@ def narrow_mlp(mlp: nn.Module, units: Tensor, writer_weight: Tensor | None = Non
     old = getattr(mlp, out_name)
     width = old.in_features
     _check_units(units, width)
-    ix = units.to(old.weight.device)
+    ix = units.to(old.weight.device, torch.long)
     if writer_weight is not None and writer_weight.shape != (old.out_features, len(ix)):
         raise ValueError(
             f"writer_weight must be {(old.out_features, len(ix))}, got {tuple(writer_weight.shape)}"

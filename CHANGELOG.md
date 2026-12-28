@@ -133,6 +133,16 @@
 
 ### Fixed
 
+- MLP narrowing, from an outside review: `shrink_mlps(keep=1.0)` no longer rounds a width that
+  is not a multiple of 32 down, and leaves `config.intermediate_size` alone when nothing
+  narrows; an MLP whose calibration rows were all padding is reported unseen instead of narrowed
+  at random; padding is left out of the Grams when the MLP sees flattened `(tokens, features)`
+  rows; `narrow_mlp` and `refit_writer` reject boolean and `uint8` masks and take `int8`/`int16`
+  indices without overflow on fused `gate_up_proj`; `refit_writer(ridge=0)` solves when kept units
+  duplicate each other; `GramRecorder` refuses re-entry, removes its hooks if registration fails,
+  and keeps the Gram in float32 or better under autocast; `energy_units` and `refit_writer`
+  reject a nonfinite writer; `shrink_mlps` and `prune_while_distilling` reject nonfinite or
+  negative `ridge`, `gram_gb`, `lr` and `start_gap` before any calibration.
 - `StiefelAdam` divided its momentum by the fourth root of the second moment instead of the
   square root, so its step grew with the square root of the gradient's scale.
 - `SVDAnalyzer(noise_model="mp")` estimated the noise level from the lower half's median over the

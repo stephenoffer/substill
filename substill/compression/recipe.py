@@ -443,7 +443,8 @@ def prune_while_distilling(
 
     Raises:
         ValueError: If ``kind`` is not one of :data:`~substill.kinds.KINDS`, or ``lr`` is not
-            given for a model whose kind has no measured rate.
+            given for a model whose kind has no measured rate, or a schedule value is
+            negative or nonfinite.
     """
     if kind is not None and kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
@@ -457,6 +458,10 @@ def prune_while_distilling(
         lr = LEARNING_RATES[kind]
     if start_gap is None:
         start_gap = START_GAPS.get(kind, START_GAP)
+    if not math.isfinite(lr) or lr < 0:
+        raise ValueError("lr must be finite and nonnegative")
+    if not math.isfinite(start_gap) or start_gap < 0:
+        raise ValueError("start_gap must be finite and nonnegative")
     forward = forward or run
     memo: dict = {}
     student = copy.deepcopy(model, memo)

@@ -140,3 +140,42 @@ def test_invalid():
     with pytest.raises(ValueError, match="no MLP"):
         shrink_mlps(nn.Linear(3, 3), [torch.randn(2, 3)])
     assert model.config.intermediate_size == 128  # nothing changed
+
+
+def test_keep_everything_does_not_round_away_units():
+    m = Block(8, 80)
+    old = m.fc1, m.fc2
+    r = shrink_mlps(m, [torch.randn(40, 8)], keep=1.0)
+    assert r.widths == {}
+    assert (m.fc1, m.fc2) == old
+
+
+@pytest.mark.parametrize("select", ["energy", "swaps"])
+def test_all_padding_does_not_choose_an_arbitrary_subset(select):
+    m = Block(8, 64)
+    x = torch.randn(2, 5, 8)
+    batch = {"x": x, "attention_mask": torch.zeros(2, 5)}
+    report = shrink_mlps(m, [batch], select=select, forward=lambda m, b: m(b["x"]))
+    assert report.unseen == ("",) and not report.widths and m.fc1.out_features == 64
+
+
+def test_flattened_tokens_respect_padding():
+    m = Block(8, 64)
+    expected = copy.deepcopy(m)
+    x = torch.randn(2, 7, 8)
+    x[:, 5:] *= 1000
+    batch = {"x": x, "attention_mask": torch.arange(7).expand(2, -1) < 5}
+    shrink_mlps(m, [batch], forward=lambda m, b: m(b["x"].flatten(0, 1)))
+    shrink_mlps(expected, [x[:, :5].reshape(-1, 8)])
+    same_weights(m, expected)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"gram_gb": 0}, {"gram_gb": float("nan")}, {"ridge": float("inf")}, {"select": ""}]
+)
+def test_invalid_controls_fail_before_calibration(bad):
+    def unexpected(model, batch):
+        pytest.fail("invalid controls must fail before calibration")
+
+    with pytest.raises(ValueError):
+        shrink_mlps(Block(8, 96), [torch.randn(8, 8)], forward=unexpected, **bad)

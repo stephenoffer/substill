@@ -180,3 +180,84 @@ def test_a_narrowed_phi3_round_trips_through_save_pretrained(tmp_path):
     back = transformers.AutoModelForCausalLM.from_pretrained(tmp_path).eval()
     with torch.no_grad():
         assert torch.equal(model(x).logits, back(x).logits)
+
+
+# From the paired-refit review (d5811280): each failed on the code before it.
+
+
+@pytest.mark.parametrize("ridge", [float("nan"), float("inf"), -1.0])
+def test_invalid_ridge(ridge):
+    with pytest.raises(ValueError, match="ridge"):
+        refit_writer(torch.eye(2), torch.eye(2), torch.arange(2), ridge)
+
+
+def test_zero_ridge_preserves_the_unobserved_component():
+    # Two duplicate inputs make the kept block singular; ridge 0 must still solve, keeping the
+    # prior where the data say nothing.
+    x = torch.tensor([[1.0, 1.0, 2.0]], dtype=torch.double)
+    w = torch.tensor([[2.0, 4.0, 3.0]], dtype=torch.double)
+    gram = x.T @ x
+    fit = refit_writer(gram, w, torch.arange(2), 0)
+    torch.testing.assert_close(fit, torch.tensor([[5.0, 7.0]], dtype=w.dtype))
+    torch.testing.assert_close(refit_writer(gram, w, torch.arange(3), 0), w)
+
+
+@pytest.mark.parametrize("dtype", [torch.bool, torch.uint8])
+def test_masks_rejected_before_mutation(dtype):
+    m = nn.Module()
+    m.fc1, m.fc2 = nn.Linear(4, 2), nn.Linear(2, 4)
+    old = m.fc1
+    units = torch.tensor([1, 0], dtype=dtype)
+    with pytest.raises(ValueError):
+        narrow_mlp(m, units)
+    assert m.fc1 is old
+    with pytest.raises(ValueError):
+        refit_writer(torch.eye(2), m.fc2.weight, units)
+
+
+@pytest.mark.parametrize("dtype", [torch.int8, torch.int16, torch.int32, torch.long])
+def test_signed_indices_do_not_overflow_on_fused_projection(dtype):
+    m = nn.Module()
+    m.gate_up_proj, m.down_proj = nn.Linear(2, 260), nn.Linear(130, 2)
+    units = torch.tensor([5, 0], dtype=dtype)
+    original = m.gate_up_proj.weight
+    w = refit_writer(torch.eye(130), m.down_proj.weight, units)
+    narrow_mlp(m, units, w)
+    torch.testing.assert_close(m.gate_up_proj.weight, original[[5, 0, 135, 130]])
+
+
+def test_recorder_reentry_and_failed_registration_do_not_leak():
+    m = nn.Linear(2, 3)
+    rec = GramRecorder([m])
+    with rec:
+        with pytest.raises(RuntimeError), rec:
+            pass
+        m(torch.ones(4, 2))
+    with rec:
+        m(torch.ones(3, 2))
+    m(torch.ones(10, 2))
+    assert rec.count == [7]
+    broken = GramRecorder([m, None])
+    with pytest.raises(AttributeError), broken:
+        pass
+    m(torch.ones(2, 2))
+    assert broken.count == [0, 0]
+
+
+def test_recorder_keeps_float_products_under_autocast():
+    layer = nn.Linear(5, 2)
+    x = torch.randn(27, 5, generator=torch.Generator().manual_seed(71))
+    with GramRecorder([layer]) as rec, torch.autocast("cpu", dtype=torch.bfloat16):
+        layer(x)
+    torch.testing.assert_close(rec.gram[0], (x.T @ x).double(), rtol=0, atol=0)
+
+
+def test_refuse_nonfinite_writer_or_energy():
+    w = torch.eye(2)
+    w[0, 0] = torch.nan
+    with pytest.raises(ValueError, match="finite"):
+        energy_units(torch.eye(2), w, 1)
+    with pytest.raises(ValueError, match="finite"):
+        refit_writer(torch.eye(2), w, torch.arange(1))
+    with pytest.raises(ValueError, match="finite"):
+        energy_units(w, torch.eye(2), 1)

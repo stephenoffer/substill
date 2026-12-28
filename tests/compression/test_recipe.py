@@ -449,3 +449,11 @@ def test_hugging_face_experts_are_pruned():
 
 def test_top_level_names():
     assert substill.prune is prune and substill.prune_while_distilling is prune_while_distilling
+
+
+@pytest.mark.parametrize("key", ["lr", "start_gap"])
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf")])
+def test_invalid_distillation_schedule_fails_before_calibration(key, bad):
+    model, calib = CASES["cnn"]()
+    with pytest.raises(ValueError, match=key):
+        prune_while_distilling(model, calib, calib, 0.6, steps=6, **{key: bad})
