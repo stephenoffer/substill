@@ -35,6 +35,12 @@
 - The junk survey covers 23 models: Gemma-2-9B, Gemma-3-1B, Phi-4-mini, the mixture-of-experts
   OLMoE-1B-7B and Qwen1.5-MoE-A2.7B, Swin-B, DeiT-B and CLIP ViT-B/16 join the original 15.
   Single-weight pruning reaches every expert. Gemma windows start with BOS, as Gemma expects.
+- `exchange_units` and `NeuronSelection`: choose an MLP's units by the error left after the
+  refit rather than by each unit's energy, then refit. Halving every MLP of SmolVLA with no
+  training, its actions end 30% closer to the full policy's on held-out frames (mean squared
+  difference 0.022 against 0.032); five vision models keep 0.4 points more ImageNet top-1 on
+  average. From an outside review's patch, measured at the survey's scale in
+  `experiments/exchange`.
 - MLP narrowing for transformers with gated or `fc1`/`fc2` MLPs: `GramRecorder`, `energy_units`,
   `refit_writer`, `narrow_mlp`.
 - `substill.experimental`, for tools that may change in any release: shared-query attention routes

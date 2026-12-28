@@ -17,6 +17,9 @@
 #   vlaenv      CUDA venv with the VLA dependency set
 #   vla         SmolVLA width compression and recovery, validated offline (plan item 5, GPU)
 #   vla-sweep   SmolVLA MLP narrowing at several widths, no training (GPU)
+#   vla-select  SmolVLA halved with each unit selection (energy, obs, swaps), no training (GPU)
+#   vla-select-extra  the same for obs and swaps at ridge 0.01
+#   vla-select-confirm  energy, swaps and obs at ridge 0.01, calibrated on the other frames
 #   gpuenv      CUDA venv for permanence
 #   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU);
 #               permanence:<seeds>:<parts> runs a subset, e.g. permanence:1:a or permanence:0:a,b
@@ -189,6 +192,9 @@ for stage in "$@"; do
         vla:*) need_ffmpeg && vla_run "$HERE/vla_compress.py" ${stage#vla:} ;;  # e.g. vla:single
         vla-diagnose) need_ffmpeg && vla_run "$HERE/vla_compress.py" diagnose ;;
         vla-sweep) need_ffmpeg && vla_run "$HERE/vla_compress.py" sweep ;;
+        vla-select) need_ffmpeg && vla_run "$HERE/vla_compress.py" select ;;
+        vla-select-extra) need_ffmpeg && vla_run "$HERE/vla_compress.py" select-extra ;;
+        vla-select-confirm) need_ffmpeg && vla_run "$HERE/vla_compress.py" select-confirm ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
             # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager

@@ -1,0 +1,116 @@
+{
+ "model": "vit_base_patch16_224.augreg2_in21k_ft_in1k",
+ "args": {
+  "out": "/mnt/local_storage/hf/junk-exch2-vitb.json",
+  "family": "vision",
+  "model": "vit_base_patch16_224.augreg2_in21k_ft_in1k",
+  "keep": [
+   0.75,
+   0.5
+  ],
+  "arms": [
+   "obs:0.01",
+   "swaps:0.01"
+  ],
+  "seq": 2048,
+  "calib": null,
+  "ppl_windows": 64,
+  "mc": 1000
+ },
+ "parameters": 86567656,
+ "device": "NVIDIA L4",
+ "old_symmetry_check_fails": 0,
+ "base": {
+  "top1": 0.755875
+ },
+ "runs": [
+  {
+   "arm": "obs:0.01",
+   "keep": 0.75,
+   "widths": [
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304
+   ],
+   "parameters": 72402664,
+   "fit_seconds": 4.811531955999953,
+   "top1": 0.737
+  },
+  {
+   "arm": "swaps:0.01",
+   "keep": 0.75,
+   "widths": [
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304,
+    2304
+   ],
+   "parameters": 72402664,
+   "fit_seconds": 12.360358227000006,
+   "top1": 0.738125
+  },
+  {
+   "arm": "obs:0.01",
+   "keep": 0.5,
+   "widths": [
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536
+   ],
+   "parameters": 58237672,
+   "fit_seconds": 4.32092687100004,
+   "top1": 0.67025
+  },
+  {
+   "arm": "swaps:0.01",
+   "keep": 0.5,
+   "widths": [
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536,
+    1536
+   ],
+   "parameters": 58237672,
+   "fit_seconds": 8.75148145199995,
+   "top1": 0.6735
+  }
+ ],
+ "after_restore": {
+  "top1": 0.755875
+ },
+ "seconds": 310.0705135349999
+}

@@ -63,6 +63,7 @@ from .autodetect import (
 )
 from .builders import build_student
 from .compression.absorbed_init import absorbed_linear_init
+from .compression.exchange import NeuronSelection, exchange_units
 from .compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
 from .compression.quantization import QuantizationReport, qad_finetune, quantize_student
 from .compression.recipe import Distilled, Pruned, prune, prune_while_distilling
@@ -135,6 +136,8 @@ __all__ = [
     # --- MLP width: energy-ranked narrowing with a refitted down-projection (LLMs, VLAs) ---
     "GramRecorder",
     "energy_units",
+    "NeuronSelection",
+    "exchange_units",
     "refit_writer",
     "narrow_mlp",
     # --- Training guards ---

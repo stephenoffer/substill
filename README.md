@@ -173,6 +173,8 @@ model.config.intermediate_size = mlps[0].down_proj.in_features  # save_pretraine
 
 Then train the smaller model to copy the original. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`).
 
+For a robot policy or a vision model, `substill.exchange_units` picks the units by the error left after the refit instead, and returns the refitted weights with them. On SmolVLA, before any training, that leaves 30% less action error than the ranking above ([guide](https://stephenoffer.github.io/substill/guide.html#choosing-units-by-the-error-after-the-refit-vision-models-robot-policies)).
+
 ## How it works
 
 The small model is the big one restricted to a subspace: every weight becomes `Vᵀ W V`, the teacher's own matrix seen through fewer coordinates. SVD-based methods choose `V` once, with a fixed rule. Substill trains `V` against the distillation loss through the whole network, along with a free correction to each weight. We call this Learned Restriction Distillation (LRD).

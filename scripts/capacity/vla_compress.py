@@ -36,6 +36,7 @@ from smolvla_probe import load
 from text_kd import save
 from torch import nn
 
+from substill.compression.exchange import exchange_units
 from substill.compression.mlp_width import (
     GramRecorder,
     energy_units,
@@ -187,7 +188,13 @@ def remove_dead(m):
 
 @torch.no_grad()
 def calibrate(m, obs, keep_fraction=0.5, ridge=0.01):
-    """Energy-ranked units and refitted writers for every MLP, from one pass of teacher activations.
+    """Energy-ranked units and refitted writers for every MLP, from one calibration pass."""
+    return choose(*record_grams(m, obs), keep_fraction, ridge)
+
+
+@torch.no_grad()
+def record_grams(m, obs):
+    """Each MLP's (name, writer) and its input Gram matrix, from one pass of teacher activations.
 
     Text-layer statistics count only real (unpadded) prefix positions.
     """
@@ -213,10 +220,30 @@ def calibrate(m, obs, keep_fraction=0.5, ridge=0.01):
             )
             mask["pad"] = None
             trajectory(m, (pad, kv, noise_for(part, 7)))
+    return [(n, w) for (n, _, _), w in zip(sites, writers, strict=True)], rec.gram
+
+
+@torch.no_grad()
+def choose(writers, grams, keep_fraction, ridge, select="energy"):
+    """Kept units and refitted writers for every MLP.
+
+    ``select``: ``energy`` ranks units by output energy and refits with ``refit_writer``;
+    ``obs`` ranks them by the cost of deleting each with the rest free to compensate
+    (``exchange_units`` on the shrunk Gram) and refits jointly; ``swaps`` adds three rounds
+    of exchanges after ``obs``.
+    """
     keep, fits = {}, {}
-    for (name, _, _), w, g in zip(sites, writers, rec.gram, strict=True):
-        units = energy_units(g, w.weight, round(keep_fraction * w.in_features))
-        keep[name], fits[name] = units, refit_writer(g, w.weight, units, ridge)
+    for (name, w), g in zip(writers, grams, strict=True):
+        k = round(keep_fraction * w.in_features)
+        if select == "energy":
+            units = energy_units(g, w.weight, k)
+            keep[name], fits[name] = units, refit_writer(g, w.weight, units, ridge)
+            continue
+        rounds = {"obs": 0, "swaps": 3}[select]
+        r = exchange_units(
+            g, w.weight, k, initial="obs", damping="shrinkage", ridge=ridge, rounds=rounds
+        )
+        keep[name], fits[name] = r.units, r.writer
     return keep, fits
 
 
@@ -444,7 +471,13 @@ def main(arms):
         )
         save(NEXT / "vla.json", record)
 
-    keep, fits = calibrate(remove_dead(load_policy()), train[::2])
+    writers, grams = record_grams(remove_dead(load_policy()), train[::2])
+    keep, fits = choose(writers, grams, 0.5, 0.01)
+    # experiments/exchange: units chosen by exchanges on the shrunk Gram, ridge 0.01
+    swap_keep, swap_fits = (
+        choose(writers, grams, 0.5, 0.01, "swaps") if "multi-swaps" in arms else (None, None)
+    )
+    del writers, grams
 
     def student(kind):
         m = remove_dead(load_policy())
@@ -455,6 +488,8 @@ def main(arms):
                 for n, u in keep.items()
             }
             return narrow(m, rand)
+        if kind == "swaps":
+            return narrow(m, swap_keep, swap_fits)
         return narrow(m, keep, fits if kind == "refit" else None)
 
     if "base" in arms:
@@ -476,7 +511,12 @@ def main(arms):
             record["latency"][label] = {"gpu": latency(m, frames["test"], DEV, 20)}
         save(NEXT / "vla.json", record)
 
-    recovery = {"multi": ("refit", DRAWS), "single": ("refit", 1), "random": ("random", DRAWS)}
+    recovery = {
+        "multi": ("refit", DRAWS),
+        "single": ("refit", 1),
+        "random": ("random", DRAWS),
+        "multi-swaps": ("swaps", DRAWS),
+    }
     chosen = [a for a in arms if a in recovery]
     if chosen:
         targets = teacher_targets(teacher, train)
@@ -608,10 +648,51 @@ def sweep():
             torch.cuda.empty_cache()
 
 
+SELECT_ARMS = (("energy", 0.01), ("energy", 0.1), ("obs", 0.2), ("swaps", 0.2))
+SELECT_EXTRA = (("obs", 0.01), ("swaps", 0.01))  # added after the first results
+
+
+def selection(arms=SELECT_ARMS, out="vla_select.json", calibration=slice(0, None, 2)):
+    """No training: halve every MLP with each unit selection in ``arms`` and score against
+    the full policy, per episode. Calibrates on ``train[calibration]``. Writes ``next/<out>``."""
+    NEXT.mkdir(exist_ok=True)
+    frames = frame_sets(Observations())
+    teacher = load_policy()
+    sets = {"test": OFFSETS["test"], "late": OFFSETS["late"]}
+    ref = {s: actions(teacher, frames[s], off) for s, off in sets.items()}
+    record = {"teacher_parameters": count(teacher), "keep": 0.5, "runs": []}
+    writers, grams = record_grams(remove_dead(load_policy()), frames["train"][calibration])
+    for select, ridge in arms:
+        tic = time.monotonic()
+        keep, fits = choose(writers, grams, 0.5, ridge, select)
+        run = {"select": select, "ridge": ridge, "fit_seconds": time.monotonic() - tic}
+        m = narrow(remove_dead(load_policy()), keep, fits)
+        run["parameters"] = count(m)
+        for s, off in sets.items():
+            run[s] = errors(actions(m, frames[s], off), ref[s])
+        record["runs"].append(run)
+        print(select, ridge, {s: mean(run[s]["mse"]) for s in sets}, flush=True)
+        save(NEXT / out, record)
+        del m
+        torch.cuda.empty_cache()
+
+
 if __name__ == "__main__":
     import sys
 
-    if sys.argv[1:] in (["diagnose"], ["sweep"]):
-        {"diagnose": diagnose, "sweep": sweep}[sys.argv[1]]()
+    stages = (["diagnose"], ["sweep"], ["select"], ["select-extra"], ["select-confirm"])
+    if sys.argv[1:] in stages:
+        {
+            "diagnose": diagnose,
+            "sweep": sweep,
+            "select": selection,
+            "select-extra": lambda: selection(SELECT_EXTRA, "vla_select_extra.json"),
+            # The other half of the training frames, for the confirmation rule.
+            "select-confirm": lambda: selection(
+                (("energy", 0.01), ("swaps", 0.01), ("obs", 0.01)),
+                "vla_select_confirm.json",
+                slice(1, None, 2),
+            ),
+        }[sys.argv[1]]()
     else:
         main(sys.argv[1:] or ["base", "multi"])
