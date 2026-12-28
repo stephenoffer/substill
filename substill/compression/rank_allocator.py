@@ -1,4 +1,4 @@
-"""Exact global rank allocator under a parameter budget.
+"""Greedy global rank allocator under a parameter budget.
 
 The matched-compression search at
 [scripts/archive/fsd/fasd_ablation.py](../../scripts/archive/fsd/fasd_ablation.py)
@@ -22,14 +22,17 @@ This module replaces that with a greedy q/cost knapsack:
     subject to Σ_e params(e, rank[e]) ≤ P*.
 
 We use a greedy ratio-of-gains heuristic (the standard 0/1 knapsack
-approximation): at each step, identify the edge whose next legal rank
-increment yields the highest q-gain / cost ratio, and increment if budget
-allows. When nothing fits, stop. Local refinement: try swapping a low-q-per-cost
-allocation for a higher one if that reduces total params (or, symmetrically,
-adds an even higher-ratio increment).
+approximation, not an exact optimum): at each step, identify the edge whose next
+legal rank increment yields the highest q-gain / cost ratio, and increment if
+budget allows. When nothing fits, stop. There is no refinement pass afterwards.
 
-The result is *exact* w.r.t. the parameter budget (within the granularity of
-legal step sizes; we cap at ±1% of target).
+The total lands within the granularity of the legal step sizes of the budget (we
+cap at ±1% of target). When even every edge at its minimum rank costs more than
+the budget, the minimum allocation comes back with ``relative_error > 0`` and an
+``infeasible`` line in ``log``; check it.
+
+Not to be confused with ``substill.experimental.allocate_ranks``, which splits a
+rank budget over route spectra and is exact for sorted spectra.
 """
 
 from __future__ import annotations

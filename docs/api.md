@@ -59,6 +59,7 @@ attention, recurrent or stacked-expert layers, then prune further while distilli
    substill.NeuronSelection
    substill.exchange_units
    substill.refit_writer
+   substill.refit_paired_writer
    substill.narrow_mlp
 ```
 

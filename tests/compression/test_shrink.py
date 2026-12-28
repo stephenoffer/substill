@@ -182,3 +182,52 @@ def test_invalid_controls_fail_before_calibration(bad):
 
     with pytest.raises(ValueError):
         shrink_mlps(Block(8, 96), [torch.randn(8, 8)], forward=unexpected, **bad)
+
+
+class Glu(nn.Module):  # timm's GluMlp layout: fc1 writes both halves
+    def __init__(self, d, h):
+        super().__init__()
+        self.fc1, self.fc2 = nn.Linear(d, 2 * h), nn.Linear(h, d)
+
+    def forward(self, x):
+        a, b = self.fc1(x).chunk(2, -1)
+        return x + self.fc2(a * torch.sigmoid(b))
+
+
+class Normed(nn.Module):  # a norm sized to the width between the two projections
+    def __init__(self, d, h):
+        super().__init__()
+        self.fc1, self.norm, self.fc2 = nn.Linear(d, h), nn.LayerNorm(h), nn.Linear(h, d)
+
+    def forward(self, x):
+        return x + self.fc2(self.norm(torch.relu(self.fc1(x))))
+
+
+def test_layouts_it_cannot_narrow_are_skipped_not_broken():
+    model = nn.Sequential(Block(8, 64), Glu(8, 64), Normed(8, 64))
+    x = torch.randn(32, 8)
+    with pytest.warns(UserWarning, match="left 2 MLP-like modules"):
+        report = shrink_mlps(model, [x], 0.5)
+    assert report.widths == {"0": (64, 32)} and report.skipped == ("1", "2")
+    assert model[1].fc2.in_features == 64 and model[2].fc2.in_features == 64
+    model(x)  # still runs
+
+
+def test_warns_when_the_config_cannot_follow():
+    model = Block(8, 64)
+    model.config = type("Config", (), {"ffn_dim": 64})()  # OPT keeps the width elsewhere
+    with pytest.warns(UserWarning, match="intermediate_size"):
+        shrink_mlps(model, [torch.randn(32, 8)], 0.5)
+
+
+def test_grams_in_full_precision_and_settings_restored():
+    torch.set_float32_matmul_precision("high")
+    try:
+        layer = nn.Linear(5, 2)
+        x = torch.randn(27, 5, generator=torch.Generator().manual_seed(3))
+        with substill.GramRecorder([layer]) as rec:
+            layer(x)
+        assert torch.get_float32_matmul_precision() == "high"
+        torch.testing.assert_close(rec.gram[0], (x.T @ x).double())
+    finally:
+        torch.set_float32_matmul_precision("highest")

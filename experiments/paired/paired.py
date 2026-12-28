@@ -1,7 +1,7 @@
 """Refit a narrowed MLP's writer on what the narrowed network feeds it.
 
-From an outside review ("Substill paired study", d5811280): ``refit_paired_writer`` is its
-solver unchanged; ``trace``, ``narrow_layer`` and ``narrow_decoder`` follow its
+From an outside review ("Substill paired study", d5811280). Its solver is now
+``substill.refit_paired_writer``; ``trace``, ``narrow_layer`` and ``narrow_decoder`` follow its
 ``examples/paired_refit.py``, batched over many calibration windows. The units are fixed in
 advance (the energy ranking on the original model's Gram), so only the writer's fit changes.
 
@@ -16,96 +16,10 @@ the original prefix, anchored to ``W[:, S]`` with a ridge.
 
 from __future__ import annotations
 
-import math
-from collections.abc import Iterable
-
 import torch
-from torch import Tensor
 
-from substill.compression.mlp_width import _check_writer, narrow_mlp
-from substill.util.device import accum_device
-
-
-@torch.no_grad()
-def refit_paired_writer(
-    writer: Tensor,
-    pairs: Iterable[tuple[Tensor, Tensor]],
-    *,
-    ridge: float = 0.01,
-) -> Tensor:
-    """Refit a linear weight on the actual inputs it receives after compression.
-
-    For each pair (Z, Y), rows must describe the same examples in the same order.
-    Minimize sum ||Z U.T - Y||² + lambda ||U - writer||². Only the weight changes.
-    Subtract any fixed output bias from Y first. To fit a residual block, Y can be
-    the desired block output minus the student's incoming residual and fixed bias.
-    To weight examples, multiply both rows by the square root of the weight.
-
-    Args:
-        writer: Finite floating point prior of shape (out, in).
-        pairs: Nonempty stream of floating point tensors shaped (..., in) and
-            (..., out). Leading dimensions must match exactly within each pair.
-        ridge: Positive penalty relative to the mean diagonal of the summed input
-            Gram. Use a separate development split to choose it.
-
-    Returns:
-        A new weight with the same device and dtype. Keeps the prior when all
-        inputs are zero or rounding would increase the accumulated objective.
-        This check only covers the supplied pairs. Re-evaluate the full student.
-
-    Raises:
-        ValueError: For invalid data, nonfinite statistics or an unrepresentable fit.
-    """
-    _check_writer(writer)
-    if not math.isfinite(ridge) or ridge <= 0:
-        raise ValueError("ridge must be finite and positive")
-    out, width = writer.shape
-    device = accum_device(writer.device)
-    prior = writer.to(device, torch.float64).T
-    gram = prior.new_zeros(width, width)
-    cross = torch.zeros_like(prior)
-    count = 0
-    for z, y in pairs:
-        if (
-            z.ndim < 1
-            or z.shape[-1] != width
-            or y.shape != (*z.shape[:-1], out)
-            or not z.is_floating_point()
-            or not y.is_floating_point()
-        ):
-            raise ValueError("expected aligned floating point (..., in) and (..., out) pairs")
-        # Accumulate small batches in double, keeping the large products on the input
-        # device. Disable autocast so the products run in at least float32.
-        dtype = torch.float64 if torch.float64 in (z.dtype, y.dtype) else torch.float32
-        z = z.reshape(-1, width).to(dtype)
-        y = y.reshape(-1, out).to(z)
-        with torch.autocast(device_type=z.device.type, enabled=False):
-            gram.add_((z.T @ z).to(device, torch.float64))
-            cross.add_((z.T @ y).to(device, torch.float64))
-        count += len(z)
-    if not count:
-        raise ValueError("expected at least one paired row")
-    if not gram.isfinite().all() or not cross.isfinite().all():
-        raise ValueError("nonfinite paired statistics")
-    lam = ridge * gram.diagonal().mean()
-    if lam == 0:
-        return writer.detach().clone()
-    if not lam.isfinite():
-        raise ValueError("nonfinite penalty")
-    gram = (gram + gram.T) * 0.5
-    residual = cross - gram @ prior
-    gram.diagonal().add_(lam)
-    chol, info = torch.linalg.cholesky_ex(gram)
-    if info.item():
-        raise ValueError("ill-conditioned paired statistics, increase ridge or use double inputs")
-    fit = (prior + torch.cholesky_solve(residual, chol)).T.to(writer)
-    if not fit.isfinite().all():
-        raise ValueError("nonfinite paired fit at writer precision")
-    delta = fit.to(prior).T - prior
-    gain = (delta * (2 * residual - gram @ delta)).sum()
-    if not gain.isfinite():
-        raise ValueError("nonfinite paired objective change")
-    return fit if gain > 0 else writer.detach().clone()
+from substill.compression.mlp_width import narrow_mlp
+from substill.compression.paired import refit_paired_writer  # the solver these runs used
 
 
 def _run(block, x, kwargs):

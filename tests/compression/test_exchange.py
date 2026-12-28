@@ -353,3 +353,26 @@ def test_greedy_blocks_and_sensitivity():
         left.pop(int(cost.argmin()))
     r = exchange_units(g, w, 17, initial="greedy", sensitivity=sens, rounds=0)
     assert r.units.tolist() == left
+
+
+def test_greedy_drops_several_units_per_block_like_a_fresh_recompute():
+    # Every real model drops more than 64 units, so each block removes several at once.
+    from substill.compression.exchange import _eliminate
+
+    torch.manual_seed(0)
+    n, keep = 200, 50
+    x = torch.randn(400, n, dtype=torch.double) @ torch.randn(n, n, dtype=torch.double) * 0.1
+    g, w = x.T @ x, torch.randn(n, 6, dtype=torch.double)
+    k = g + torch.diag(0.01 * g.diag())
+    step = -(-(n - keep) // 64)
+    assert step == 3
+    left = torch.arange(n)
+    while len(left) > keep:
+        h = torch.linalg.inv(k[left][:, left])
+        u = h @ (k @ w)[left]
+        drop = (u.square().sum(1) / h.diagonal()).topk(min(step, len(left) - keep), largest=False)
+        stay = torch.ones(len(left), dtype=torch.bool)
+        stay[drop.indices] = False
+        left = left[stay]
+    got = _eliminate(k, w, torch.zeros(n, dtype=torch.double), keep, step)
+    assert torch.equal(got, left)

@@ -16,13 +16,33 @@ gave 12x lower action error to the full policy than keeping the columns, before 
 
 from __future__ import annotations
 
+import contextlib
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import torch
 from torch import Tensor, nn
 
 from ..util.device import accum_device
+
+
+@contextlib.contextmanager
+def _full_precision(device: torch.device) -> Iterator[None]:
+    """Run float32 products in full float32: no autocast, no TF32.
+
+    Calibration often runs under autocast or with TF32 on for speed, which would compute a
+    Gram's ``a.T @ a`` with 8- or 10-bit mantissas.
+    """
+    precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        with contextlib.ExitStack() as stack:
+            # torch < 2.5 on an Apple GPU raises even when autocast is disabled.
+            with contextlib.suppress(RuntimeError):
+                stack.enter_context(torch.autocast(device_type=device.type, enabled=False))
+            yield
+    finally:
+        torch.set_float32_matmul_precision(precision)
 
 
 class GramRecorder:
@@ -58,7 +78,7 @@ class GramRecorder:
             a = a if self.select is None else self.select(module, a)
             a = a.reshape(-1, a.shape[-1])
             a = a if a.dtype == torch.float64 else a.float()  # at least fp32
-            with torch.autocast(device_type=a.device.type, enabled=False):
+            with _full_precision(a.device):
                 g = (a.T @ a).to(accum_device(a.device), torch.float64)
             self.gram[i] = g if self.gram[i] is None else self.gram[i] + g
             self.count[i] += len(a)

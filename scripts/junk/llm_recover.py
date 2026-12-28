@@ -7,6 +7,8 @@ batch and learning rate), and is scored on the same held-out data as scripts/jun
 Arms (the cuts are scripts/junk/llm_dead.py's and sweep.py's, all ranked on calibration data):
 
 * ``mlp``: MLP width alone (energy ranking + refit), recover.py's recipe.
+* ``mlp_paired``: the same units, with each writer refitted block by block on the narrowed
+  network's own activations (``substill.shrink_mlps(refit="paired")``, experiments/paired).
 * ``layers``: whole decoder layers, lowest block influence first.
 * ``heads_mlp``: half of every layer's query heads (+ o_proj refit), MLP width for the rest.
 * ``vocab_mlp``: tokens never seen in 100k English C4 documents, MLP width for the rest.
@@ -59,8 +61,18 @@ from scripts.junk.sweep import (
     transformer_sites,
     unit_scores,
 )
+from substill import shrink_mlps
 
-ARMS = ("mlp", "layers", "heads_mlp", "vocab_mlp", "vocab_heads_mlp", "sparse", "sparse24")
+ARMS = (
+    "mlp",
+    "mlp_paired",
+    "layers",
+    "heads_mlp",
+    "vocab_mlp",
+    "vocab_heads_mlp",
+    "sparse",
+    "sparse24",
+)
 
 
 def input_fallback(model, keep, fallback):
@@ -123,6 +135,16 @@ def build(arm, teacher, state, args, total):
         gone = set(state["influence"].argsort()[:k].tolist())
         keep_layers(m, [i for i in range(len(state["influence"])) if i not in gone])
         return m, total - count(m), hooks, {"layers_dropped": sorted(gone)}
+    if arm == "mlp_paired":  # the units of "mlp", the writers refitted block by block
+        sites = transformer_sites(m)
+        k = mlp_keep_for(m, sites, 0, args.target, total)
+        calib = [{"input_ids": b} for b in state["calib"].split(4)]  # the Grams' batches
+
+        def decoder(model, batch):  # the Grams come from the decoder alone, as sweep.py's
+            return model.get_decoder()(**batch, use_cache=False)
+
+        shrink_mlps(m, calib, k, select="energy", refit="paired", forward=decoder)
+        return m, total - count(m), hooks, {"mlp_keep": k, "refit": "paired"}
     info = {}
     if "heads" in arm:
         sites = attention_sites(m)

@@ -95,3 +95,17 @@ refit.
 So the paired refit joins the library as an option of `shrink_mlps` for language models (the
 default stays the energy refit until the recovery check below), with `refit_paired_writer`
 exported. One run per pair, no training.
+
+## Recovery check (rule written 2026-12-28, before the runs)
+
+Does the paired start's lead survive distillation? `scripts/junk/llm_recover.py` gains an arm
+`mlp_paired`: the units of its `mlp` arm (energy ranking, a third of the parameters removed
+through MLP width), with the writers refitted by `shrink_mlps(refit="paired")` instead of
+`refit_writer`; then both arms get the same forward-KL distillation (6,000 steps of 4 × 1,024
+C4 tokens at lr 1e-5, data order 0). One job per model runs both arms: Llama-3.2-1B
+(`prec-llama1b`) and Qwen2.5-1.5B (`prec-q15`, `--accum 4`). Earlier `mlp` runs at these settings
+kept 67.4% and 69.7% (Llama-3.2-1B, two orders) and 64.0% (Qwen2.5-1.5B).
+
+**Rule.** If, after training, `mlp_paired` has lower WikiText-2 perplexity than `mlp` on both
+models and its mean quality is not lower, `refit="paired"` becomes `shrink_mlps`'s default for
+language models whose blocks it can replay. Otherwise the docs say the gain is in the start.
