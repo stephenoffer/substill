@@ -143,51 +143,17 @@ def shrink_mlps(
             ``ridge`` is invalid, the model has no MLP of a known layout, or ``refit="paired"``
             meets a model whose blocks it can't replay. Nothing is changed when it raises.
     """
-    if iter(calib) is calib:
-        raise ValueError(
-            "calib is read more than once: pass a list or a DataLoader, not an iterator"
-        )
-    if not 0 < keep <= 1:
-        raise ValueError(f"keep must be in (0, 1], got {keep}")
-    if kind is not None and kind not in KINDS:
-        raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
-    if not math.isfinite(ridge) or ridge <= 0:
-        raise ValueError(f"ridge must be positive and finite, got {ridge}")
-    if not math.isfinite(gram_gb) or gram_gb <= 0:
-        raise ValueError("gram_gb must be positive and finite")
+    _check(calib, keep, kind, ridge, gram_gb)
     kind = model_kind(model) if kind is None else kind
-    if select is None:
-        select = SELECT.get(kind, "energy")
+    select = SELECT.get(kind, "energy") if select is None else select
     if select not in ("energy", "obs", "swaps"):
         raise ValueError(f"select must be 'energy', 'obs' or 'swaps', got {select!r}")
     if refit not in ("independent", "paired"):
         raise ValueError(f"refit must be 'independent' or 'paired', got {refit!r}")
     if refit == "paired" and select != "energy":
         raise ValueError("refit='paired' is measured with select='energy' only")
-    found = {name: m for name, m in model.named_modules() if _layout(m) is not None}
-    mlps = {name: m for name, m in found.items() if _narrowable(m, _layout(m))}
-    skipped = tuple(name for name in found if name not in mlps)
-    if skipped:
-        warnings.warn(
-            f"left {len(skipped)} MLP-like modules as they are: other layers in them are sized "
-            f"to their width, or their widths don't match ({', '.join(skipped[:3])}...)",
-            stacklevel=2,
-        )
-    if not mlps:
-        raise ValueError("no MLP with gate_proj/up_proj/down_proj, gate_up_proj/down_proj, fc1/fc2")
-    blocks = {}
-    if refit == "paired":
-        owners = {id(m) for m in mlps.values()}
-        blocks = {
-            id(b.mlp): b
-            for b in model.modules()
-            if id(getattr(b, "mlp", None)) in owners and hasattr(b, "post_attention_layernorm")
-        }
-        if len(blocks) != len(mlps):
-            raise ValueError(
-                "refit='paired' needs every MLP to be the `mlp` of a decoder block with a "
-                "`post_attention_layernorm`, as in Llama and Qwen2"
-            )
+    found, mlps, skipped = _find_mlps(model)
+    blocks = _blocks(model, mlps) if refit == "paired" else {}
     forward = forward or run
     dev = resolve_device(model, device)
     groups, size = [[]], 0.0
@@ -251,6 +217,53 @@ def shrink_mlps(
             stacklevel=2,
         )
     return ShrunkMLPs(kind, select, widths, tuple(unseen), refit, skipped)
+
+
+def _check(calib, keep, kind, ridge, gram_gb) -> None:
+    if iter(calib) is calib:
+        raise ValueError(
+            "calib is read more than once: pass a list or a DataLoader, not an iterator"
+        )
+    if not 0 < keep <= 1:
+        raise ValueError(f"keep must be in (0, 1], got {keep}")
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS} or None, got {kind!r}")
+    if not math.isfinite(ridge) or ridge <= 0:
+        raise ValueError(f"ridge must be positive and finite, got {ridge}")
+    if not math.isfinite(gram_gb) or gram_gb <= 0:
+        raise ValueError("gram_gb must be positive and finite")
+
+
+def _find_mlps(model: nn.Module):
+    """Every module with an MLP's layer names, those safe to narrow, and the names of the rest."""
+    found = {name: m for name, m in model.named_modules() if _layout(m) is not None}
+    mlps = {name: m for name, m in found.items() if _narrowable(m, _layout(m))}
+    skipped = tuple(name for name in found if name not in mlps)
+    if skipped:
+        warnings.warn(
+            f"left {len(skipped)} MLP-like modules as they are: other layers in them are sized "
+            f"to their width, or their widths don't match ({', '.join(skipped[:3])}...)",
+            stacklevel=3,
+        )
+    if not mlps:
+        raise ValueError("no MLP with gate_proj/up_proj/down_proj, gate_up_proj/down_proj, fc1/fc2")
+    return found, mlps, skipped
+
+
+def _blocks(model: nn.Module, mlps: dict) -> dict:
+    """The decoder block holding each MLP, for the paired refit."""
+    owners = {id(m) for m in mlps.values()}
+    blocks = {
+        id(b.mlp): b
+        for b in model.modules()
+        if id(getattr(b, "mlp", None)) in owners and hasattr(b, "post_attention_layernorm")
+    }
+    if len(blocks) != len(mlps):
+        raise ValueError(
+            "refit='paired' needs every MLP to be the `mlp` of a decoder block with a "
+            "`post_attention_layernorm`, as in Llama and Qwen2"
+        )
+    return blocks
 
 
 def _paired(model, mlps, blocks, fits, calib, forward, dev, ridge):
