@@ -57,7 +57,7 @@ def load(args):
     teacher = cifar_resnet50(10)
     ck = Path(args.teacher_ckpt)
     if ck.exists():
-        sd = torch.load(ck, map_location="cpu", weights_only=False)
+        sd = torch.load(ck, map_location="cpu", weights_only=True)
         teacher.load_state_dict(sd)
         print(f"loaded CIFAR teacher {ck}", flush=True)
     else:
