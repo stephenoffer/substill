@@ -13,7 +13,9 @@ of the drift the block receives. From an outside review ("Substill paired study"
 ``experiments/paired`` on Qwen2.5-0.5B, Llama-3.2-1B, Qwen2.5-1.5B and SmolLM2-1.7B at 75% and
 50% of every MLP, no training: 7 of 8 pairs lower WikiText-2 perplexity than the energy refit,
 3.5% lower on geometric mean and 5.5-8.3% lower at half width on three of the four. Refitting on
-the narrowed prefix toward ``y_local`` alone lost to the energy refit in 6 of the 8.
+the narrowed prefix toward ``y_local`` alone lost to the energy refit in 6 of the 8. After the
+same distillation (a third of Llama-3.2-1B and Qwen2.5-1.5B removed, 6,000 steps) the two starts
+ended level, so the gain holds only for a model used without training.
 
 Use it through ``shrink_mlps(..., refit="paired")``; :func:`refit_paired_writer` is the solver.
 """

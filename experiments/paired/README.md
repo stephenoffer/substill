@@ -109,3 +109,21 @@ kept 67.4% and 69.7% (Llama-3.2-1B, two orders) and 64.0% (Qwen2.5-1.5B).
 **Rule.** If, after training, `mlp_paired` has lower WikiText-2 perplexity than `mlp` on both
 models and its mean quality is not lower, `refit="paired"` becomes `shrink_mlps`'s default for
 language models whose blocks it can replay. Otherwise the docs say the gain is in the start.
+
+**Recovery result (2026-12-28): fails; the gain is in the start.** No job log has a traceback.
+A third of the parameters removed through MLP width (Llama-3.2-1B keeps 49% of each MLP,
+Qwen2.5-1.5B 56%), then the same 6,000 steps of distillation from each start:
+
+| Model | Arm | One shot: perplexity (quality) | After distillation | Training |
+|---|---|---:|---:|---:|
+| Llama-3.2-1B | `mlp` | 28.09 (54.2%) | 18.111 (68.1%) | 46 min |
+| | `mlp_paired` | **26.51** (55.1%) | 18.160 (68.5%) | 46 min |
+| Qwen2.5-1.5B | `mlp` | 22.55 (52.1%) | 14.540 (64.5%) | 82 min |
+| | `mlp_paired` | **22.42** (52.1%) | 14.543 (65.0%) | 82 min |
+
+The paired start begins 5.6% and 0.6% lower in perplexity and ends level: 0.3% higher on Llama
+and equal on Qwen, with quality 0.4 and 0.5 points higher, inside the benchmarks' noise. The rule
+needed lower perplexity on both models, so it fails: `refit="paired"` stays an option, the
+default stays the energy refit, and the docs say the gain holds only before training. This
+matches what the exchange experiment found on SmolVLA: a better one-shot start that distillation
+erases. One run per model.

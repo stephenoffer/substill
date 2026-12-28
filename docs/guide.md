@@ -229,8 +229,10 @@ calibrated on 128 C4 windows of 2,048 tokens; the experiment is in
 It works on decoders whose blocks add the MLP's write to the residual stream unscaled (Llama,
 Qwen2, SmolLM2), with `select="energy"`; it checks both, and that replaying the blocks
 reproduces the model's forward pass, before changing anything. It holds every calibration
-batch's hidden states twice, and took 9–52 seconds on one L40S for these models. Whether its
-lead survives distillation is being measured, so the default stays the energy refit.
+batch's hidden states twice, and took 9–52 seconds on one L40S for these models. The gain is in
+the start: with a third of Llama-3.2-1B and Qwen2.5-1.5B removed and the same 6,000 steps of
+distillation from each start, the two ended level. Use it when the shrunk model runs without
+training; the default stays the energy refit.
 `substill.refit_paired_writer` is the solver, for other block layouts.
 
 

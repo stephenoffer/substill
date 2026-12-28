@@ -10,7 +10,8 @@
   Llama-3.2-1B, Qwen2.5-1.5B and SmolLM2-1.7B at 75% and 50% of every MLP, with no training,
   WikiText-2 perplexity was lower than the energy refit's in 7 of 8 cases, 3.5% on geometric
   mean (`experiments/paired`). For decoders that add the MLP's write unscaled (Llama, Qwen2).
-  From an outside review; the default stays the energy refit until the recovery check.
+  From an outside review. After the same distillation the two starts end level, so the gain is
+  in the start and the default stays the energy refit.
 - `ShrunkMLPs.skipped` and `ShrunkMLPs.refit`.
 - `substill.prune` and `substill.prune_while_distilling`: the per-layer budget, refitted cut and
   gradual pruning in one call each, for any network built from `nn.Linear`, Hugging Face's

@@ -126,8 +126,9 @@ def shrink_mlps(
             that also repairs part of the drift the block receives (:mod:`.paired`); with
             ``select="energy"`` only, for decoders whose blocks add the MLP's write to the
             residual stream unscaled (Llama, Qwen2, SmolLM2). On four such models with no
-            training it gave 3.5% lower perplexity on geometric mean, up to 8.3% at half width.
-            It holds every calibration batch's hidden states twice in memory.
+            training it gave 3.5% lower perplexity on geometric mean, up to 8.3% at half width;
+            after the same distillation the two starts ended level, so the gain is in the
+            start. It holds every calibration batch's hidden states twice in memory.
         kind: ``"language"``, ``"vision"`` or ``"policy"``. Default: guessed by
             :func:`~substill.kinds.model_kind`.
         forward: ``forward(model, batch)`` for a model called some other way.
