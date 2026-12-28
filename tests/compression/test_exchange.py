@@ -303,3 +303,53 @@ def test_single_deletion_ranking(mode):
     assert not result.swaps
     with pytest.raises(ValueError, match="ranking"):
         exchange_units(g, w, 6, initial="invalid")
+
+
+@pytest.mark.parametrize("mode", ["fixed", "channel", "shrinkage"])
+def test_greedy_elimination_against_brute_force(mode):
+    # Unit 1 nearly copies unit 0: from full support each looks free to drop, so the one-shot
+    # ranking drops both and loses what they carry. One-at-a-time elimination keeps one.
+    torch.manual_seed(7)
+    x = torch.randn(200, 10, dtype=torch.double)
+    x[:, 1] = x[:, 0] + 0.01 * torch.randn(200, dtype=torch.double)
+    g, w = x.T @ x, torch.randn(3, 10, dtype=torch.double)
+    w[:, :2] *= 3  # what the twins carry matters
+    scale = g.diag()[energy_units(g, w, 4)].mean().expand(10)
+    lam = 0.01 * (scale if mode == "fixed" else g.diag())
+
+    def loss(units):
+        value = _oracle(x, w, torch.tensor(units), lam)[0]
+        if mode == "shrinkage":  # the prior is charged on omitted units too
+            value += sum(lam[j] * w[:, j].square().sum() for j in range(10) if j not in units)
+        return float(value)
+
+    greedy = exchange_units(g, w, 4, damping=mode, rounds=0, initial="greedy")
+    obs = exchange_units(g, w, 4, damping=mode, rounds=0, initial="obs")
+    assert not {0, 1} & set(obs.units.tolist())  # the failure this fixes
+    assert len({0, 1} & set(greedy.units.tolist())) == 1
+    # With six units to drop, each step drops one, and here that finds the best set of four.
+    best = min(itertools.combinations(range(10), 4), key=loss)
+    assert greedy.units.tolist() == list(best)
+    assert loss(greedy.units.tolist()) < loss(obs.units.tolist())
+    torch.testing.assert_close(greedy.writer, _oracle(x, w, greedy.units, lam)[1])
+
+
+def test_greedy_blocks_and_sensitivity():
+    torch.manual_seed(8)
+    x = torch.randn(300, 40, dtype=torch.double)
+    g, w = x.T @ x, torch.randn(5, 40, dtype=torch.double)
+    sens = torch.rand(5, dtype=torch.double)
+    for keep in (1, 17, 39):  # 39 drops one unit; 17 drops 23 in blocks of one
+        r = exchange_units(g, w, keep, initial="greedy", sensitivity=sens, rounds=0)
+        assert len(r.units) == keep and r.units.unique().numel() == keep
+    # The elimination's updated inverse gives the same set as recomputing from scratch.
+    left = list(range(40))
+    k = g + 0.01 * torch.diag(g.diag())
+    while len(left) > 17:
+        s = torch.tensor(left)
+        h = torch.linalg.inv(k[s][:, s])
+        u = h @ (k @ (w * sens.sqrt()[:, None]).T)[s]
+        cost = u.square().sum(1) / h.diag()
+        left.pop(int(cost.argmin()))
+    r = exchange_units(g, w, 17, initial="greedy", sensitivity=sens, rounds=0)
+    assert r.units.tolist() == left

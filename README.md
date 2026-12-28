@@ -174,22 +174,12 @@ This is how SmolVLA got smaller: rank the neurons, keep the best half, then refi
 </picture>
 
 ```python
-mlps = [layer.mlp for layer in model.model.layers]
-with substill.GramRecorder([m.down_proj for m in mlps]) as rec:
-    for batch in calibration_batches:
-        model(**batch)
-
-for m, gram in zip(mlps, rec.gram):
-    keep = substill.energy_units(gram, m.down_proj.weight, keep=m.down_proj.in_features // 2)
-    weight = substill.refit_writer(gram, m.down_proj.weight, keep)
-    substill.narrow_mlp(m, keep, writer_weight=weight)
-
-model.config.intermediate_size = mlps[0].down_proj.in_features  # save_pretrained now reloads
+report = substill.shrink_mlps(model, calibration_batches, keep=0.5)  # in place
 ```
 
-Then train the smaller model to copy the original. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`).
+Then train the smaller model to copy the original. It works on gated MLPs (`gate_proj`/`up_proj`/`down_proj`) and plain ones (`fc1`/`fc2`), and the steps can be run [one at a time](https://stephenoffer.github.io/substill/guide.html#mlp-narrowing-any-transformer).
 
-For a robot policy or a vision model, `substill.exchange_units` picks the units by the error left after the refit instead, and returns the refitted weights with them. On SmolVLA, before any training, that leaves 30% less action error than the ranking above ([guide](https://stephenoffer.github.io/substill/guide.html#choosing-units-by-the-error-after-the-refit-vision-models-robot-policies)).
+How it picks the neurons depends on the model, and anything you pass wins. For a robot policy or a vision model it picks them by the error left after the refit, which on SmolVLA leaves 30% less action error before any training. For a language model it ranks them by output energy.
 
 ## How it works
 

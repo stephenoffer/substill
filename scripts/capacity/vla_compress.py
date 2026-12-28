@@ -230,7 +230,8 @@ def choose(writers, grams, keep_fraction, ridge, select="energy"):
     ``select``: ``energy`` ranks units by output energy and refits with ``refit_writer``;
     ``obs`` ranks them by the cost of deleting each with the rest free to compensate
     (``exchange_units`` on the shrunk Gram) and refits jointly; ``swaps`` adds three rounds
-    of exchanges after ``obs``.
+    of exchanges after ``obs``. ``greedy`` drops units a block at a time, updating the costs
+    after each block, and ``gswaps`` adds the three rounds of exchanges after it.
     """
     keep, fits = {}, {}
     for (name, w), g in zip(writers, grams, strict=True):
@@ -239,9 +240,10 @@ def choose(writers, grams, keep_fraction, ridge, select="energy"):
             units = energy_units(g, w.weight, k)
             keep[name], fits[name] = units, refit_writer(g, w.weight, units, ridge)
             continue
-        rounds = {"obs": 0, "swaps": 3}[select]
+        rounds = {"obs": 0, "swaps": 3, "greedy": 0, "gswaps": 3}[select]
+        initial = "greedy" if select in ("greedy", "gswaps") else "obs"
         r = exchange_units(
-            g, w.weight, k, initial="obs", damping="shrinkage", ridge=ridge, rounds=rounds
+            g, w.weight, k, initial=initial, damping="shrinkage", ridge=ridge, rounds=rounds
         )
         keep[name], fits[name] = r.units, r.writer
     return keep, fits
@@ -650,6 +652,7 @@ def sweep():
 
 SELECT_ARMS = (("energy", 0.01), ("energy", 0.1), ("obs", 0.2), ("swaps", 0.2))
 SELECT_EXTRA = (("obs", 0.01), ("swaps", 0.01))  # added after the first results
+GREEDY_ARMS = (("energy", 0.01), ("swaps", 0.01), ("greedy", 0.01), ("gswaps", 0.01))
 
 
 def selection(arms=SELECT_ARMS, out="vla_select.json", calibration=slice(0, None, 2)):
@@ -680,7 +683,14 @@ def selection(arms=SELECT_ARMS, out="vla_select.json", calibration=slice(0, None
 if __name__ == "__main__":
     import sys
 
-    stages = (["diagnose"], ["sweep"], ["select"], ["select-extra"], ["select-confirm"])
+    stages = (
+        ["diagnose"],
+        ["sweep"],
+        ["select"],
+        ["select-extra"],
+        ["select-confirm"],
+        ["select-greedy"],
+    )
     if sys.argv[1:] in stages:
         {
             "diagnose": diagnose,
@@ -693,6 +703,11 @@ if __name__ == "__main__":
                 "vla_select_confirm.json",
                 slice(1, None, 2),
             ),
+            # Round 5 (experiments/exchange/README.md): elimination, on both halves.
+            "select-greedy": lambda: [
+                selection(GREEDY_ARMS, f"vla_select_greedy_{half}.json", calibration)
+                for half, calibration in (("a", slice(0, None, 2)), ("b", slice(1, None, 2)))
+            ],
         }[sys.argv[1]]()
     else:
         main(sys.argv[1:] or ["base", "multi"])

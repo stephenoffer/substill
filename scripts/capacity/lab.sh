@@ -20,6 +20,7 @@
 #   vla-select  SmolVLA halved with each unit selection (energy, obs, swaps), no training (GPU)
 #   vla-select-extra  the same for obs and swaps at ridge 0.01
 #   vla-select-confirm  energy, swaps and obs at ridge 0.01, calibrated on the other frames
+#   vla-select-greedy  energy, swaps, greedy elimination and greedy+swaps, both frame halves
 #   gpuenv      CUDA venv for permanence
 #   permanence  recovery budgets x seeds, LRD comparator, 1.5B GQA student (plan item 4, GPU);
 #               permanence:<seeds>:<parts> runs a subset, e.g. permanence:1:a or permanence:0:a,b
@@ -195,6 +196,7 @@ for stage in "$@"; do
         vla-select) need_ffmpeg && vla_run "$HERE/vla_compress.py" select ;;
         vla-select-extra) need_ffmpeg && vla_run "$HERE/vla_compress.py" select-extra ;;
         vla-select-confirm) need_ffmpeg && vla_run "$HERE/vla_compress.py" select-confirm ;;
+        vla-select-greedy) need_ffmpeg && vla_run "$HERE/vla_compress.py" select-greedy ;;
         permanence) gpu_run "$HERE/permanence.py" ;;
         permanence:*)  # permanence:<seeds>:<parts>[:extra args], e.g. permanence:1:a or
             # permanence:0:a:--budgets,8192,--recipes,energy,--attn,eager

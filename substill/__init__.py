@@ -67,11 +67,13 @@ from .compression.exchange import NeuronSelection, exchange_units
 from .compression.mlp_width import GramRecorder, energy_units, narrow_mlp, refit_writer
 from .compression.quantization import QuantizationReport, qad_finetune, quantize_student
 from .compression.recipe import Distilled, Pruned, prune, prune_while_distilling
+from .compression.shrink import ShrunkMLPs, shrink_mlps
 from .compression.width_pruner import (
     StudentConfig,
     plan_progressive_stages,
     profile_to_student_config,
 )
+from .kinds import model_kind
 from .losses.generative_kd import (
     contrastive_response_loss,
     forward_kl,
@@ -133,7 +135,10 @@ __all__ = [
     "LRDResult",
     "RestrictedGeometry",
     "plan_restricted_geometry",
-    # --- MLP width: energy-ranked narrowing with a refitted down-projection (LLMs, VLAs) ---
+    # --- MLP width: narrowing with a refitted down-projection, chosen by model kind ---
+    "shrink_mlps",
+    "ShrunkMLPs",
+    "model_kind",
     "GramRecorder",
     "energy_units",
     "NeuronSelection",

@@ -191,3 +191,63 @@ allocation is not a safe default for them.
 **Not measured.** Distillation after the new start, on language models (no rule passed) and on
 SmolVLA (the recovery jobs above, pending). Closed-loop robot success. One run per pair, and
 the vision gains are a fraction of a point.
+
+## Round 4: language models (rule written 2026-12-28 05:42 UTC, before the runs)
+
+**Why the language models might lose.** The energy refit regularizes every unit by one
+ridge, 1% of the kept units' mean energy. `exchange_units` with `damping="shrinkage"` gives
+each unit 1% of its own energy. A language model's MLPs have a few units with huge
+activations, which set the mean, so the energy refit holds ordinary units much closer to their
+original weights than the shrinkage does. `damping="fixed"` is the energy refit's ridge, and
+no language-model run used it.
+
+**Arms**, on Qwen2.5-0.5B, Llama-3.2-1B and Gemma-3-1B at 75% and 50% (`LLM_ROUND4`), each
+against `energy:0.01` run in the same job:
+
+| Arm | What it tests |
+|---|---|
+| `obs-fixed:0.01`, `swaps-fixed:0.01` | the selection with the energy refit's ridge |
+| `sens+swaps-fixed:0.01` | the same, weighting each output by its next-token loss gradient |
+| `obs/uniform:0.01` | the shrinkage selection, refitted with the energy refit (is it the units?) |
+| `energy/shrink:0.01` | the energy units, refitted with shrinkage (is it the refit?) |
+
+**Rule.** A variant of the first three rows is a language-model candidate if its WikiText-2
+perplexity is lower than `energy:0.01`'s in at least 5 of the 6 pairs and its mean quality is
+not lower. The candidate is the one with the lowest mean perplexity ratio among those passing.
+These models were used to pick the arm, so the candidate must then pass the same rule on
+three language models no earlier round used (Qwen2.5-1.5B, SmolLM2-1.7B, OLMo-2-1B; their
+jobs run all three variants at once to save time, and only the candidate is judged). If it
+passes, the library's defaults depend on the model: language models get the candidate,
+vision models and robot policies keep `swaps:0.01`. If none passes, language models keep
+`energy_units` and `refit_writer`, and say so.
+
+## Round 5: dropping units a block at a time (rule written 2026-12-28 06:07 UTC, before the runs)
+
+**What round 4 showed before it finished.** On Qwen2.5-0.5B the damage comes with the units,
+not the refit: the `obs` units refitted the energy way lose as much as with their own refit,
+and the energy units refitted with shrinkage equal the energy refit. A local CPU pilot (Qwen2.5-0.5B,
+half width, 65,536 C4 rows, 32 WikiText-2 windows of 1,024 tokens) agreed. The likely cause is
+the ranking: each unit is scored by what deleting it alone would cost with every other unit
+present, so two units that carry the same signal both look free, and both go. Three rounds of
+swaps repair at most 192 of the ~2,400 units a layer drops. `initial="greedy"` drops units in
+64 blocks instead, updating every cost after each block (exact on small problems against brute
+force, `tests/compression/test_exchange.py`). In the pilot it brought half-width perplexity
+from 45.8 (`obs`) to 39.1, against 38.7 for the energy refit.
+
+**Arms.** Language models (the round-4 three and Qwen2.5-1.5B, SmolLM2-1.7B, OLMo-2-1B, at
+75% and 50%): `energy:0.01`, `greedy:0.01`, `gswaps:0.01` (greedy, then three rounds of swaps),
+`sens+greedy:0.01` (weighted by each output's next-token loss gradient). Vision (ViT-B/16,
+ConvNeXt-B, DeiT-B, Swin-B, CLIP ViT-B/16) and SmolVLA (both calibration halves,
+`vla-select-greedy`): `energy:0.01`, `swaps:0.01`, `greedy:0.01`, `gswaps:0.01`.
+
+**Rules.**
+
+- *Language models.* An arm passes if its WikiText-2 perplexity is lower than `energy:0.01`'s
+  in at least 10 of the 12 pairs, and in at least 5 of the 6 pairs of the three models no
+  earlier round used, with mean quality not lower. If more than one passes, the lowest mean
+  perplexity ratio wins, and it becomes the language-model default of `shrink_mlps`. If none
+  passes, language models keep the energy refit.
+- *Vision and robot policies.* `greedy` or `gswaps` replaces `swaps:0.01` as their default if
+  it has higher top-1 than `swaps:0.01` in at least 7 of the 10 vision pairs and lower SmolVLA
+  error on both frame sets with both calibration halves. Otherwise `swaps:0.01` stays.
+

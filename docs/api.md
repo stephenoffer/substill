@@ -50,6 +50,9 @@ attention, recurrent or stacked-expert layers, then prune further while distilli
    :toctree: _autosummary
    :nosignatures:
 
+   substill.shrink_mlps
+   substill.ShrunkMLPs
+   substill.model_kind
    substill.GramRecorder
    substill.energy_units
    substill.NeuronSelection

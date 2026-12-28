@@ -112,6 +112,30 @@ against the original.
 ```python
 import substill
 
+report = substill.shrink_mlps(model, calibration_batches, keep=0.5)
+print(report.kind, report.select)  # language energy, for a causal language model
+```
+
+`shrink_mlps` finds every MLP with `gate_proj`/`up_proj`/`down_proj`, `gate_up_proj`/`down_proj`
+or `fc1`/`fc2` layers and records each one's Gram on the calibration batches, leaving out
+positions an `attention_mask` marks as padding. It keeps `keep` of each MLP's units, in
+multiples of 32, refits the down-projection and narrows the MLP in place. A Hugging Face
+model's `config.intermediate_size` follows, so `save_pretrained` output reloads.
+
+**Settings by model kind.** How it picks the units depends on what `substill.model_kind(model)`
+says the model is. What you pass wins: `select="energy"`, `"obs"` or `"swaps"` to choose the
+method, or `kind=` when the guess is wrong. `report.kind` and `report.select` say what was used.
+
+| Kind | Recognized by | Units chosen by |
+|---|---|---|
+| `"language"` | a class name with `ForCausalLM` or `LMHeadModel` | output energy (`energy_units`, `refit_writer`) |
+| `"vision"` | a timm or torchvision model, or a Hugging Face config with `num_channels` | the error after the refit (`exchange_units`, below) |
+| `"policy"` | a LeRobot policy, or a class name with `Policy`, `VLA` or `ActionPrediction` | the error after the refit |
+| `None` | anything else, such as an encoder classifier or CLIP | output energy |
+
+The same steps by hand:
+
+```python
 mlps = [layer.mlp for layer in model.model.layers]
 with substill.GramRecorder([m.down_proj for m in mlps]) as rec:
     for batch in calibration_batches:
@@ -156,7 +180,8 @@ difference 0.022 against 0.032), and 20% closer on the 30 later frames. Calibrat
 other half of the training frames, the gains are 18% and 25%. On five vision models (ViT-B/16,
 DeiT-B, CLIP ViT-B/16, Swin-B and ConvNeXt-B) at 75% and 50% of each MLP, it keeps more
 ImageNet top-1 in 9 of the 10 cases, by 0.4 points on average and up to 1.2 (ConvNeXt-B at
-half width). For language models, keep `energy_units` and `refit_writer`.
+half width). For language models, keep `energy_units` and `refit_writer`, which is what
+`shrink_mlps` does for them.
 
 It solves dense float64 systems, a few times slower than the energy refit: 21 seconds for all
 of SmolVLA's MLPs on one L4 GPU, against 2. The defaults are the measured setting

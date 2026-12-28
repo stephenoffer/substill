@@ -52,6 +52,33 @@ def _pair_gains(
     return num / den - penalty[out][None, :] - (norm * inv_diag - penalty[kept][:, None])
 
 
+BLOCKS = 64  # "greedy" drops units in this many blocks
+
+
+def _eliminate(k: Tensor, w: Tensor, penalty: Tensor, keep: int, step: int) -> Tensor:
+    """Drop units ``step`` at a time, each block the cheapest to lose given the units left.
+
+    Starting from every unit, where the refit is ``w`` itself, the cost of losing unit j with
+    the rest refitted is ``||u_j||^2 / H_jj`` (``H`` the inverse of ``k`` on the units left).
+    Unlike one ranking from full support, the costs are updated after every block, so two
+    units that carry the same signal are not both dropped as each other's backup.
+    """
+    left = torch.arange(len(k), device=k.device)
+    h = torch.cholesky_inverse(torch.linalg.cholesky(k))
+    u = w.clone()
+    while len(left) > keep:
+        cost = u.square().sum(1) / h.diagonal() - penalty[left]
+        drop = cost.topk(min(step, len(left) - keep), largest=False).indices
+        stay = torch.ones(len(left), dtype=torch.bool, device=k.device)
+        stay[drop] = False
+        cross = h[stay][:, drop]
+        x = torch.linalg.solve(h[drop][:, drop], torch.cat([cross.T, u[drop]], 1))
+        h = h[stay][:, stay] - cross @ x[:, : int(stay.sum())]
+        u = u[stay] - cross @ x[:, int(stay.sum()) :]
+        left = left[stay]
+    return left
+
+
 def _propose(
     k: Tensor,
     c: Tensor,
@@ -101,7 +128,7 @@ def exchange_units(
     *,
     ridge: float = 0.01,
     damping: Literal["fixed", "channel", "shrinkage"] = "shrinkage",
-    initial: Literal["energy", "obs"] = "obs",
+    initial: Literal["energy", "obs", "greedy"] = "obs",
     sensitivity: Tensor | None = None,
     rounds: int = 3,
     batch: int = 64,
@@ -127,6 +154,8 @@ def exchange_units(
         initial: "energy" uses the diagonal score. "obs" ranks by the cost of
             deleting one channel with all other channels free to compensate.
             Use "obs" with rounds=0 for a single ranking and joint refit.
+            "greedy" drops units in 64 blocks, updating every cost after each,
+            so units that back each other up are not dropped together.
             The fixed penalty scale always comes from the energy support.
         sensitivity: Optional nonnegative output weights for squared error and
             the matching prior, e.g. from OutputSensitivity. These affect the
@@ -156,7 +185,7 @@ def exchange_units(
         raise ValueError("rounds must be nonnegative and batch positive integers")
     if not math.isfinite(ridge) or ridge <= 0 or damping not in ("fixed", "channel", "shrinkage"):
         raise ValueError("use a positive finite ridge and a known damping mode")
-    if initial not in ("energy", "obs"):
+    if initial not in ("energy", "obs", "greedy"):
         raise ValueError("unknown initial ranking")
     dev = accum_device(gram.device)
     g = gram.to(device=dev, dtype=torch.float64)
@@ -207,6 +236,8 @@ def exchange_units(
         cost.masked_fill_(diag == 0, 0)
         kept = cost.topk(keep).indices.sort().values
         del full_diag
+    elif initial == "greedy":
+        kept = _eliminate(k, w * root, penalty, keep, -(-(n - keep) // BLOCKS))
     shrink_lam = ridge * diag
     weighted_c = c * root if sensitivity is not None else c
 

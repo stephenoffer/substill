@@ -35,6 +35,14 @@
 - The junk survey covers 23 models: Gemma-2-9B, Gemma-3-1B, Phi-4-mini, the mixture-of-experts
   OLMoE-1B-7B and Qwen1.5-MoE-A2.7B, Swin-B, DeiT-B and CLIP ViT-B/16 join the original 15.
   Single-weight pruning reaches every expert. Gemma windows start with BOS, as Gemma expects.
+- `shrink_mlps` and `ShrunkMLPs`: record, choose, refit and narrow every MLP of a model in one
+  call, leaving padded positions out of the Grams. How it chooses units depends on the model's
+  kind, and an explicit `select` or `kind` wins: the error after the refit for vision models
+  and robot policies, output energy for language models and anything else.
+- `model_kind`: whether a model is a generative language model, a vision model or a robot
+  policy (None otherwise), so a function can use the settings measured on that kind.
+- `exchange_units(initial="greedy")`: drop units in 64 blocks, updating every unit's cost after
+  each, so two units that carry the same signal are not both dropped.
 - `exchange_units` and `NeuronSelection`: choose an MLP's units by the error left after the
   refit rather than by each unit's energy, then refit. Halving every MLP of SmolVLA with no
   training, its actions end 30% closer to the full policy's on held-out frames (mean squared

@@ -11,6 +11,13 @@ Arms (``selection:ridge``, keep fractions in ``KEEP``):
 * ``obs:r``    ``exchange_units(initial="obs", damping="shrinkage", rounds=0)``: rank each unit
   by the cost of deleting it with the rest free to compensate, then refit jointly.
 * ``swaps:r``  the same start, then up to three rounds of exact drop/add exchanges.
+* ``obs-fixed:r``, ``swaps-fixed:r`` the same with ``damping="fixed"``: one ridge for every
+  unit, r times the mean energy of the energy-ranked units, as ``refit_writer`` uses.
+* ``obs/uniform:r`` the ``obs:r`` units refitted by ``refit_writer``, and ``energy/shrink:r``
+  the energy units refitted with per-unit shrinkage: which half of ``obs`` does the damage.
+* ``greedy:r``, ``gswaps:r`` units dropped a block at a time (``initial="greedy"``), every
+  cost updated after each block, then for ``gswaps`` the three rounds of exchanges.
+* ``sens+...`` the same with the selection weighted by ``OutputSensitivity`` (below).
 * ``alloc+...`` (LLMs only) the same, with per-layer widths from ``allocate_neurons`` on
   ``E[a_j^2] * sum_o s_o W_oj^2``, ``s`` the next-token loss gradient's mean square at each
   MLP output (``OutputSensitivity``, 8 calibration windows), each layer within 10% of the
@@ -40,19 +47,47 @@ ALLOC_ARMS = ("alloc+energy:0.01", "alloc+obs:0.2")
 # Added after the first results (see README): the study's ridge of 0.2 came from 8,192
 # calibration rows; with the survey's 262,144 the energy refit does best at 0.01.
 EXPLORE_ARMS = ("obs:0.01", "swaps:0.01")
+# Round 4 (see README): is the language-model loss the per-unit shrinkage?
+LLM_ROUND4 = (
+    "energy:0.01",
+    "obs-fixed:0.01",
+    "swaps-fixed:0.01",
+    "obs/uniform:0.01",
+    "energy/shrink:0.01",
+    "sens+swaps-fixed:0.01",
+)
+# Round 5: elimination a block at a time.
+ROUND5 = ("energy:0.01", "swaps:0.01", "greedy:0.01", "gswaps:0.01")
 
 
-def fit(gram, writer, k, arm):
+def fit(gram, writer, k, arm, sens=None):
     """Kept units and refitted writer for one MLP."""
-    how, ridge = arm.split("+")[-1].split(":")
+    *prefix, rule = arm.split("+")
+    rule, ridge = rule.split(":")
+    ridge = float(ridge)
+    select, _, refit = rule.partition("/")
+    how, _, damping = select.partition("-")
     gram, w = gram.to(DEV, torch.float64), writer.weight
     if how == "energy":
+        if refit == "shrink":
+            r = exchange_units(
+                gram, w, k, initial="energy", damping="shrinkage", ridge=ridge, rounds=0
+            )
+            return r.units, r.writer
         units = energy_units(gram, w, k)
-        return units, refit_writer(gram, w, units, float(ridge))
-    rounds = {"obs": 0, "swaps": 3}[how]
+        return units, refit_writer(gram, w, units, ridge)
     r = exchange_units(
-        gram, w, k, initial="obs", damping="shrinkage", ridge=float(ridge), rounds=rounds
+        gram,
+        w,
+        k,
+        initial="greedy" if how in ("greedy", "gswaps") else "obs",
+        damping=damping or "shrinkage",
+        ridge=ridge,
+        rounds={"obs": 0, "swaps": 3, "greedy": 0, "gswaps": 3}[how],
+        sensitivity=sens.to(DEV) if "sens" in prefix else None,
     )
+    if refit == "uniform":
+        return r.units, refit_writer(gram, w, r.units, ridge)
     return r.units, r.writer
 
 
@@ -121,7 +156,7 @@ def main():
     }
     print("base", record["base"], "old check fails", record["old_symmetry_check_fails"], flush=True)
     sens = None
-    if any(a.startswith("alloc+") for a in arms):
+    if any(a.startswith(("alloc+", "sens+")) for a in arms):
         sens = sensitivities(model, sites, evaluate.data["calib"])
         torch.cuda.empty_cache()
     saved = snapshot(sites)
@@ -140,8 +175,8 @@ def main():
                     torch.stack(scores), uniform[0], spread=0.1, alignment=ROUND
                 )
             t0 = time.monotonic()
-            for site, g, k in zip(sites, gram_list, widths, strict=True):
-                units, writer = fit(g, site.writer, k, arm)
+            for i, (site, g, k) in enumerate(zip(sites, gram_list, widths, strict=True)):
+                units, writer = fit(g, site.writer, k, arm, sens and sens[i])
                 narrow_mlp(site.owner, units.to(site.writer.weight.device), writer_weight=writer)
             seconds = time.monotonic() - t0
             run = {
