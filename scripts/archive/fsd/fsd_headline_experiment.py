@@ -93,7 +93,7 @@ def load_teacher_and_data(args):
 
     ``--teacher tiny`` builds a small random GPT-2 + synthetic data for an offline
     smoke test of the full pipeline (no HF download); used to validate the CPSD
-    variants before submitting real Anyscale jobs.
+    variants before submitting real GPU jobs.
     """
     if args.teacher == "tiny":
         from transformers import GPT2Config, GPT2LMHeadModel

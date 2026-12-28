@@ -1,6 +1,6 @@
 # Capacity study: audit and follow-up experiments
 
-This note audits the capacity patch and the study *What survives recovery* (22 December 2026), and reports the follow-up experiments from the study's section 6. Every run used Anyscale jobs launched by `scripts/capacity/submit.sh`. The patch's numbers come from the capacity lab kit; the follow-ups extend that kit with the scripts in `scripts/capacity/`.
+This note audits the capacity patch and the study *What survives recovery* (22 December 2026), and reports the follow-up experiments from the study's section 6. Every run was a GPU job launched by `scripts/capacity/submit.sh`. The patch's numbers come from the capacity lab kit; the follow-ups extend that kit with the scripts in `scripts/capacity/`.
 
 ## Summary
 

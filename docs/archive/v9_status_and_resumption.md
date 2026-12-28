@@ -10,7 +10,7 @@ Two cloud matrices submitted on 2026-04-25, all 12 jobs finished SUCCESS by end 
 - **`v9-apr25` — full 8-rung short matrix at 800 steps.** Verifies the v9 fixes are net-positive across the ablation ladder.
 - **`v9-apr25-long` — focused 4-rung subset at 4000 steps** (rungs 0, 1, 4, 6). Tests whether rankings hold under a real training budget.
 
-Each rung is a separate Anyscale job named `fasd-ladder-v9-apr25-<rung>` or `fasd-ladder-v9-apr25-long-<rung>`. Results persist to `$ANYSCALE_ARTIFACT_STORAGE/fasd/v9-apr25/` (and `…/v9-apr25-long/`) — durable across cluster teardown.
+Each rung is a separate job named `fasd-ladder-v9-apr25-<rung>` or `fasd-ladder-v9-apr25-long-<rung>`. Results persist to `$ANYSCALE_ARTIFACT_STORAGE/fasd/v9-apr25/` (and `…/v9-apr25-long/`) — durable across cluster teardown.
 
 ## How to check status
 

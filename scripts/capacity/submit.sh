@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit one capacity-lab Anyscale job: this checkout plus the lab kit, running lab.sh stages.
+# Submit one capacity-lab GPU job: this checkout plus the lab kit, running lab.sh stages.
 #
 #   KIT=~/Downloads/Substill-Capacity-Lab bash scripts/capacity/submit.sh <tag> <node> <stage>...
 #

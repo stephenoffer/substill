@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""F-ASD ablation entrypoint used by the Anyscale job matrix.
+"""F-ASD ablation entrypoint used by the job matrix.
 
 Reads the rung name from ``FASD_RUNG`` env var and runs the matching
 configuration on a GPT-2 teacher + WikiText-2 corpus. Writes a
@@ -62,7 +62,7 @@ def _resolve_output_dir(tag: str) -> str:
     explicit = os.environ.get("FASD_OUTPUT_DIR")
     if explicit:
         return explicit
-    # Anyscale exports ANYSCALE_ARTIFACT_STORAGE to a persistent S3-backed path
+    # Jobs export ANYSCALE_ARTIFACT_STORAGE to a persistent S3-backed path
     # that survives cluster teardown — prefer it so `so we can pick it up` works
     # across cluster restarts.
     base = os.environ.get("ANYSCALE_ARTIFACT_STORAGE")
@@ -498,7 +498,7 @@ def main():
             "config": config,
             "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "host": os.environ.get("HOSTNAME", ""),
-            "anyscale_job": os.environ.get("ANYSCALE_JOB_NAME", ""),
+            "job": os.environ.get("ANYSCALE_JOB_NAME", ""),
         },
     )
     _update_progress_md(output_dir, args.tag)

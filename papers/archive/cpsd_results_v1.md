@@ -1,4 +1,4 @@
-# CPSD validation v1 — GPT-2 + WikiText-2 (Anyscale A10G)
+# CPSD validation v1 — GPT-2 + WikiText-2 (A10G)
 
 **Date:** 2026-06-17. First empirical test of whether CPSD's novel components beat the
 F-ASD / FSD baselines at matched compression. Honest, mixed-but-promising.
@@ -8,7 +8,7 @@ F-ASD / FSD baselines at matched compression. Honest, mixed-but-promising.
 - Teacher: GPT-2 (124.4M), val PPL 58.90. Corpus: WikiText-2-raw, seq 128, batch 8.
 - 500 distillation steps, AdamW lr 3e-4 (StiefelAdam for Stiefel params), forward-KL loss
   for ALL variants (so the only difference is the novel component, not the objective).
-- Compute: separate Anyscale jobs, one per (compression × seed), compute-config
+- Compute: separate jobs, one per (compression × seed), compute-config
   `asd-gpu-head` (single A10G). Harness `scripts/archive/fsd/fsd_headline_experiment.py`; submit
   `scripts/archive/cpsd/cpsd_experiment_submit.sh`; aggregate `scripts/archive/cpsd/cpsd_aggregate.py`.
 - Compression ratios reported are INFERENCE (folded) — CPSD's factored `V_in/V_out`
@@ -106,7 +106,7 @@ teacher (init PPL ~65k), so init circuit-fidelity is second-order and per-branch
 beats circuit preservation. CPI is an honest negative result; the defensible novel win is
 manifold-trained bases over frozen absorbed-init. See docs/cpsd.md for the full tables.
 
-## Measured — head-to-head harness + vision arm (2026-06-18, Anyscale A10G)
+## Measured — head-to-head harness + vision arm (2026-06-18, A10G)
 
 **GPT-2 + WikiText-2 head-to-head (`scripts/archive/cpsd/cpsd_compare.py`, n=3 seeds, 300 steps, teacher 58.90):**
 

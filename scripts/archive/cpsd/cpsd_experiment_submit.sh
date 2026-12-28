@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the CPSD validation matrix as independent small-GPU (A10G) Anyscale jobs.
+# Submit the CPSD validation matrix as independent small-GPU (A10G) jobs.
 #
 # Each job runs scripts/archive/fsd/fsd_headline_experiment.py for ONE (compression x seed) cell,
 # training the baseline + novel variants head-to-head on GPT-2 + WikiText-2:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Anyscale entrypoint for submit.sh: install, run the sweep, print the result to the log.
+# Job entrypoint for submit.sh: install, run the sweep, print the result to the log.
 set -euo pipefail
 TAG="$1"
 shift

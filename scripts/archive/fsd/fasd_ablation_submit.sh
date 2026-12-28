@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the F-ASD ablation matrix as independent Anyscale jobs.
+# Submit the F-ASD ablation matrix as independent jobs.
 # Each job runs one rung of scripts/archive/fsd/fasd_ablation.py on one A10G.
 #
 # v11 (default): matched-compression sweep — every rung at 2x AND 4x — to
@@ -58,7 +58,7 @@ else
   done
 fi
 
-echo "Submitting ${#JOBS[@]} Anyscale jobs"
+echo "Submitting ${#JOBS[@]} jobs"
 echo "  TAG=${TAG}"
 echo "  TEACHER=${TEACHER}"
 echo "  MODE=${MODE}"

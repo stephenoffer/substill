@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit one Anyscale job that runs scripts/junk/sweep.py on one model.
+# Submit one GPU job that runs scripts/junk/sweep.py on one model.
 #
 #   bash scripts/junk/submit.sh <tag> <instance type> <llm|vision> <model> [sweep args...]
 #   bash scripts/junk/submit.sh qwen7b g6e.4xlarge llm Qwen/Qwen2.5-7B

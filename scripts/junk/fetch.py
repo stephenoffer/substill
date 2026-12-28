@@ -1,4 +1,4 @@
-"""Pull a sweep's result JSON out of its Anyscale job log.
+"""Pull a sweep's result JSON out of its job log.
 
 python scripts/junk/fetch.py <job id> <tag> docs/results/junk/<tag>.json
 """

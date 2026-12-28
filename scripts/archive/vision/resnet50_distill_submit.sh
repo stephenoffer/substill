@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the ResNet50 vision benchmark as independent A10G Anyscale jobs (the non-LLM arm).
+# Submit the ResNet50 vision benchmark as independent A10G jobs (the non-LLM arm).
 #
 # Each job runs scripts/archive/vision/resnet50_distill.py for ONE width-ratio on CIFAR-10: it warms up the
 # teacher's head (ImageNet backbone -> real CIFAR classifier), then builds a channel-narrowed

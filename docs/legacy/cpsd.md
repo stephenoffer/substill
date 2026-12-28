@@ -107,7 +107,7 @@ level* (`tests/test_fsd_cpi_llama_fidelity.py`) but does not translate to a fina
 
 ## Head-to-head vs competitor mechanism (measured, GPT-2 + WikiText-2)
 
-`scripts/archive/cpsd/cpsd_compare.py` on Anyscale A10G, **n=3 seeds**, 300 steps, teacher PPL 58.90, ≈4.35×
+`scripts/archive/cpsd/cpsd_compare.py` on an A10G, **n=3 seeds**, 300 steps, teacher PPL 58.90, ≈4.35×
 compression. Final validation PPL (mean ± std). The **Dobi-SVD foil** is the same MT+DDR pipeline
 but with the rank chosen by *reconstruction* (phase-A reconstruction-only selection → fold → KD
 fine-tune), so the contrast isolates *what drives the rank*. This table uses the current default
@@ -193,7 +193,7 @@ not commute with a basis rotation. At full width the student reproduces the teac
 provide the end-to-end path, and `scripts/archive/vision/resnet50_distill.py` is the absorbed-vs-random
 matched-compression ladder. Tested on a real torchvision ResNet (`tests/test_fsd_vision_resnet.py`).
 
-**Measured: ResNet50 → CIFAR-10** (Anyscale A10G, teacher top-1 73.6% from a 300-step linear
+**Measured: ResNet50 → CIFAR-10** (A10G, teacher top-1 73.6% from a 300-step linear
 probe, 2000 distillation steps). Absorbed-init subspace distillation beats random-init at
 matched compression by a wide margin, the vision counterpart of §1.
 

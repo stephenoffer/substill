@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Submit the matched-compression head-to-head comparison as independent A10G Anyscale jobs.
+# Submit the matched-compression head-to-head comparison as independent A10G jobs.
 #
 # Each job runs scripts/archive/cpsd/cpsd_compare.py for ONE (arch-multiplier x seed) cell on
 # GPT-2 + WikiText-2, training all variants head-to-head:

@@ -86,7 +86,7 @@ No GPU or download handy? Clone the repository and run `python examples/learned_
 
 ### How much of a popular model is junk?
 
-We measured it on 23 popular open models: fourteen LLMs up to 14B parameters (two of them mixture-of-experts), seven image classifiers and two robot policies, as Anyscale jobs. For each MLP, substill ranks the hidden units by the output energy they write, deletes the weakest and refits the output weights. Then we score the model on held-out data, with no training at all, and again after a short distillation.
+We measured it on 23 popular open models: fourteen LLMs up to 14B parameters (two of them mixture-of-experts), seven image classifiers and two robot policies. For each MLP, substill ranks the hidden units by the output energy they write, deletes the weakest and refits the output weights. Then we score the model on held-out data, with no training at all, and again after a short distillation.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/junk_oneshot-dark.png">

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Drive the capacity lab and its follow-up experiments on a fresh Linux x86-64 node.
-# submit.sh makes this the Anyscale job entrypoint, but any machine with Python 3.12,
+# submit.sh makes this the job entrypoint, but any machine with Python 3.12,
 # git, curl and internet access works.
 #
 #   bash scripts/capacity/lab.sh <tag> <stage>...

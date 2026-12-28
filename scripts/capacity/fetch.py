@@ -1,4 +1,4 @@
-"""Extract the measurements a lab.sh `emit` stage printed into an Anyscale job's log.
+"""Extract the measurements a lab.sh `emit` stage printed into a job's log.
 
 anyscale job logs --id <job> > job.log
 python scripts/capacity/fetch.py job.log <tag> <destination-dir>

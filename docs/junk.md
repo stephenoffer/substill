@@ -2,7 +2,7 @@
 
 We took 23 popular open models (fourteen LLMs from 0.5B to 14B parameters, two of them
 mixture-of-experts models; seven ImageNet classifiers; two robot policies) and asked one
-question: how much of each model can you delete before it notices? Every run was an Anyscale job, and every number on this page comes from a JSON file in
+question: how much of each model can you delete before it notices? Every number on this page comes from a JSON file in
 [`docs/results/junk/`](https://github.com/stephenoffer/substill/tree/main/docs/results/junk).
 
 ## What we found
