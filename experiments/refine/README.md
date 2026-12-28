@@ -87,7 +87,7 @@ though its perplexity is still 15.3 against 12.5.
 
 **Result, third family (2026-12-27): passes.** Gemma-3-1B at 70% removed: `gradual` 60.4%
 (perplexity 21.3), `gradual-alloc` 63.1% (20.8), +2.7 points with lower perplexity (the bar
-was 1.5). One run; Gemma's run-to-run noise is not measured. After the 50% starting cut,
+was 1.5). Replicated in Phase 3 below. After the 50% starting cut,
 before training, the two arms were 78.8% and 79.7%.
 
 ## Phase 3: Gemma-3-1B replicates (`ref4-*`)
@@ -99,3 +99,18 @@ model change); both arms in a job share it, so each pair is like for like.
 
 **Rule (fixed before the runs):** over the three data orders, `gradual-alloc` beats `gradual`
 by more than 1.5 points of quality on average, with lower perplexity in every pair.
+
+**Result (2026-12-27): passes.** Quality kept, with WikiText-2 perplexity in brackets:
+
+| Data order | `gradual` | `gradual-alloc` | Gain |
+|---|---:|---:|---:|
+| seed 0 (`ref3-gemma3-1b`) | 60.4% (21.3) | 63.1% (20.8) | +2.7 |
+| seed 1 (`ref4-gemma3-1b-s1`) | 57.9% (21.3) | 61.6% (20.7) | +3.7 |
+| seed 2 (`ref4-gemma3-1b-s2`) | 59.3% (21.3) | 62.6% (20.6) | +3.3 |
+| Mean | 59.2% | 62.4% | +3.2 |
+
+The average gain is 3.2 points (the bar was 1.5), and perplexity is lower in every pair. The
+spread across data orders is 1.3 points for `gradual` and 0.8 for `gradual-alloc`, so the
+smallest gain (+2.7) is still twice the larger spread. Seed 0 ran on the code before 9dcb0ff
+and seeds 1 and 2 on 9dcb0ff; the 50% starting cut, before training, scored 78.5% and 80.8%
+on 9dcb0ff against 78.8% and 79.7% before it.

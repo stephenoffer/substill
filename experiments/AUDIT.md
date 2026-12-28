@@ -80,8 +80,9 @@ low-rank plus sparse, loss-prioritized data, and distilling on the teacher's own
 
 Worth pursuing next, in order:
 1. Done: the recipe passes at 50% and 60% (+2.7 to +5.4 points over equal cuts in four single
-   runs) and on a third family, Gemma-3-1B at 70% (+2.7), with lower perplexity in every run
-   (`experiments/refine`). Next: replicates there, and the recipe on larger models.
+   runs) and on a third family, Gemma-3-1B at 70% (+3.2 on average over three data orders,
+   +2.7 to +3.7 each), with lower perplexity in every run (`experiments/refine`). Next:
+   replicates at 50% and 60%, and the recipe on larger models.
 2. Its bit budget: at equal storage, 4-bit quantization beats 70% pruning, and 30–50% pruning
    plus 4 bits is the frontier (`experiments/quantal`). The per-layer budget may move that
    frontier; untested.
