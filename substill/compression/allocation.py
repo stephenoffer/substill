@@ -40,7 +40,7 @@ Example::
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import torch
 from torch import Tensor, nn
@@ -170,7 +170,7 @@ def loss_saliency(weight: Tensor, sensitivity: Tensor, energy: Tensor) -> Tensor
 
 @torch.no_grad()
 def layer_sparsities(
-    saliencies: Sequence[Tensor],
+    saliencies: Iterable[Tensor],
     target: float,
     *,
     spread: float = 0.1,
@@ -188,7 +188,8 @@ def layer_sparsities(
     sample of ``sample`` saliencies.
 
     Args:
-        saliencies: One tensor per layer, for example from :func:`loss_saliency`.
+        saliencies: One tensor per layer, for example from :func:`loss_saliency`, read once:
+            a generator keeps only one layer's saliencies in memory at a time.
         target: The share of all their weights to remove.
         spread: How far a layer's sparsity may move from ``target``. ``0`` gives every layer
             ``target``.
@@ -204,7 +205,7 @@ def layer_sparsities(
         raise ValueError(f"target must be in [0, 1), got {target}")
     if spread < 0:
         raise ValueError(f"spread must be >= 0, got {spread}")
-    if not saliencies or sample < 1:
+    if sample < 1:
         raise ValueError("need at least one saliency and sample >= 1")
     g = torch.Generator().manual_seed(seed)
     srt, sizes, lo, hi = [], [], [], []
@@ -222,6 +223,8 @@ def layer_sparsities(
         cap = 1 - 1 / s.shape[-1]  # the most a pruner removes while every row keeps a weight
         lo.append(min(max(0.0, target - spread), cap))
         hi.append(min(target + spread, cap))
+    if not sizes:
+        raise ValueError("need at least one saliency and sample >= 1")
     total = sum(sizes)
 
     def share(fractions: list[float]) -> float:

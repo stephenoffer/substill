@@ -129,6 +129,14 @@ def test_layer_sparsities_hits_the_target_and_respects_the_spread():
     assert sp[2] > sp[0] > sp[1]  # the least salient layer loses the most
 
 
+def test_layer_sparsities_takes_a_generator():
+    torch.manual_seed(0)
+    sal = [torch.rand(100, 50), torch.rand(50, 50) * 10, torch.rand(200, 10) * 0.1]
+    assert layer_sparsities(iter(sal), 0.6, spread=0.5) == layer_sparsities(sal, 0.6, spread=0.5)
+    with pytest.raises(ValueError, match="at least one saliency"):
+        layer_sparsities(iter([]), 0.6)
+
+
 def test_layer_sparsities_matches_the_experiment_it_came_from():
     ref = pytest.importorskip("experiments.topology.criteria").layer_sparsities
 

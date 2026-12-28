@@ -54,6 +54,11 @@
   layers, 12 of 38,016 rows change at 50% removed and 144 at 70%, almost all in the first
   layer's attention output projection.
 
+- The per-matrix budget (`substill.prune(loss=...)` and `prune_while_distilling`) scores one
+  matrix at a time. Before, it held a float32 saliency for every pruned weight at once, about
+  26 GB for OLMoE-1B-7B. `layer_sparsities` takes any iterable, and an empty one raises
+  `ValueError` instead of `ZeroDivisionError`.
+
 - `kd="distillm_skl"` and `kd="distillm_srkl"` give DistiLLM's skew KL and skew reverse KL.
   `kd="skew_kl"` stays `KL(p_s || 0.1 p_t + 0.9 p_s)`, which is neither and is bounded by 0.105
   nats per token; the docs had called it DistiLLM's.

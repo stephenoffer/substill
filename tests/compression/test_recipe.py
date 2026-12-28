@@ -1,6 +1,7 @@
 """The one-call recipe on tiny models of many kinds: it prunes what it should, refits, distills."""
 
 import copy
+import weakref
 
 import pytest
 import torch
@@ -8,6 +9,7 @@ import torch.nn.functional as F
 from torch import nn
 
 import substill
+from substill.compression.allocation import OutputSensitivity
 from substill.compression.matrices import find, slow_attention, watch
 from substill.compression.recipe import prune, prune_while_distilling
 from substill.compression.weight_prune import prune_weights
@@ -262,6 +264,25 @@ def test_a_loss_gives_each_matrix_its_own_share_and_meets_the_total():
     assert planned == pytest.approx(0.6)
     for mat, t, s in zip(report.matrices, report.targets, report.sparsity, strict=True):
         assert s == pytest.approx(int(t * mat.cols) / mat.cols)  # whole weights per row
+
+
+def test_the_budget_holds_one_matrixs_saliencies_at_a_time(monkeypatch):
+    # all at once they are a float32 copy of every pruned weight: 26 GB for OLMoE-1B-7B
+    alive, most = [], [0]
+    make = OutputSensitivity.saliency
+
+    def saliency(rec, i):
+        alive[:] = [a for a in alive if a() is not None]
+        most[0] = max(most[0], len(alive))
+        out = make(rec, i)
+        alive.append(weakref.ref(out))
+        return out
+
+    monkeypatch.setattr(OutputSensitivity, "saliency", saliency)
+    model, calib = CASES["gpt2"]()
+    report = prune(model.eval(), calib, 0.6, loss=lambda m, ids: m(ids, labels=ids).loss)
+    assert len(report.matrices) > 2
+    assert most[0] <= 1  # the one before is still the allocation's loop variable
 
 
 def test_two_of_four():

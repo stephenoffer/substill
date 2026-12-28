@@ -183,10 +183,10 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
             p.requires_grad_(f)
     if not any(bool(c.any()) for c in rec.count):
         raise ValueError("the loss's backward pass reached none of the weight matrices")
-    saliency = [
+    saliency = (  # one matrix at a time: all at once is a float32 copy of every weight
         rec.saliency(i) if rec.count[i].any() else torch.zeros(m.groups, m.rows, m.cols)
         for i, m in enumerate(mats)
-    ]
+    )
     return layer_sparsities(saliency, sparsity, spread=spread)
 
 
