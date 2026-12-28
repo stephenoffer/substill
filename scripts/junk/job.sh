@@ -31,6 +31,7 @@ else
     if [[ $1 == refine ]]; then MODULE=experiments.refine.run; shift; fi
     if [[ $1 == anynet ]]; then MODULE=experiments.anynet.run; shift; fi
     if [[ $1 == exchange ]]; then MODULE=experiments.exchange.run; shift; fi
+    if [[ $1 == paired ]]; then MODULE=experiments.paired.run; shift; fi
 fi
 python -c "import torch; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name())"
 OUT="${HF_HOME:-$HOME}/junk-$TAG.json"
