@@ -1,5 +1,7 @@
 # How F-ASD works
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md).
+
 For usage, see [quickstart.md](quickstart.md). This document explains
 the mechanism and how F-ASD differs from the related literature.
 

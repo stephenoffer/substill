@@ -148,6 +148,7 @@
 - `substill.arch`. To profile an architecture that isn't detected, pass
   `profile(branches=[...])` or call `register_detector`.
 - The `omegaconf` and `tqdm` dependencies. A plain install needs only PyTorch.
+- The `fasd` import alias, deprecated since the rename in 0.4. Import `substill` instead.
 
 ### Fixed
 

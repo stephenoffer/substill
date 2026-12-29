@@ -1,5 +1,7 @@
 # FSD rebuild — handoff
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md).
+
 This document describes what has been built in the FSD rebuild, what is tested, and what remains to execute on H100 cluster compute.
 
 ## Status snapshot

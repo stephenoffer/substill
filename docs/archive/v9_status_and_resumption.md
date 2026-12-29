@@ -1,5 +1,7 @@
 # F-ASD v9 — current state & resumption guide
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md).
+
 Status snapshot for the v9-apr25 ablation round, written so that any future
 session can pick up the work without conversation history.
 

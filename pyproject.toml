@@ -46,7 +46,7 @@ Changelog = "https://github.com/stephenoffer/substill/blob/main/CHANGELOG.md"
 Issues = "https://github.com/stephenoffer/substill/issues"
 
 [tool.setuptools.packages.find]
-include = ["substill*", "fasd"]
+include = ["substill*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "substill.__version__" }

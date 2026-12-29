@@ -1,5 +1,7 @@
 # CPSD: circuit-preserving subspace distillation
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md).
+
 > **The numbers in this document are unverified and partly invalidated.**
 > See **[init_findings.md](../init_findings.md)**. Two problems affect every table below:
 >

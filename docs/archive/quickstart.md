@@ -1,5 +1,7 @@
 # F-ASD quickstart
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md). `import fasd` was removed in 0.5.0; the same functions are in `substill`.
+
 Three steps: profile, build, train. F-ASD works on decoder-only LLM
 teachers out of the box (GPT-2 and Llama-family; register a custom
 detector for others). For the full mechanism and design rationale see

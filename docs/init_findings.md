@@ -7,7 +7,7 @@ batch 4, A10G. Every arm shares the student architecture (`n_embd=324`,
 grad-clip 1.0), the schedule (10% linear warmup → cosine), the data order, and the
 seed. Teacher validation PPL **50.86**. Reproduce with `scripts/analysis/bench.py`.
 
-This document exists because several conclusions in `docs/legacy/cpsd.md` and `README.md`
+This document exists because several conclusions in `docs/archive/cpsd.md` and `README.md`
 were reached under a configuration that silently differed from the one they
 describe. The results below supersede them where they conflict.
 
@@ -371,7 +371,7 @@ What this pass does contribute:
    attention heads were shattered by a rounding rule that contradicted its own docstring
    (§9); fixing it is worth **7.2% PPL at matched parameters and ~11% less wall-clock**.
 2. A **benchmark rig** that matches compute rather than steps and tunes the LR per arm.
-   Either correction alone reverses at least one published ranking in `docs/legacy/cpsd.md`
+   Either correction alone reverses at least one published ranking in `docs/archive/cpsd.md`
    (§3, §4).
 3. Seven **reproducible negative results** (§2, §4, §4b, §4c, §9a, §9b, §10b), one
    **retraction of our own** (§4a, killed by a double-normalization bug we found and

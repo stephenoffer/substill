@@ -1,5 +1,7 @@
 # FSD rebuild — final report
 
+> **Archived.** This page records an earlier stage of the project (the F-ASD/FSD era) and is not maintained: its APIs, numbers and conclusions may be out of date. For current usage see the [guide](../guide.md), and for verified results [benchmarks](../benchmarks.md).
+
 **Date**: 2026-05-02
 
 ## Executive summary
