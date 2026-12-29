@@ -827,6 +827,64 @@ def part_h(record, seeds, model, steps=2000, batch=4):
             del result
 
 
+def part_i(record, seeds, lrs, steps=2000, batch=4):
+    """Training V against a frozen V, both through LRD's code path at today's defaults.
+
+    The part-d protocol (llama-160m to a 52.9M student, width ratio 0.5, 4 x 128 tokens per
+    update, 2,000 updates, three seeds), with ``v_every`` and ``v_lr`` at their defaults. The
+    control is the same configuration with ``v_lr=1e-12``, so the arms differ only in whether
+    V trains: both have the consistency loss, the optimizer and the schedule.
+
+    Decision rule, fixed before the runs: each arm takes the learning rate in ``lrs`` with the
+    lowest validation perplexity (held-out rows 2048-2303) averaged over the seeds. The result
+    is the test perplexity (rows 2304-2559) of LRD at its rate against the control at its
+    rate, as a paired row bootstrap averaged over seeds, reported whatever its sign.
+    """
+    hf_teacher = read(Path("data/llama")).to(DEV)
+    x_val, _ = reserved(CACHE, Path("data"), 2048, 256)
+    x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
+    runs = record.setdefault("v_vs_frozen", {})
+    for seed in seeds:
+        rows = training_rows(seed, batch * steps)
+        loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+        for lr in lrs:
+            for arm, extra in (("lrd", {}), ("frozen_basis", {"v_lr": 1e-12})):
+                key = f"{arm}/seed{seed}/lr{lr:g}"
+                if key in runs:
+                    continue
+                cfg = substill.LRDConfig.for_ratio(
+                    hf_teacher,
+                    width_ratio=0.5,
+                    steps=steps,
+                    seed=seed,
+                    device=DEV.type,
+                    shuffle=False,
+                    lr=lr,
+                    **extra,
+                )
+                tic = time.monotonic()
+                result = substill.learned_restriction_distill(hf_teacher, loader, config=cfg)
+                seconds = time.monotonic() - tic
+                m = result.student.to(DEV).eval()
+                val, val_rows = test_ppl(m, x_val)
+                ppl, per_row = test_ppl(m, x_test)
+                runs[key] = {
+                    "val_ppl": val,
+                    "val_rows": val_rows,
+                    "ppl": ppl,
+                    "rows": per_row,
+                    "v_every": cfg.v_every,
+                    "v_lr": cfg.resolved_v_lr(hf_teacher),
+                    "final_kd": result.final_kd,
+                    "max_principal_angle": result.max_principal_angle,
+                    "seconds": seconds,
+                }
+                print("v_vs_frozen", key, round(val, 3), round(ppl, 3), round(seconds), flush=True)
+                save(OUT, record)
+                del result, m
+                torch.cuda.empty_cache()
+
+
 DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
 
 
@@ -885,7 +943,7 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=list("abcdefgh"), default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=list("abcdefghi"), default=["a", "b"])
     parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
@@ -925,6 +983,8 @@ def main():
         part_g(record)
     if "h" in args.parts:
         part_h(record, args.seeds, args.model)
+    if "i" in args.parts:
+        part_i(record, args.seeds, args.sweep_lrs)
 
 
 if __name__ == "__main__":
