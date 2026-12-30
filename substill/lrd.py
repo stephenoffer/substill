@@ -286,14 +286,15 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
 # ---------------------------------------------------------------------------
 
 
-#: Default trust-region step for ``V``: radians of RMS rotation per step.
+#: Default normalized step for ``V`` (``v_trust_region``): the RMS angle, in radians, of each
+#: update of ``V``, an upper bound on how far ``span(V)`` turns per update.
 #:
-#: Unlike the ambient rule it replaces, this is dimensionless -- it is a *rotation*, and the same
+#: Unlike the ambient rule it replaces, this is dimensionless -- it is an angle, and the same
 #: number means the same motion on a 768-wide teacher and a 2048-wide one. That does **not** make
 #: it tuning-free: the *optimal* rotation budget is still a hyperparameter, like any learning
-#: rate. What the trust region buys is that a single value now exists that works across scales,
-#: and that its failure mode is diagnosable (``LRDResult.max_principal_angle`` runs away toward
-#: pi/2).
+#: rate. What the normalized step buys is that a single value now exists that works across
+#: scales, and that its failure mode is diagnosable (``LRDResult.max_principal_angle`` runs away
+#: toward pi/2).
 #:
 #: ``0.002`` is the best value measured at **both** 160M and 1.3B (``docs/learned_restriction.md``
 #: §11f). An earlier default of ``0.005`` was picked from a 160M sweep where 0.002 and 0.005 tied;
@@ -331,13 +332,22 @@ class LRDConfig:
     and 75.04 at 1e-4, and LRD beat its frozen-basis control at every rate. At 2 x 128 tokens
     per step, 2e-4 beat 5e-4 and 1e-3 as well. See ``docs/capacity_audit.md``.
     """
-    v_lr: float = 0.0  # Stiefel step for V; 0.0 selects the default (see below)
-    v_trust_region: bool = True
-    """Measure ``V``'s step in *rotation* rather than in ambient length.
+    v_lr: float = 0.0
+    """Step for ``V``; ``0.0`` selects the default (:meth:`resolved_v_lr`).
 
-    With the trust region on, ``v_lr`` **is the RMS angle, in radians, that ``V`` turns per
-    step** -- a dimensionless quantity that means the same motion on a 768-wide teacher and a
-    2048-wide one. With it off, ``v_lr`` is a raw Adam step in the ambient ``(d, k)`` space
+    With ``v_trust_region`` (the default) it is in radians per update of ``V`` (one update every
+    ``v_every`` steps): the RMS angle of the step, an upper bound on how far ``span(V)`` turns.
+    Only the step's horizontal part turns the span; with a free core that is about 0.93 of it
+    at ``k/d = 1/4`` and less at larger ``k/d``. It is still a hyperparameter.
+    """
+    v_trust_region: bool = True
+    """Give every update of ``V`` the same length instead of taking a raw Adam step.
+
+    Despite the name this is a normalized step, not a trust region: every update of ``V`` has
+    tangent length ``v_lr * sqrt(k)``, whatever the gradient, so ``v_lr`` **is the RMS angle,
+    in radians, of each update** -- a dimensionless quantity that means the same motion on a
+    768-wide teacher and a 2048-wide one, and an upper bound on the subspace rotation (see
+    ``v_lr``). With it off, ``v_lr`` is a raw Adam step in the ambient ``(d, k)`` space
     whose effect on the subspace scales with ``sqrt(d k)``, which is why the ambient rule needed
     the hand-fitted constant ``min(1e-3, 0.77 / d)``.
 
@@ -346,7 +356,7 @@ class LRDConfig:
     every scale (0.005 is fine at 160M and over-rotates badly at 1.3B). What it buys is that
 
     * the knob is a **physical quantity** -- radians -- so a value transfers between teachers
-      instead of needing a fitted ``1/d`` rule, and a single default (0.002 per step at
+      instead of needing a fitted ``1/d`` rule, and a single default (0.002 per update at
       ``v_every=1``) works at both
       scales measured;
     * its failure mode is **diagnosable**: over-rotation drives
@@ -470,16 +480,16 @@ class LRDConfig:
     def resolved_v_lr(self, teacher: nn.Module) -> float:
         """The Stiefel step, applying the default when ``v_lr <= 0``.
 
-        Under the trust region (the default) this is an angle in radians per update of ``V``,
-        ``0.002 * sqrt(v_every)``, and does **not** depend on the teacher: the quantity it
-        controls -- how far ``V`` rotates -- is already scale-free, so there is nothing left
-        for a ``1/d`` rule to correct.
+        With the normalized step (``v_trust_region``, the default) this is an angle in radians
+        per update of ``V``, ``0.002 * sqrt(v_every)``, and does **not** depend on the teacher:
+        the quantity it bounds -- how far ``V`` rotates -- is already scale-free, so there is
+        nothing left for a ``1/d`` rule to correct.
 
-        Without the trust region we fall back to the historical ambient rule
+        Without it we fall back to the historical ambient rule
         ``min(1e-3, 0.77 / d)``. That constant was fitted to three teachers (160M, 1.3B,
         2.7B) and is kept only so the published ambient numbers stay reproducible. It is not
         a law, it does not follow from anything, and it should not be trusted outside the
-        range it was fitted in -- which is precisely the reason the trust region exists.
+        range it was fitted in -- which is precisely the reason the normalized step exists.
         """
         if self.v_lr > 0:
             return self.v_lr
@@ -498,10 +508,11 @@ class LRDResult:
     final_kd: float | None = None
     config: LRDConfig | None = None
     restriction_gap: float | None = None
-    """``||D||_F / ||V^T W_T V||_F`` at the end of training: how far outside the restriction
-    class the student ended up. ``0.0`` with ``free_core=False`` (where it cannot leave);
-    with ``free_core=True`` it is a *measurement*, not a guarantee -- see
-    :meth:`~substill.compression.restricted.RestrictedLlama.restriction_gap`."""
+    """``||D||_F / ||V^T W_T V||_F`` over the block weights and norm gains at the end of
+    training: how far outside the restriction class those ended up. The embedding and head
+    residuals ``D_emb`` and ``D_lm`` are not counted. ``0.0`` with ``free_core=False`` (where
+    the student cannot leave); with ``free_core=True`` it is a *measurement*, not a guarantee --
+    see :meth:`~substill.compression.restricted.RestrictedLlama.restriction_gap`."""
 
 
 # ---------------------------------------------------------------------------
@@ -788,9 +799,9 @@ class LearnedRestriction:
                 if cached:
                     rm.flush_cached_grad()
                     rm.V.grad.div_(pending)
-                # V's step length is already bounded by the trust region (which renormalizes
-                # the update anyway), so clipping its gradient there would change nothing
-                # except the direction's conditioning.
+                # V's step length is fixed by the normalized step (v_trust_region), which
+                # rescales the update anyway, so clipping its gradient there would change
+                # nothing except the direction's conditioning.
                 if c.grad_clip and not c.v_trust_region:
                     torch.nn.utils.clip_grad_norm_(stiefel, c.grad_clip)
                 opt_v.step()

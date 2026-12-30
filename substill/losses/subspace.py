@@ -17,8 +17,9 @@ this module:
    - ``"gram"`` — Frobenius distance between Gram matrices ``Z Z^T``
      using the trace identity. Basis-invariant.
    - ``"cka"`` — centered kernel alignment. Basis- and scale-invariant.
-   - ``"procrustes"`` — whitened orthogonal Procrustes plus covariance
-     and norm calibration terms. The "middle-ground" objective from
+   - ``"procrustes"`` — whitened orthogonal Procrustes plus second-moment
+     (``covariance_calibration``, uncentered) and norm calibration terms.
+     The "middle-ground" objective from
      the design brief: rotation-invariant inside the subspace but
      tight enough to drive alignment.
 
@@ -254,8 +255,9 @@ class F_ASDLoss(nn.Module):
         so the projector cannot scale or skew features arbitrarily.
         ``"linear"`` uses an unconstrained ``nn.Linear``.
     calibration_lambdas
-        ``(lambda_cov, lambda_norm)`` weights for the covariance- and
-        norm-calibration terms added to the Procrustes loss. Default
+        ``(lambda_cov, lambda_norm)`` weights for the second-moment
+        (``covariance_calibration``) and norm-calibration terms added to the Procrustes loss.
+        Default
         ``(0.01, 0.001)`` matches the design brief.
     instability_weights
         Optional dict ``branch_name -> [0, 1]`` multiplier on the
