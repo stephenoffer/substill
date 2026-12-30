@@ -14,6 +14,7 @@ hooks whole layers by name, for the stability diagnostics.
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable, ItemsView, Iterable, KeysView
 
 import torch
@@ -293,9 +294,22 @@ def _as_output_tensor(out) -> Tensor:
 
 
 def _real_tokens(x: Tensor, keep: Tensor | None) -> Tensor:
-    """The rows of ``x`` at real tokens, when the attention mask ``keep`` lines up with it."""
-    if keep is not None and x.dim() >= 2 and tuple(x.shape[:-1]) == tuple(keep.shape):
+    """The rows of ``x`` at real tokens, when the attention mask ``keep`` lines up with it.
+
+    An activation whose rows don't line up with a mask that has padding keeps every row,
+    padding included, with a warning: there is no way to tell which rows are padded.
+    """
+    if keep is None:
+        return x
+    if x.dim() >= 2 and tuple(x.shape[:-1]) == tuple(keep.shape):
         return x[keep.to(x.device).bool()]  # padding is not data
+    if not keep.bool().all():
+        warnings.warn(
+            f"an activation of shape {tuple(x.shape)} does not line up with the attention mask "
+            f"{tuple(keep.shape)}, so its padded positions are counted in the statistics",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     return x
 
 

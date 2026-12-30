@@ -371,6 +371,13 @@ class FSDPipeline:
 
         Returns the hardened DDR rank-map (edge name -> integer rank) when DDR was
         used, else ``{}``. Call after :meth:`train`.
+
+        The map is keyed by module name (``...self_attn.q_proj``) and counts each edge's
+        surviving *input* columns, which for q/k/v and gate/up are residual-stream
+        coordinates. It is a diagnostic, not a ``build_student`` ``rank_map`` (which is keyed
+        by branch name and counts a branch's own rank; ``build_student`` rejects unknown keys).
+        The fold zeroes the gated columns of a dense ``nn.Linear``, so it saves no parameters
+        by itself.
         """
         if self.student is None:
             raise RuntimeError("call build()/train() before fold_for_inference()")

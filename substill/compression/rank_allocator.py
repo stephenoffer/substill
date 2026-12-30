@@ -270,8 +270,9 @@ def edges_from_profile(
     ----------
     profile : TeacherProfile
     direction_scores : optional dict[branch_name -> DirectionScores]
-        Fisher-weighted scores. If None, falls back to using eigenvalues as q
-        (variance-only scoring; the same heuristic the existing width pruner uses).
+        Fisher-weighted scores. If None, falls back to using eigenvalues as q: the energy
+        each direction carries (eigenvalues of the profile's second moment ``E[x x^T]``,
+        variance plus squared mean), the same heuristic the width pruner uses.
     cost_fn : edge -> float
         Maps a profile branch to its per-rank parameter cost. The default heuristic:
         a Linear's per-rank cost is ``in_features`` for the input side or

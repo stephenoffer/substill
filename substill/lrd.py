@@ -83,6 +83,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from .compression.llama_absorb import (
+    balance_second_moments,
     check_head_geometry,
     gamma_fold_llama,
     llama_logit_metric,
@@ -663,14 +664,9 @@ class LearnedRestriction:
             if not c.per_norm_gain or c.basis_pool == "pooled"
             else None
         )
-        if c.basis_pool == "balanced":
-            # Every layer gets an equal vote: `llama_balanced_second_moment`, from the moments
-            # in hand. Summing raw second moments lets the high-norm deep layers drown out the
-            # rest (§11).
-            tr = norm_S.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-12)
-            basis_S = (norm_S / tr.view(-1, 1, 1)).mean(0)
-        else:
-            basis_S = S
+        # Balanced: every layer gets an equal vote, from the moments in hand. Summing raw second
+        # moments lets the high-norm deep layers drown out the rest (§11).
+        basis_S = balance_second_moments(norm_S) if c.basis_pool == "balanced" else S
         if c.basis == "gn":
             M = llama_logit_metric(folded).to(dev)
             V0 = residual_basis(basis_S, c.hidden, method="gn", M=M)

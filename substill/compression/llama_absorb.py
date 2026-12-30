@@ -351,9 +351,13 @@ def llama_balanced_second_moment(teacher, calib, *, device=None) -> Tensor:
     Uses the ``2L+1`` norm inputs as its sample of the stream (the points the student's geometry
     actually cares about), so it costs the same pass as `llama_norm_input_second_moments`.
     """
-    nS = llama_norm_input_second_moments(teacher, calib, device=device)
-    tr = nS.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-12)
-    return (nS / tr.view(-1, 1, 1)).mean(0)
+    return balance_second_moments(llama_norm_input_second_moments(teacher, calib, device=device))
+
+
+def balance_second_moments(norm_S: Tensor) -> Tensor:
+    """``mean_l S_l / tr(S_l)`` over a ``(L, d, d)`` stack: each layer's moment gets one vote."""
+    tr = norm_S.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-12)
+    return (norm_S / tr.view(-1, 1, 1)).mean(0)
 
 
 @torch.no_grad()

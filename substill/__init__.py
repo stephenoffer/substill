@@ -1,13 +1,14 @@
 """substill: activation-subspace distillation for compressing models.
 
-The one verified, recommended method is **Learned Restriction Distillation (LRD)**:
-parameterize the compressed student as an exact restriction ``W_s = V^T W_T V`` of the
-teacher and train the residual-stream projection ``V`` on the Stiefel manifold against
-the KD loss, through the whole network. On ``JackFram/llama-160m`` compressed 3.07x it
-beats the strongest frozen-basis baseline by 5.0% PPL (n=6, every seed beating every
-baseline seed) at the earlier default learning rate, and by 2.7% with both tuned; the
-earlier claim that the margin grows with scale was withdrawn. Full study and honest scope:
-``docs/learned_restriction.md``; current numbers: ``docs/capacity_audit.md``.
+The recommended method for Llama-family decoders is **Learned Restriction Distillation
+(LRD)**: start the compressed student as a restriction of the teacher (weights reading the
+residual stream see it through ``V``; a square one becomes ``W_s = V^T W_T V``) and train
+the projection ``V`` on the Stiefel manifold against the KD loss, through the whole network,
+with a free residual on every weight. On ``JackFram/llama-160m`` compressed 3.07x, training
+``V`` gives 2.35% lower perplexity than the same run with ``V`` frozen (three seeds, every
+seed better, learning rates chosen on held-out rows); the earlier claim that the margin
+grows with scale was withdrawn. Numbers and scope: ``docs/benchmarks.md`` and
+``docs/learned_restriction.md``.
 
 Recommended entry point — the one-call LRD API (Llama-family decoders)::
 

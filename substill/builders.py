@@ -59,8 +59,9 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     preserving and lets absorbed init reproduce the teacher exactly.
 
     For true residual compression (``s_hidden < t_hidden``) we still need
-    a basis. We use channel-selection by per-channel residual variance
-    (``diag(cov)``, reconstructed from PCA components and eigenvalues)
+    a basis. We use channel-selection by per-channel residual energy ``E[x_i^2]`` (the
+    diagonal of the profile's second moment, reconstructed from its eigenvectors and
+    eigenvalues: variance plus squared mean, which is what a kept coordinate carries)
     instead of PCA rotation. Channel-selection does *not* commute with
     LayerNorm's normalization: the mean and variance (or RMS) over the ``k``
     kept channels differ from those over all ``d``. What it does preserve is the
@@ -71,7 +72,7 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     fallback: it has no theoretical justification and makes things worse.
 
     Not :func:`substill.compression.seq_absorb.residual_basis`, which builds a basis from a
-    second moment ``S`` and a named method. This one reads a profile; its variance selection
+    second moment ``S`` and a named method. This one reads a profile; its energy selection
     is that function's ``"select"`` on the diagonal reconstructed from the profile, and its
     fallback is ``"identity"``.
     """
@@ -92,7 +93,7 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
         # (||V[i,:]||^2). This is a degenerate signal for fully-orthogonal V, so
         # we also keep the PC matrix as a tie-breaker fallback below.
         eigvals = torch.ones(V.shape[1], dtype=V.dtype) if eigvals is None else eigvals.float()
-        # cov = V diag(eigvals) V^T  ⇒  cov.diag()[i] = sum_j V[i,j]^2 eigvals[j]
+        # S = V diag(eigvals) V^T  ⇒  S.diag()[i] = sum_j V[i,j]^2 eigvals[j] = E[x_i^2]
         cov_diag = (V * V * eigvals.unsqueeze(0)).sum(dim=1)
         cov_diag_sum = cov_diag if cov_diag_sum is None else cov_diag_sum + cov_diag
         if pc_first is None:
@@ -139,8 +140,9 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
 def _channel_select_basis(profile, branch_name: str | list[str], k: int) -> Tensor:
     """Return a (channels, k) channel-selection basis for ``branch_name``.
 
-    Each column is e_i for one of the top-``k`` channels by variance
-    (diag of branch's covariance, reconstructed from PCA). Used for the
+    Each column is e_i for one of the top-``k`` channels by energy ``E[x_i^2]`` (the
+    diagonal of the branch's second moment, reconstructed from the profile's eigenvectors
+    and eigenvalues). Used for the
     FFN intermediate dimension where the activation function (GELU/SiLU)
     is element-wise and does *not* commute with PCA rotation: PCA-based
     V_up means ``act(z @ V_up) ≠ act(z) @ V_up``, which empirically
@@ -148,10 +150,10 @@ def _channel_select_basis(profile, branch_name: str | list[str], k: int) -> Tens
     Channel-selection slices instead of rotating, so
     ``act(teacher_intermediate)[kept_channels] == student_intermediate``
     exactly -- and so it is a selection in every case, including when the
-    variances give nothing to rank by (then the first ``k`` channels).
+    energies give nothing to rank by (then the first ``k`` channels).
 
     A list of branch names gives one selection for all of them, ranked by the
-    sum of each branch's variances over their mean: a SwiGLU unit is one gate
+    sum of each branch's energies over their mean: a SwiGLU unit is one gate
     row, one up row and one down column, which must be kept together.
     """
     score = None

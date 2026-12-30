@@ -607,3 +607,20 @@ def test_a_refreshed_profile_has_the_same_basis_profile_builds():
         overlap = (old.principal_components.T @ new.principal_components)[:4, :4].abs()
         assert torch.allclose(overlap.diagonal(), torch.ones(4), atol=1e-4), old.name
         assert torch.allclose(old.eigenvalues, new.eigenvalues, rtol=1e-4, atol=1e-6)
+
+
+def test_capture_warns_when_it_cannot_leave_padding_out():
+    """A branch whose rows don't line up with a padded mask keeps them all, and says so."""
+    from substill.profiling.activation_capture import _real_tokens
+
+    x = torch.randn(6, 4)  # flattened rows: no way to tell which are padding
+    mask = torch.tensor([[1, 1, 0], [1, 1, 1]])
+    with pytest.warns(RuntimeWarning, match="padded positions are counted"):
+        assert _real_tokens(x, mask) is x
+    aligned = torch.randn(2, 3, 4)
+    assert _real_tokens(aligned, mask).shape == (5, 4)
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _real_tokens(x, torch.ones(2, 3))  # nothing to leave out: no warning
