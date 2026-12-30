@@ -475,3 +475,112 @@ def test_distill_classifier_moves_the_student_to_the_teacher():
     loader = [(torch.randn(4, 8), torch.randint(0, 3, (4,)))]
     distill_classifier(teacher, student, loader, total_steps=1)
     assert moves == {"teacher": [], "student": [(torch.device("cpu"),)]}
+
+
+# -- quantization ---------------------------------------------------------------------------
+
+
+def test_absmax_is_the_default_scheme_and_minmax_its_deprecated_name():
+    """The minmax scheme was symmetric absmax with no zero point; renamed, same numbers."""
+    import copy
+    import warnings
+
+    from substill.compression.quantization import quantize_student
+
+    torch.manual_seed(0)
+    base = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Linear(16, 8))
+    default, absmax, minmax = (copy.deepcopy(base) for _ in range(3))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        quantize_student(default, bits=4, group_size=8)
+        quantize_student(absmax, scheme="absmax", bits=4, group_size=8)
+    with pytest.warns(DeprecationWarning, match="absmax"):
+        quantize_student(minmax, scheme="minmax", bits=4, group_size=8)
+    x = torch.randn(4, 16)
+    assert torch.equal(default(x), absmax(x)) and torch.equal(default(x), minmax(x))
+
+
+@pytest.mark.parametrize("removed", [{"profile": None}, {"protect_fraction": 0.05}])
+def test_quantize_student_s_dead_options_are_removed(removed):
+    """profile was never read, and protect_fraction was checked but never used."""
+    from substill.compression.quantization import quantize_student
+
+    with pytest.raises(TypeError, match=next(iter(removed))):
+        quantize_student(torch.nn.Sequential(torch.nn.Linear(4, 4)), **removed)
+
+
+def test_quantized_linear_has_no_unreachable_protected_columns():
+    from substill.compression.quantization import QuantizedLinear
+
+    with pytest.raises(TypeError, match="protected_idx"):
+        QuantizedLinear(8, 8, bits=4, group_size=8, bias=False, protected_idx=torch.tensor([0]))
+    layer = QuantizedLinear(8, 8, bits=4, group_size=8, bias=False)
+    assert set(layer.state_dict()) == {"fp_weight"}
+
+
+class _Projections(torch.nn.Module):
+    """A model whose linear input and output layers are found through its accessors only."""
+
+    def __init__(self):
+        super().__init__()
+        self.stem = torch.nn.Sequential(torch.nn.Linear(4, 8))
+        self.body = torch.nn.Linear(8, 8)
+        self.readout = torch.nn.Linear(8, 10)
+
+    def get_input_embeddings(self):
+        return self.stem
+
+    def get_output_embeddings(self):
+        return self.readout
+
+
+class _Classifier(torch.nn.Module):
+    """An HF-style classification model: get_output_embeddings() is None, the head is named."""
+
+    def __init__(self, head_name):
+        super().__init__()
+        self.body = torch.nn.Linear(8, 8)
+        setattr(self, head_name, torch.nn.Linear(8, 3))
+
+    def get_output_embeddings(self):
+        return None
+
+
+class _Timm(torch.nn.Module):
+    """A timm-style model, whose head get_classifier() returns."""
+
+    def __init__(self):
+        super().__init__()
+        self.body = torch.nn.Linear(8, 8)
+        self.fc_out = torch.nn.Linear(8, 3)
+
+    def get_classifier(self):
+        return self.fc_out
+
+
+@pytest.mark.parametrize(
+    ("model", "head"),
+    [
+        (_Classifier("classifier"), "classifier"),
+        (_Classifier("score"), "score"),
+        (_Classifier("head"), "head"),
+        (_Timm(), "fc_out"),
+    ],
+)
+def test_the_head_is_left_alone_whatever_it_is_called(model, head):
+    """Only names containing lm_head or embed were skipped, so a timm head or an HF classifier
+    was quantized."""
+    from substill.compression.quantization import QuantizedLinear, quantize_student
+
+    report = quantize_student(model, bits=4, group_size=8)
+    assert isinstance(model.body, QuantizedLinear) and report.replaced == 1
+    assert type(getattr(model, head)) is torch.nn.Linear and report.skipped == [head]
+
+
+def test_the_layers_the_model_calls_its_embeddings_are_left_alone():
+    from substill.compression.quantization import QuantizedLinear, quantize_student
+
+    model = _Projections()
+    report = quantize_student(model, bits=4, group_size=4)
+    assert isinstance(model.body, QuantizedLinear) and report.replaced == 1
+    assert report.skipped == ["stem.0", "readout"]

@@ -467,9 +467,7 @@ def distill(
             )
 
         if quantize:
-            report = quantize_student(
-                student, profile, bits=quantize_bits, group_size=128, protect_fraction=0.05
-            )
+            report = quantize_student(student, bits=quantize_bits, group_size=128)
             history.append({"stage": "quantize_student", "replaced": report.replaced})
             if qad_steps > 0:
                 qad = qad_finetune(student, teacher, train_loader, steps=qad_steps, device=device)

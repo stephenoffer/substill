@@ -9,14 +9,17 @@ will have once exported to a real low-bit kernel.
 The quantization pipeline:
 
 1. Walk student linears.
-2. Per-group min-max quantize the weights to ``bits`` bits (``scheme="minmax"``, the default).
+2. Per-group symmetric absmax quantize the weights to ``bits`` bits (``scheme="absmax"``, the
+   default): one scale per group, ``max |w| / (2**(bits-1) - 1)``, and no zero point, so a group
+   whose weights share a sign uses half of the levels. ``"minmax"`` is the deprecated old name
+   of this scheme.
 3. Replace the module in place.
 
 ``scheme="awq"`` is accepted but protects nothing yet, so it quantizes exactly like
-``"minmax"`` and warns when protection was requested. AWQ keeps the weight columns of the
-*input* channels with the largest activations in full precision. A :class:`BranchProfile`
-records a module's *output* (and the teacher's, at the teacher's width), so it cannot supply
-that signal: ranking its channels and using them as input columns protected the wrong axis.
+``"absmax"``, and warns. AWQ keeps the weight columns of the *input* channels with the largest
+activations in full precision. A :class:`BranchProfile` records a module's *output* (and the
+teacher's, at the teacher's width), so it cannot supply that signal: ranking its channels and
+using them as input columns protected the wrong axis.
 
 The QAD fine-tune keeps weights quantized during forward but runs the
 quantization op with a straight-through estimator so gradients flow.
@@ -29,7 +32,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import torch
 import torch.nn as nn
@@ -41,10 +44,11 @@ from ..util.batches import attention_mask_of, logits_of, run, to_device
 from ..util.device import resolve_device
 from ..util.validation import check_choice
 
-if TYPE_CHECKING:  # needed only for annotations
-    from ..api import TeacherProfile
+Scheme = Literal["absmax", "awq"]
 
-Scheme = Literal["awq", "minmax"]
+# Names quantize_student takes for the model's head when the model has no accessor saying so:
+# HF causal LMs (lm_head), timm (head), HF classification models (classifier, score).
+_HEAD_NAMES = frozenset({"lm_head", "head", "classifier", "score"})
 
 
 # -- helpers -----------------------------------------------------------
@@ -64,7 +68,7 @@ def _group_fake_quant(W: Tensor, bits: int, group_size: int) -> Tensor:
     from the current ``W`` and detached from the graph, so gradients flow
     only through ``W`` itself — what QAD needs to actually update the
     weights. Without the STE, the quantized weights would be a frozen buffer
-    and ``qad_finetune`` would only update bias / protected / LN, leaving the
+    and ``qad_finetune`` would only update bias / LN, leaving the
     99% quantized bulk inert.
     """
     check_bits(bits)
@@ -104,12 +108,10 @@ class QuantizedLinear(nn.Module):
     Stores ``fp_weight`` as a trainable ``nn.Parameter``. On every forward, the
     weight is fake-quantized per-group with straight-through round; the
     quantized tensor is what flows into ``F.linear``, but the gradient lands on
-    ``fp_weight`` so QAD can actually update it. Salient input channels are
-    held in full precision via ``protected_weight`` and patched in after
-    fake-quant.
+    ``fp_weight`` so QAD can actually update it.
 
     An int8 ``q_weight`` stored as a frozen buffer with no STE would let QAD
-    move only bias / protected / LN parameters, making 4-bit quantization a
+    move only bias / LN parameters, making 4-bit quantization a
     steep PPL tax over the unquantized weight.
     """
 
@@ -121,7 +123,6 @@ class QuantizedLinear(nn.Module):
         bits: int,
         group_size: int,
         bias: bool,
-        protected_idx: Tensor | None = None,
     ) -> None:
         super().__init__()
         self.in_features = in_features
@@ -133,22 +134,10 @@ class QuantizedLinear(nn.Module):
             self.bias = nn.Parameter(torch.zeros(out_features))
         else:
             self.register_parameter("bias", None)
-        if protected_idx is not None and protected_idx.numel() > 0:
-            self.register_buffer("protected_idx", protected_idx.long())
-            self.protected_weight = nn.Parameter(
-                torch.zeros(out_features, protected_idx.numel()), requires_grad=True
-            )
-        else:
-            self.register_buffer("protected_idx", torch.zeros(0, dtype=torch.long))
-            self.protected_weight = nn.Parameter(torch.zeros(out_features, 0), requires_grad=False)
 
     def quantized_weight(self) -> Tensor:
-        """Apply per-group fake-quant (STE) to ``fp_weight``, then patch protected cols."""
-        W = _group_fake_quant(self.fp_weight, self.bits, self.group_size)
-        if self.protected_idx.numel() > 0:
-            W = W.clone()
-            W[:, self.protected_idx] = self.protected_weight.to(W.dtype)
-        return W
+        """Apply per-group fake-quant (STE) to ``fp_weight``."""
+        return _group_fake_quant(self.fp_weight, self.bits, self.group_size)
 
     def forward(self, x: Tensor) -> Tensor:
         W = self.quantized_weight().to(x.dtype)
@@ -188,47 +177,58 @@ class QuantizationReport:
 
 def quantize_student(
     student: nn.Module,
-    profile: TeacherProfile | None = None,
     *,
-    scheme: Scheme = "minmax",
+    scheme: Scheme = "absmax",
     bits: int = 4,
     group_size: int = 128,
-    protect_fraction: float = 0.05,
     skip_names: Iterable[str] = (),
 ) -> QuantizationReport:
     """Replace linear modules in ``student`` with quantized versions.
 
     Returns a :class:`QuantizationReport` summarizing what was done. Linears it leaves alone
-    are listed in ``report.skipped``: the head and embeddings, the linears inside an
+    are listed in ``report.skipped``: the head and the embeddings, the linears inside an
     ``nn.MultiheadAttention`` or ``nn.TransformerEncoderLayer`` (whose forward reads their
     ``.weight``, which a quantized layer does not have), and any layer whose weight cannot be
     copied (an uninitialized lazy layer, a packed low-bit weight), which also warns.
 
-    ``scheme="awq"`` quantizes exactly like ``"minmax"``: see the module docstring.
+    The head and the embeddings are the modules the model's ``get_input_embeddings()``,
+    ``get_output_embeddings()`` (Hugging Face) or ``get_classifier()`` (timm) return, with
+    everything inside them, and any linear with ``embed`` in its name or a name part
+    ``lm_head``, ``head``, ``classifier`` or ``score``. List any other layer in ``skip_names``.
+
+    ``scheme="absmax"`` is per-group symmetric absmax; ``"minmax"`` is its deprecated old name
+    and warns. ``scheme="awq"`` quantizes exactly like ``"absmax"``: see the module docstring.
 
     Raises:
         ValueError: If ``student`` is itself a linear layer: it cannot be replaced in place,
             so wrap it in a container (``nn.Sequential(layer)``) and quantize that.
     """
+    if scheme == "minmax":
+        warnings.warn(
+            'scheme="minmax" is deprecated: it is symmetric absmax quantization with no zero '
+            'point, now named "absmax"',
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        scheme = "absmax"
     check_choice("scheme", scheme, Scheme)
     if isinstance(student, nn.Linear) or (hasattr(student, "nf") and hasattr(student, "weight")):
         raise ValueError(
             f"student is itself a {type(student).__name__}, which cannot be replaced in place; "
             f"wrap it (nn.Sequential(layer)) and quantize the wrapper"
         )
-    if scheme == "awq" and protect_fraction > 0.0:
+    if scheme == "awq":
         warnings.warn(
             "AWQ channel protection needs input-channel activation statistics, which a "
-            "TeacherProfile does not record; quantizing without protected channels",
+            'TeacherProfile does not record; scheme="awq" quantizes like "absmax"',
             RuntimeWarning,
             stacklevel=2,
         )
     check_bits(bits)
     if group_size < 1:
         raise ValueError(f"group_size must be >= 1, got {group_size}")
-    if not 0.0 <= protect_fraction <= 1.0:
-        raise ValueError(f"protect_fraction must be in [0, 1], got {protect_fraction}")
     skip_set = set(skip_names)
+    ends = _ends_of(student)
     report = QuantizationReport()
     readers = {
         n: type(m).__name__ for n, m in student.named_modules() if isinstance(m, _READS_WEIGHT)
@@ -239,8 +239,6 @@ def quantize_student(
     for name, module in student.named_modules():
         if name in skip_set:
             continue
-        # Identify linears worth quantizing. Embeddings and lm_head are
-        # intentionally skipped; users can opt in by unlisting them.
         if isinstance(module, nn.Linear):
             targets.append((name, module))
         elif (
@@ -252,7 +250,11 @@ def quantize_student(
             targets.append((name, module))
 
     for name, module in targets:
-        if "lm_head" in name or "embed" in name.lower():
+        if (
+            any(name == end or name.startswith(end + ".") for end in ends)
+            or "embed" in name.lower()
+            or not _HEAD_NAMES.isdisjoint(name.lower().split("."))
+        ):
             report.skipped.append(name)
             continue
         parent = name.rpartition(".")[0]
@@ -272,6 +274,21 @@ def quantize_student(
             continue
         report.replaced += 1
     return report
+
+
+def _ends_of(model: nn.Module) -> list[str]:
+    """Names of the modules ``model``'s own accessors call its embeddings and its head."""
+    names = {id(m): n for n, m in model.named_modules()}
+    ends = []
+    for accessor in ("get_input_embeddings", "get_output_embeddings", "get_classifier"):
+        get = getattr(model, accessor, None)
+        try:
+            module = get() if callable(get) else None
+        except (AttributeError, NotImplementedError):  # a base class's unimplemented accessor
+            module = None
+        if isinstance(module, nn.Module) and names.get(id(module)):
+            ends.append(names[id(module)])
+    return ends
 
 
 # Modules whose forward reads a child linear's ``.weight`` itself: nn.MultiheadAttention passes
@@ -334,7 +351,7 @@ def qad_finetune(
     With ``QuantizedLinear`` keeping an fp32 ``fp_weight`` Parameter and
     fake-quantizing on every forward, gradients land on ``fp_weight``
     directly — so this loop transparently updates the bulk of the quantized
-    weights along with bias / protected_weight / embeddings / LN.
+    weights along with bias / embeddings / LN.
     """
     trainable = [p for p in student.parameters() if p.requires_grad]
     if not trainable:

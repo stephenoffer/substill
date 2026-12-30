@@ -28,7 +28,7 @@ def test_quantize_student_replaces_linears():
     m = Tiny()
     x = torch.randn(4, 16)
     y_before = m(x)
-    report = quantize_student(m, profile=None, bits=4, group_size=8)
+    report = quantize_student(m, bits=4, group_size=8)
     assert report.replaced == 2
     assert isinstance(m.l1, QuantizedLinear)
     assert isinstance(m.l2, QuantizedLinear)
@@ -49,7 +49,7 @@ def test_quantized_linear_bias_preserved():
 
     m = Tiny()
     b_before = m.l.bias.detach().clone()
-    quantize_student(m, profile=None, bits=4, group_size=4)
+    quantize_student(m, bits=4, group_size=4)
     assert torch.allclose(m.l.bias.detach(), b_before, atol=1e-6)
 
 
@@ -58,7 +58,7 @@ def test_quantized_bf16_model_with_biases_runs():
     m = nn.Sequential(nn.Linear(16, 16), nn.Linear(16, 8)).to(torch.bfloat16)
     x = torch.randn(4, 16, dtype=torch.bfloat16)
     y_before = m(x).float()
-    report = quantize_student(m, profile=None, bits=8, group_size=8)
+    report = quantize_student(m, bits=8, group_size=8)
     assert report.replaced == 2 and report.skipped == []
     y_after = m(x)
     assert y_after.dtype == torch.bfloat16
@@ -71,7 +71,7 @@ def test_qad_finetune_accepts_tuple_batches():
 
     teacher = nn.Sequential(nn.Linear(8, 8))
     student = nn.Sequential(nn.Linear(8, 8))
-    quantize_student(student, profile=None, bits=8, group_size=8)
+    quantize_student(student, bits=8, group_size=8)
     loader = [(torch.randn(4, 8),)] * 3
     out = qad_finetune(student, teacher, loader, steps=2, device="cpu")
     assert out["steps"] == 2
