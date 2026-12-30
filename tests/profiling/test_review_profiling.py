@@ -281,3 +281,17 @@ def test_rank_search_refuses_a_convolutional_branch():
     spec = BranchSpec("conv", "conv", "ffn.up")
     with pytest.raises(ValueError, match="4-D"):
         choose_behavioral_rank(_ConvNet().eval(), spec, torch.eye(8), [torch.randn(2, 3, 8, 8)])
+
+
+@pytest.mark.parametrize("definition", ["variance", "stable", "participation", "entropy"])
+@pytest.mark.parametrize("scale", [1e-14, 1.0, 1e12])
+def test_svd_analyzer_rank_does_not_depend_on_scale(definition, scale):
+    """Absolute floors (1e-10, 1e-20) turned every spectrum on a small scale into rank 1."""
+    from substill.profiling.svd_analysis import SVDAnalyzer
+
+    spectrum = torch.tensor([4.0, 3.0, 2.0, 1.0, 0.5, 0.25])
+    analyzer = SVDAnalyzer(definition=definition, variance_threshold=0.9)
+    want = analyzer.compute_effective_rank(spectrum)
+    assert want > 1
+    assert analyzer.compute_effective_rank(spectrum * scale) == want
+    assert analyzer.compute_effective_rank(torch.zeros(6)) == 1
