@@ -118,6 +118,37 @@ def test_distill_runs_with_a_bf16_teacher(student_dtype):
     assert all(torch.isfinite(torch.tensor(h["total_loss"])) for h in steps)
 
 
+@pytest.mark.parametrize("width", [4, 6])
+def test_a_branch_folded_before_its_first_forward_checks_its_width(width):
+    """With no projector yet, the fold marked the branch folded without knowing the student's
+    width, and the next forward raised if that width was not the retained rank."""
+    from substill.api import BranchProfile, TeacherProfile
+    from substill.losses.subspace import F_ASDLoss, gram_distance
+
+    bp = BranchProfile(
+        name="a",
+        kind="block.residual",
+        module_path="a",
+        principal_components=torch.eye(8),
+        eigenvalues=torch.linspace(5.0, 1.0, 8),
+        behavioral_rank=4,
+        variance_rank=8,
+        channels=8,
+    )
+    loss_fn = F_ASDLoss(TeacherProfile(branches=[bp]), objective="gram", normalize_features=False)
+    assert loss_fn.fold_projectors_into_() == []
+    g = torch.Generator().manual_seed(0)
+    s, t = torch.randn(2, 3, width, generator=g), torch.randn(2, 3, 8, generator=g)
+    loss = loss_fn({"a": s}, {"a": t})
+    if width == 4:  # the width is the retained rank: compared directly, no projector
+        assert "a" not in loss_fn.projectors
+        want = gram_distance(s.reshape(-1, 4), t.reshape(-1, 8)[:, :4])
+        assert float(loss) == pytest.approx(float(want))
+    else:  # it is not: the branch gets a projector, as if it had never been folded
+        assert tuple(loss_fn.projectors["a"].weight.shape) == (4, 6)
+        assert torch.isfinite(loss)
+
+
 def _unit_rows(N, k, seed):
     g = torch.Generator().manual_seed(seed)
     return F.normalize(torch.randn(N, k, generator=g), dim=-1)

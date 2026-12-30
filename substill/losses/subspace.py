@@ -25,12 +25,13 @@ this module:
 4. Supports a step-indexed :class:`Schedule` that linearly anneals
    between the three objectives across training.
 
-5. After warm-up, :meth:`fold_projectors_into_` converts each
-   semi-orthogonal projector to an identity map — the student is then
+5. After warm-up, :meth:`fold_projectors_into_` moves each square
+   rotation projector into the teacher basis and drops it, so that branch is
    supervised directly, without a learnable bridge that could hide
-   deficiencies. Requires the student's branch activation channel
-   count to equal the teacher's retained rank (which
-   :func:`substill.build_student` ensures by construction).
+   deficiencies. Only a branch whose student width equals the teacher's
+   retained rank has such a projector, and :func:`substill.build_student`
+   does not size branches that way, so on its students most or all
+   branches keep their projector (see :meth:`fold_projectors_into_`).
 """
 
 from __future__ import annotations
@@ -309,6 +310,8 @@ class F_ASDLoss(nn.Module):
                     continue
                 self.projectors[self._safe_key(name)] = self._make_projector(width, k)
         self._folded: set[str] = set()
+        # Folded before their first forward: folded then if the student's width is the rank.
+        self._fold_pending: set[str] = set()
 
     # -- projector plumbing -------------------------------------------
 
@@ -338,6 +341,10 @@ class F_ASDLoss(nn.Module):
         k = self.branch_ks[name]
         in_dim = hidden.shape[-1]
         hidden = hidden.float()
+        if name in self._fold_pending:
+            self._fold_pending.discard(name)
+            if in_dim == k:
+                self._folded.add(name)
         if name in self._folded:
             if in_dim != k:
                 raise ValueError(
@@ -485,14 +492,23 @@ class F_ASDLoss(nn.Module):
         """Replace learned projectors with identity after warm-up, keeping the loss unchanged.
 
         The projector maps the student's branch state ``s`` to ``s @ W^T``, compared with the
-        teacher's ``h @ V``. When ``W`` is a square rotation (``C_s == k``, which
-        :func:`substill.build_student` ensures with ``absorbed_init=True``), comparing ``s``
-        with ``h @ V @ W`` is the same comparison, so the rotation moves into the teacher basis
-        buffer ``V`` and the projector is dropped.
+        teacher's ``h @ V``. When ``W`` is a square rotation (the student's branch width
+        ``C_s`` equals the retained rank ``k``), comparing ``s`` with ``h @ V @ W`` is the same
+        comparison, so the rotation moves into the teacher basis buffer ``V`` and the projector
+        is dropped.
 
         Branches whose projector is not square, or not orthogonal (``projector="linear"``), have
-        no loss-preserving fold; they keep their projector and are returned. ``student`` is
-        accepted for backward compatibility and unused.
+        no loss-preserving fold; they keep their projector and are returned. A non-square
+        semi-orthogonal ``W`` keeps only the part of ``s`` in its row space, which no change of
+        teacher basis reproduces. :func:`substill.build_student` does not make ``C_s == k``: it
+        gives every layer one residual width (the largest residual rank times
+        ``arch_multiplier``, rounded to whole heads and floored at ``min_hidden``) and sizes
+        attention and FFN branches by the head and FFN geometry, while ``k`` is each branch's
+        own behavioral rank. On its students, most or all branches are returned.
+
+        A branch with no projector yet has not been seen, so its width is unknown: it is folded
+        on its first forward if that width is ``k``, gets a projector then otherwise, and is
+        not returned. ``student`` is accepted for backward compatibility and unused.
         """
         skipped: list[str] = []
         for name in list(self.branch_names):
@@ -500,8 +516,7 @@ class F_ASDLoss(nn.Module):
                 continue
             key = self._safe_key(name)
             if key not in self.projectors:
-                # Nothing learned yet → treat as folded if shapes match.
-                self._folded.add(name)
+                self._fold_pending.add(name)  # checked against the width on the first forward
                 continue
             W = self.projectors[key].weight.detach()  # orthogonal parametrization included
             k = self.branch_ks[name]
