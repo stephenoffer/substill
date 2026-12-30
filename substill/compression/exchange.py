@@ -13,7 +13,7 @@ from typing import Literal
 import torch
 from torch import Tensor
 
-from ..util.device import accum_device
+from ..util.device import accum_device, to_float64
 from .mlp_width import energy_units
 
 
@@ -199,8 +199,8 @@ def exchange_units(
     if initial not in ("energy", "obs", "greedy"):
         raise ValueError("unknown initial ranking")
     dev = accum_device(gram.device)
-    g = gram.to(device=dev, dtype=torch.float64)
-    w = writer.to(device=dev, dtype=torch.float64).T
+    g = to_float64(gram, dev)
+    w = to_float64(writer, dev).T
     if not torch.isfinite(g).all() or not torch.isfinite(w).all():
         raise ValueError("nonfinite observation or weight")
     # Rounding in a float32 a.T @ a scales with the two units' energies, not with the entry,

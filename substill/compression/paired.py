@@ -28,7 +28,7 @@ from collections.abc import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from ..util.device import accum_device
+from ..util.device import accum_device, to_float64
 from .mlp_width import _check_writer, _full_precision, narrow_mlp
 
 BETA, ALPHA = 0.25, 0.125  # the measured target: teacher-write share, drift repair
@@ -67,7 +67,7 @@ def refit_paired_writer(
         raise ValueError("ridge must be finite and positive")
     out, width = writer.shape
     device = accum_device(writer.device)
-    prior = writer.to(device, torch.float64).T
+    prior = to_float64(writer, device).T
     gram = prior.new_zeros(width, width)
     cross = torch.zeros_like(prior)
     count = 0
@@ -85,8 +85,8 @@ def refit_paired_writer(
         z = z.reshape(-1, width).to(dtype)
         y = y.reshape(-1, out).to(z)
         with _full_precision(z.device):
-            gram.add_((z.T @ z).to(device, torch.float64))
-            cross.add_((z.T @ y).to(device, torch.float64))
+            gram.add_(to_float64(z.T @ z, device))
+            cross.add_(to_float64(z.T @ y, device))
         count += len(z)
     if not count:
         raise ValueError("expected at least one paired row")

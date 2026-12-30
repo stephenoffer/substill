@@ -73,3 +73,38 @@ def test_measuring_a_teacher_leaves_it_in_training_mode():
         max_rank=4,
     )
     assert model.training
+
+
+def test_to_float64_moves_before_it_widens():
+    """An Apple GPU tensor can't be cast to float64 where it is, so the helper moves it first."""
+    from substill.util.device import to_float64
+
+    x = torch.randn(3, 2)
+    y = to_float64(x)
+    assert y.dtype == torch.float64 and y.device.type == "cpu" and torch.equal(y.float(), x)
+    if torch.backends.mps.is_available():
+        try:
+            m = torch.randn(3, 2, device="mps")
+        except RuntimeError:  # an MPS build that can't run kernels here
+            return
+        z = to_float64(m)
+        assert z.dtype == torch.float64 and z.device.type == "cpu"
+        assert torch.equal(z.float(), m.cpu())
+
+
+def test_the_mlp_refit_takes_an_apple_gpu_writer():
+    """refit_writer and energy_units widen an MPS writer to float64 on the CPU, not in place."""
+    from substill.compression.mlp_width import energy_units, refit_writer
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs an Apple GPU")
+    try:
+        writer = torch.randn(4, 6, device="mps")
+    except RuntimeError:
+        pytest.skip("this MPS build can't run kernels here")
+    x = torch.randn(32, 6)
+    gram = (x.T @ x).double()
+    units = energy_units(gram, writer, keep=3)
+    fit = refit_writer(gram, writer, units)
+    ref = refit_writer(gram, writer.cpu(), units)
+    assert fit.device.type == "mps" and torch.allclose(fit.cpu(), ref, atol=1e-5)

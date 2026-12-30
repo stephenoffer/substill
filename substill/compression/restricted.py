@@ -94,7 +94,7 @@ import torch.nn as nn
 from torch import Tensor
 from torch.func import functional_call
 
-from ..util.device import accum_device, eval_mode, resolve_device
+from ..util.device import accum_device, eval_mode, resolve_device, to_float64
 from ..util.hf import head_dim_of
 from .llama_absorb import (
     absorb_llama,
@@ -340,7 +340,7 @@ def ffn_energy_indices(
             a = inp[0].detach().reshape(-1, d_int)
             if keep:
                 a = a[keep[0]]
-            acc[li] += a.to(stats, torch.float64).square().sum(0)
+            acc[li] += to_float64(a, stats).square().sum(0)
 
         return hook
 
@@ -363,8 +363,8 @@ def ffn_energy_indices(
         if interm == d_int:
             out.append(torch.arange(d_int, device=device))
             continue
-        W_d = teacher.model.layers[li].mlp.down_proj.weight.detach().to(stats, torch.float64)
-        write = W_d if V is None else V.to(stats, torch.float64).T @ W_d  # (d or k, d_int)
+        W_d = to_float64(teacher.model.layers[li].mlp.down_proj.weight.detach(), stats)
+        write = W_d if V is None else to_float64(V, stats).T @ W_d  # (d or k, d_int)
         score = a * write.pow(2).sum(0)  # E[a_i^2]*||write_i||^2
         out.append(torch.argsort(score, descending=True)[:interm].to(device))
     return out

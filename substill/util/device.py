@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import torch
-from torch import nn
+from torch import Tensor, nn
 
 
 def _input_device(model: nn.Module) -> torch.device:
@@ -86,4 +86,13 @@ def accum_device(device: str | torch.device) -> torch.device:
     return torch.device("cpu") if device.type == "mps" else device
 
 
-__all__ = ["accum_device", "eval_mode", "resolve_device"]
+def to_float64(x: Tensor, device: str | torch.device | None = None) -> Tensor:
+    """``x`` in float64 on ``device`` (default: :func:`accum_device` of ``x``'s device).
+
+    Moves first, then widens: ``x.to(device, torch.float64)`` on an Apple GPU tensor casts
+    before it moves and raises, since MPS has no float64.
+    """
+    return x.to(accum_device(x.device) if device is None else torch.device(device)).double()
+
+
+__all__ = ["accum_device", "eval_mode", "resolve_device", "to_float64"]

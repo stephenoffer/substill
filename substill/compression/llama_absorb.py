@@ -49,7 +49,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.batches import attention_mask_of
-from ..util.device import accum_device, eval_mode, resolve_device
+from ..util.device import accum_device, eval_mode, resolve_device, to_float64
 from ..util.hf import head_dim_of, student_like
 
 __all__ = [
@@ -225,7 +225,7 @@ def llama_residual_second_moment(teacher, calib, *, device=None) -> Tensor:
         for b in calib:
             out, keep = calib_forward(teacher, b, dev, output_hidden_states=True)
             for h in out.hidden_states:
-                x = h.reshape(-1, d)[keep].to(acc.device, torch.float64)
+                x = to_float64(h.reshape(-1, d)[keep], acc.device)
                 acc += x.T @ x
                 n += x.shape[0]
     return (acc / max(n, 1)).float().to(dev)

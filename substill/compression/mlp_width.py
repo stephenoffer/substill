@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Sequence
 import torch
 from torch import Tensor, nn
 
-from ..util.device import accum_device
+from ..util.device import accum_device, to_float64
 
 
 @contextlib.contextmanager
@@ -133,8 +133,8 @@ def energy_units(gram: Tensor, writer: Tensor, keep: int) -> Tensor:
     ):
         raise ValueError("keep must be in [1, width] and gram must be width x width")
     device = accum_device(gram.device)
-    diag = gram.diagonal().to(device, torch.float64)
-    score = diag * writer.to(device, torch.float64).square().sum(0)
+    diag = to_float64(gram.diagonal(), device)
+    score = diag * to_float64(writer, device).square().sum(0)
     if not score.isfinite().all() or (diag < 0).any():
         raise ValueError("expected finite scores and a nonnegative Gram diagonal")
     return score.topk(keep).indices.sort().values.to(gram.device)
@@ -168,11 +168,11 @@ def refit_writer(gram: Tensor, writer: Tensor, units: Tensor, ridge: float = 0.0
     if gram.shape != (n, n):
         raise ValueError(f"gram must be {(n, n)} to match the writer, got {tuple(gram.shape)}")
     _check_units(units, n)
-    g = gram.to(accum_device(gram.device), torch.float64)
+    g = to_float64(gram)
     if not torch.isfinite(g).all():
         raise ValueError("gram must be finite")
     S = units.to(g.device, torch.long)
-    W = writer.to(g.device, torch.float64)
+    W = to_float64(writer, g.device)
     G = g[S][:, S]
     if not G.diagonal().any():  # no kept unit ever fired: the prior is the only answer
         return writer[:, S.to(writer.device)].detach().clone()

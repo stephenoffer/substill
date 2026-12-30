@@ -111,7 +111,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-from ..util.device import accum_device, resolve_device
+from ..util.device import accum_device, resolve_device, to_float64
 from ..util.hf import student_like
 from .llama_absorb import calib_forward
 
@@ -163,7 +163,7 @@ def residual_second_moment(
         hs = out.hidden_states
         states = hs if include_final else hs[:-1]
         for h in states:
-            x = h.reshape(-1, d)[keep].to(acc.device, torch.float64)
+            x = to_float64(h.reshape(-1, d)[keep], acc.device)
             acc += x.T @ x
             n += x.shape[0]
     return (acc / max(n, 1)).float().to(device)
