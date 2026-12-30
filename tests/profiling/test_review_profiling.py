@@ -585,3 +585,25 @@ def test_functional_score_runs_on_an_apple_gpu():
     cpu = score_directions(model, prof, _ids())["up"].q
     gpu = score_directions(model.to("mps"), prof, _ids(), device="mps")["up"].q
     torch.testing.assert_close(gpu, cpu, rtol=1e-4, atol=1e-8)
+
+
+def test_a_refreshed_profile_has_the_same_basis_profile_builds():
+    """Re-absorption refreshes the basis with the profile's own decomposition (E[x x^T])."""
+    import substill
+    from substill.training.reabsorb import recompute_principal_components
+    from tests.helpers import tiny_gpt2
+
+    torch.manual_seed(0)
+    teacher = tiny_gpt2(vocab=40, n_embd=16, n_head=2, positions=16)
+    with torch.no_grad():  # a mean the covariance basis would bury in low-variance directions
+        teacher.transformer.wpe.weight.add_(3.0)
+    g = torch.Generator().manual_seed(1)
+    batches = [{"input_ids": torch.randint(0, 40, (2, 12), generator=g)} for _ in range(3)]
+    prof = substill.profile(
+        teacher, batches, rank_tol=0.5, n_calib_batches=3, behavioral_calib_batches=1
+    )
+    fresh = recompute_principal_components(teacher, prof, batches, device="cpu")
+    for old, new in zip(prof.branches, fresh.branches, strict=True):
+        overlap = (old.principal_components.T @ new.principal_components)[:4, :4].abs()
+        assert torch.allclose(overlap.diagonal(), torch.ones(4), atol=1e-4), old.name
+        assert torch.allclose(old.eigenvalues, new.eigenvalues, rtol=1e-4, atol=1e-6)

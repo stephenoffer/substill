@@ -160,6 +160,23 @@ class DistillResult:
 # -- profile -----------------------------------------------------------
 
 
+def second_moment_basis(acc) -> tuple[Tensor, Tensor]:
+    """Eigenvalues and eigenvectors of a branch's second moment ``E[x x^T]``, by descending value.
+
+    The basis a profile stores: the rank search patches ``x`` itself (``V_k V_k^T x``) and a
+    student built from the profile carries ``V^T x`` with no mean term, so the leading
+    directions must hold the mean as well as the variance, which the covariance's would not.
+    Decomposed in float64 where the accumulator's sums live (the CPU for an Apple GPU), since
+    a float32 ``eigh`` returns noise for directions below about 1e-7 of the top eigenvalue;
+    returned in float32.
+    """
+    second = acc.sum_xx / acc.n
+    second = 0.5 * (second + second.T)
+    eigvals, eigvecs = torch.linalg.eigh(second)
+    order = torch.argsort(eigvals, descending=True)
+    return eigvals[order].clamp_min(0.0).float(), eigvecs[:, order].float().contiguous()
+
+
 def _variance_rank(eigvals: Tensor, threshold: float = 0.95) -> int:
     """Fewest leading components (eigenvalues sorted descending) holding ``threshold`` of variance.
 
@@ -343,20 +360,12 @@ def profile(
         for spec in branches:
             acc = accumulators[spec.name]
             C = acc.num_channels
-            # The basis is the eigenbasis of the second moment E[x x^T], not of the covariance:
-            # the rank search patches x itself (P_k x) and a student built from the profile
-            # carries V^T x with no mean term, so the mean has to sit in the leading directions.
-            # float64 on the accumulation device (the CPU for an Apple GPU): a float32 eigh
-            # returns noise for directions below about 1e-7 of the top eigenvalue.
-            second = acc.sum_xx / acc.n
-            second = 0.5 * (second + second.T)
-            eigvals, eigvecs = torch.linalg.eigh(second)
-            order = torch.argsort(eigvals, descending=True)
-            eigvals = eigvals[order].clamp_min(0.0).float()
-            eigvecs = eigvecs[:, order].float().contiguous()
+            eigvals, eigvecs = second_moment_basis(acc)
             # variance_rank stays a statement about variance: it comes from the covariance.
             mean = acc.sum_x / acc.n
-            cov_eigvals = torch.linalg.eigvalsh(second - torch.outer(mean, mean))
+            second = acc.sum_xx / acc.n
+            cov = second - torch.outer(mean, mean)
+            cov_eigvals = torch.linalg.eigvalsh(0.5 * (cov + cov.T))
             var_rank = _variance_rank(cov_eigvals.flip(0), variance_threshold)
 
             k_ceiling = min(max_rank or C, C)

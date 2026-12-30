@@ -60,7 +60,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
-from ..api import BranchProfile, TeacherProfile
+from ..api import BranchProfile, TeacherProfile, second_moment_basis
 from ..autodetect import BranchSpec
 from ..builders import gpt2_absorb_targets, gpt2_residual_basis
 from ..compression.absorbed_init import _infer_layout, absorbed_bias, absorbed_weight
@@ -78,7 +78,8 @@ def recompute_principal_components(
 ) -> TeacherProfile:
     """Run PCA on a fresh calibration batch and return a new profile.
 
-    The new profile has refreshed ``principal_components`` and ``eigenvalues``
+    The new profile has refreshed ``principal_components`` and ``eigenvalues``, decomposed
+    the way :func:`substill.profile` does (:func:`substill.api.second_moment_basis`),
     but the SAME ``behavioral_rank`` per branch as the input profile.
     Architecture-affecting fields (rank, channels, slice, kind, name) are
     preserved so re-absorption can re-use the same student layout.
@@ -104,12 +105,7 @@ def recompute_principal_components(
                 # No fresh data for this branch — keep old PCA.
                 new_branches.append(old)
                 continue
-            cov = acc.finalize().to(device).float()
-            cov = 0.5 * (cov + cov.T)
-            eigvals, eigvecs = torch.linalg.eigh(cov)
-            order = torch.argsort(eigvals, descending=True)
-            eigvals = eigvals[order].clamp_min(0.0)
-            eigvecs = eigvecs[:, order].contiguous()
+            eigvals, eigvecs = second_moment_basis(acc)
             new_branches.append(
                 replace(
                     old,
