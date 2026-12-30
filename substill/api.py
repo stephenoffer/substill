@@ -304,9 +304,14 @@ def profile(
                 for b in behavioral_batches:
                     if token_weighting == "entropy":
                         t_logits = logits_of(run(model, to_device(b, device)))
+                        # Raw entropies: the score divides by the pooled sum of weights, so
+                        # rescaling each batch to mean 1 would weigh tokens within their batch.
                         weight_list.append(
                             compute_weights(
-                                "entropy", teacher_logits=t_logits, device=t_logits.device
+                                "entropy",
+                                teacher_logits=t_logits,
+                                device=t_logits.device,
+                                normalize=False,
                             )
                         )
                     else:

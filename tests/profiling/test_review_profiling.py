@@ -353,3 +353,27 @@ def test_fold_pair_refuses_a_one_plus_weight_norm():
     norm = _tiny_decoder("gemma").model.layers[0].input_layernorm
     with pytest.raises(NotImplementedError, match="weight"):
         fold_pair(norm, nn.Linear(32, 8))
+
+
+def test_profile_weighs_tokens_by_entropy_across_batches_not_within_each(monkeypatch):
+    """Each batch's weights were rescaled to mean 1, so a token counted relative to its own
+    batch: a low-entropy batch weighed as much as a high-entropy one in the pooled KL."""
+    import substill
+    from substill import api
+    from substill.profiling.token_weighting import entropy_weights
+    from tests.helpers import lm_batches, tiny_gpt2
+
+    seen = []
+
+    def fake_choose(model, spec, basis, batches, *, token_weights, **kw):
+        seen.append(token_weights)
+        return 1, []
+
+    monkeypatch.setattr(api, "choose_behavioral_rank", fake_choose)
+    torch.manual_seed(0)
+    model = tiny_gpt2(n_layer=1).eval()
+    batches = lm_batches(n=2)
+    substill.profile(model, batches, mode="residual", token_weighting="entropy")
+    with torch.no_grad():
+        want = [entropy_weights(model(**b).logits) for b in batches]
+    assert all(torch.allclose(w, e) for w, e in zip(seen[0], want, strict=True))
