@@ -102,3 +102,21 @@ def test_a_one_shot_iterator_is_refused_before_any_work():
         substill.distill(teacher, student, iter(batches()), profile=profile, total_steps=6)
     with pytest.raises(TypeError, match="re-iterable"):
         substill.correct_teacher(teacher, iter(batches()), steps=6)
+
+
+def test_the_fold_entry_lists_the_branches_that_did_not_fold(monkeypatch):
+    """History used to record a fold even when every branch was skipped."""
+    from substill.losses.subspace import F_ASDLoss
+
+    real = F_ASDLoss.fold_projectors_into_
+    returned = []
+
+    def spy(self, student=None):
+        returned.append(real(self, student))
+        return returned[-1]
+
+    monkeypatch.setattr(F_ASDLoss, "fold_projectors_into_", spy)
+    teacher, student, profile = teacher_and_student()
+    result = substill.distill(teacher, student, batches(), profile=profile, total_steps=5)
+    (entry,) = [h for h in result.history if h.get("stage") == "fold_projectors"]
+    assert entry["skipped"] == returned[0]

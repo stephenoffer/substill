@@ -138,7 +138,9 @@ def distill(
         Where to train; ``None`` keeps the teacher where it is and moves the student there.
     fold_after_frac
         Step fraction at which projectors fold into the teacher bases; by default where
-        Procrustes first leads the schedule, else 0.40.
+        Procrustes first leads the schedule, else 0.40. The ``fold_projectors`` history entry
+        lists under ``skipped`` the branches whose projector had no loss-preserving fold and
+        stays.
     reabsorb_every_steps, reabsorb_calib_batches
         Every ``reabsorb_every_steps`` steps before the fold, recompute the teacher bases on
         ``reabsorb_calib_batches`` batches and rotate the student into them. GPT-2 students
@@ -309,9 +311,16 @@ def distill(
             # Fold once Procrustes, which is rotation-invariant inside the subspace, leads.
             # Folding earlier freezes a partly trained rotation into the teacher bases.
             if not folded and frac >= fold_frac:
-                loss_fn.fold_projectors_into_(student)
+                skipped = loss_fn.fold_projectors_into_(student)  # these keep their projector
                 folded = True
-                history.append({"stage": "fold_projectors", "step": step, "fold_frac": frac})
+                history.append(
+                    {
+                        "stage": "fold_projectors",
+                        "step": step,
+                        "fold_frac": frac,
+                        "skipped": skipped,
+                    }
+                )
 
             if on_policy and not refreshed:
                 _maybe_generate_and_push(
