@@ -10,9 +10,12 @@
   encourages higher student log-probability on teacher-generated
   responses than on student-generated responses.
 
-All return token-averaged scalar tensors. A boolean or float mask
-``(B, T)`` skips / downweights specific tokens (e.g. padding, prompt).
-Use ``temperature`` to soften distributions like classic KD.
+The KL losses return scalars averaged over tokens; a boolean or float mask ``(B, T)`` skips or
+downweights specific tokens (e.g. padding, prompt), and ``temperature`` softens the
+distributions like classic KD. A ``-inf`` logit counts as probability zero (``0 log 0 = 0``),
+so a vocabulary column masked out on either side adds nothing, and the loss is ``+inf`` only
+where one distribution puts mass the other excludes. :func:`contrastive_response_loss`
+instead averages over sequences, each scored by its summed log-probability.
 """
 
 from __future__ import annotations
@@ -44,6 +47,32 @@ def _log_probs(logits: Tensor, temperature: float) -> Tensor:
     return F.log_softmax(logits / temperature, dim=-1)
 
 
+def _p_times(logp: Tensor, x: Tensor) -> Tensor:
+    """``sum(p * x)`` over the vocabulary with ``p = exp(logp)``, taking ``0 * x = 0``.
+
+    A ``-inf`` logit (a banned or padded token) has ``p = 0`` and an infinite ``x``, whose
+    product is NaN in floating point; its term, and its gradient, is zero here instead.
+    """
+    p = logp.exp()
+    return (p * torch.where(p > 0, x, 0.0)).sum(dim=-1)
+
+
+def _kl(logp: Tensor, logq: Tensor) -> Tensor:
+    """Per-token ``KL(p || q)`` from log-probabilities, with ``0 log 0 = 0``."""
+    return _p_times(logp, logp - logq)
+
+
+def _log_mix(a: Tensor, b: Tensor) -> Tensor:
+    """``torch.logaddexp(a, b)``, but ``-inf`` with a zero gradient where both are ``-inf``.
+
+    ``logaddexp``'s backward computes ``exp(a - out)``, which is NaN there even when no
+    gradient reaches it; a vocabulary column masked to ``-inf`` for both models hits it.
+    """
+    dead = (a == float("-inf")) & (b == float("-inf"))
+    out = torch.logaddexp(a.masked_fill(dead, 0.0), b.masked_fill(dead, 0.0))
+    return out.masked_fill(dead, float("-inf"))
+
+
 def _masked_mean(per_tok: Tensor, mask: Tensor | None) -> Tensor:
     """Mean of ``per_tok`` over the tokens ``mask`` weights; 0 (still in the graph) if none."""
     if not per_tok.numel():
@@ -71,8 +100,7 @@ def forward_kl(
     """
     t_logp = _log_probs(teacher_logits, temperature)
     s_logp = _log_probs(student_logits, temperature)
-    t_p = t_logp.exp()
-    per_tok = (t_p * (t_logp - s_logp)).sum(dim=-1)
+    per_tok = _kl(t_logp, s_logp)
     return _masked_mean(per_tok, mask) * (temperature**2)
 
 
@@ -86,8 +114,7 @@ def reverse_kl(
     """KL(student || teacher) averaged over tokens, in nats."""
     t_logp = _log_probs(teacher_logits, temperature)
     s_logp = _log_probs(student_logits, temperature)
-    s_p = s_logp.exp()
-    per_tok = (s_p * (s_logp - t_logp)).sum(dim=-1)
+    per_tok = _kl(s_logp, t_logp)
     return _masked_mean(per_tok, mask) * (temperature**2)
 
 
@@ -120,15 +147,13 @@ def skew_kl(
         raise ValueError(f"alpha must be in (0, 1), got {alpha}")
     t_logp = _log_probs(teacher_logits, temperature)
     s_logp = _log_probs(student_logits, temperature)
-    t_p = t_logp.exp()
-    s_p = s_logp.exp()
     # log(alpha p_t + (1 - alpha) p_s) in log space: exact where both probabilities underflow.
-    log_mix = torch.logaddexp(t_logp + math.log(alpha), s_logp + math.log1p(-alpha))
+    log_mix = _log_mix(t_logp + math.log(alpha), s_logp + math.log1p(-alpha))
 
     if direction == "student_to_mix":
-        per_tok = (s_p * (s_logp - log_mix)).sum(dim=-1)
+        per_tok = _kl(s_logp, log_mix)
     elif direction == "teacher_to_mix":
-        per_tok = (t_p * (t_logp - log_mix)).sum(dim=-1)
+        per_tok = _kl(t_logp, log_mix)
     else:
         raise ValueError(f"unknown direction: {direction!r}")
     return _masked_mean(per_tok, mask) * (temperature**2)
@@ -221,21 +246,19 @@ def adaptive_skew_kl(
         raise ValueError(f"need 0 < alpha_min < alpha_max < 1, got {alpha_min}, {alpha_max}")
     t_logp = _log_probs(teacher_logits, temperature)
     s_logp = _log_probs(student_logits, temperature)
-    t_p = t_logp.exp()
-    s_p = s_logp.exp()
 
     # Per-token entropies in nats.
-    H_t = -(t_p * t_logp).sum(dim=-1)
-    H_s = -(s_p * s_logp).sum(dim=-1)
+    H_t = -_p_times(t_logp, t_logp)
+    H_s = -_p_times(s_logp, s_logp)
     raw_alpha = torch.sigmoid(tau * (H_t - H_s))
     alpha_t = raw_alpha.clamp(alpha_min, alpha_max).unsqueeze(-1)  # (..., 1)
 
-    log_mix = torch.logaddexp(t_logp + alpha_t.log(), s_logp + (-alpha_t).log1p())
+    log_mix = _log_mix(t_logp + alpha_t.log(), s_logp + (-alpha_t).log1p())
 
     if direction == "student_to_mix":
-        per_tok = (s_p * (s_logp - log_mix)).sum(dim=-1)
+        per_tok = _kl(s_logp, log_mix)
     elif direction == "teacher_to_mix":
-        per_tok = (t_p * (t_logp - log_mix)).sum(dim=-1)
+        per_tok = _kl(t_logp, log_mix)
     else:
         raise ValueError(f"unknown direction: {direction!r}")
     out = _masked_mean(per_tok, mask) * (temperature**2)

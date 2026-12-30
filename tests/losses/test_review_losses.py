@@ -6,7 +6,55 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from substill.losses.generative_kd import (
+    adaptive_skew_kl,
+    distillm_skl,
+    distillm_srkl,
+    forward_kl,
+    reverse_kl,
+    skew_kl,
+)
 from substill.losses.procrustes import _inv_sqrt_via_eigh, procrustes_distance
+
+KL_LOSSES = {
+    "forward_kl": forward_kl,
+    "reverse_kl": reverse_kl,
+    "skew_kl_student_to_mix": skew_kl,
+    "skew_kl_teacher_to_mix": lambda s, t: skew_kl(s, t, direction="teacher_to_mix"),
+    "distillm_skl": distillm_skl,
+    "distillm_srkl": distillm_srkl,
+    "adaptive_skew_kl_student_to_mix": adaptive_skew_kl,
+    "adaptive_skew_kl_teacher_to_mix": lambda s, t: adaptive_skew_kl(
+        s, t, direction="teacher_to_mix"
+    ),
+}
+
+
+@pytest.mark.parametrize("name", KL_LOSSES)
+@pytest.mark.parametrize("side", ["teacher", "student", "both"])
+def test_kl_losses_are_finite_with_a_masked_vocabulary_column(name, side):
+    """0 * (-inf) is NaN: a -inf logit (a banned or padded token) made the KL NaN."""
+    loss_fn = KL_LOSSES[name]
+    g = torch.Generator().manual_seed(0)
+    s = torch.randn(2, 3, 7, generator=g)
+    t = torch.randn(2, 3, 7, generator=g)
+    if side in ("teacher", "both"):
+        t[..., -1] = float("-inf")
+    if side in ("student", "both"):
+        s[..., -1] = float("-inf")
+    s.requires_grad_()
+    loss = loss_fn(s, t)
+    if (side, name) in (("student", "forward_kl"), ("teacher", "reverse_kl")):
+        # One side puts mass where the other has none: the KL is infinite, and must not be NaN.
+        assert float(loss) == float("inf")
+        return
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert torch.isfinite(s.grad).all()
+    if side == "both":  # the column carries no mass on either side: as if it were absent
+        s2 = s.detach()[..., :-1].clone().requires_grad_()
+        ref = loss_fn(s2, t[..., :-1])
+        assert float(loss) == pytest.approx(float(ref), rel=1e-5, abs=1e-7)
 
 
 def _unit_rows(N, k, seed):
