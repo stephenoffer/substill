@@ -61,11 +61,12 @@ from substill.compression.matrices import (
     uncovered,
     watch,
 )
+from substill.compression.mlp_width import _gram
 from substill.compression.weight_prune import prune_weights
 from substill.kinds import KINDS, Kind, model_kind
 from substill.losses.generative_kd import forward_kl
 from substill.util.batches import attention_mask_of, logits_of, run, to_device
-from substill.util.device import accum_device, eval_mode, resolve_device
+from substill.util.device import eval_mode, resolve_device
 
 Forward = Callable[[nn.Module, Any], Any]
 Loss = Callable[[nn.Module, Any], Tensor]
@@ -272,9 +273,7 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
         def on_call(k, g0, x, _y, _rows_of, idx=idx, size=size, grams=grams):
             if k >= size:
                 raise _StopError
-            x = x.detach()
-            x = x if x.dtype == torch.float64 else x.float()
-            g = (x.transpose(1, 2) @ x).to(accum_device(x.device), torch.float64)
+            g = _gram(x.detach())
             mat = mats[idx[k]]
             if idx[k] not in grams:
                 grams[idx[k]] = g.new_zeros(mat.groups, mat.cols, mat.cols)

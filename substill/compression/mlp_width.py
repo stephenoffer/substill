@@ -45,6 +45,16 @@ def _full_precision(device: torch.device) -> Iterator[None]:
         torch.set_float32_matmul_precision(precision)
 
 
+def _gram(a: Tensor) -> Tensor:
+    """``a^T a`` over the last two dimensions, computed in at least float32 at full precision.
+
+    The result is float64, where float64 statistics live (on the CPU for an Apple GPU).
+    """
+    a = a if a.dtype == torch.float64 else a.float()
+    with _full_precision(a.device):
+        return (a.mT @ a).to(accum_device(a.device), torch.float64)
+
+
 class GramRecorder:
     """Accumulate ``sum a a^T`` over the inputs of each given down-projection.
 
@@ -77,9 +87,7 @@ class GramRecorder:
             a = args[0].detach()  # calibration may run with grad enabled; keep no graph
             a = a if self.select is None else self.select(module, a)
             a = a.reshape(-1, a.shape[-1])
-            a = a if a.dtype == torch.float64 else a.float()  # at least fp32
-            with _full_precision(a.device):
-                g = (a.T @ a).to(accum_device(a.device), torch.float64)
+            g = _gram(a)
             self.gram[i] = g if self.gram[i] is None else self.gram[i] + g
             self.count[i] += len(a)
 

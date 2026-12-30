@@ -30,6 +30,7 @@ import math
 import torch
 from torch import Tensor
 
+from substill.compression.mlp_width import _full_precision
 from substill.util.device import accum_device
 
 
@@ -202,31 +203,32 @@ def prune_refit(
     dead = H.diagonal(dim1=-2, dim2=-1) == 0
     H.diagonal(dim1=-2, dim2=-1)[dead] = 1
     Hinv = _inverse_cholesky(H, damp)
-    for i1 in range(0, cols, block):
-        i2 = min(i1 + block, cols)
-        W1, Hinv1 = W[..., i1:i2].clone(), Hinv[:, i1:i2, i1:i2]
-        err = torch.zeros_like(W1)
-        d = Hinv1.diagonal(dim1=-2, dim2=-1)
-        dead1 = dead[:, i1:i2]
-        k = cuts * i2 // cols - cuts * i1 // cols
-        mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
-        for i in range(i2 - i1):
-            if m and i % m == 0:  # scored on the weights as the earlier columns left them
-                part = _score(W1[..., i : i + m], d[:, i : i + m], dead1[:, i : i + m])
-                piece = _mask_rows(part, 0, n, m)
-                mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
-                mask[..., i : i + m] = piece
-            w = W1[..., i]
-            q = w.masked_fill(mask[..., i], 0)
-            e = (w - q) / d[:, i, None]
-            W1[..., i:] -= e[..., None] * Hinv1[:, None, i, i:]
-            W1[..., i] = q
-            err[..., i] = e
-        W[..., i1:i2] = W1
-        W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
-    plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
-    H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * energy.mean(-1, keepdim=True))
-    worse = _cost(W - W0, H) > _cost(plain - W0, H)
+    with _full_precision(dev):  # float32 products in float32, under autocast or TF32 too
+        for i1 in range(0, cols, block):
+            i2 = min(i1 + block, cols)
+            W1, Hinv1 = W[..., i1:i2].clone(), Hinv[:, i1:i2, i1:i2]
+            err = torch.zeros_like(W1)
+            d = Hinv1.diagonal(dim1=-2, dim2=-1)
+            dead1 = dead[:, i1:i2]
+            k = cuts * i2 // cols - cuts * i1 // cols
+            mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
+            for i in range(i2 - i1):
+                if m and i % m == 0:  # scored on the weights as the earlier columns left them
+                    part = _score(W1[..., i : i + m], d[:, i : i + m], dead1[:, i : i + m])
+                    piece = _mask_rows(part, 0, n, m)
+                    mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
+                    mask[..., i : i + m] = piece
+                w = W1[..., i]
+                q = w.masked_fill(mask[..., i], 0)
+                e = (w - q) / d[:, i, None]
+                W1[..., i:] -= e[..., None] * Hinv1[:, None, i, i:]
+                W1[..., i] = q
+                err[..., i] = e
+            W[..., i1:i2] = W1
+            W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
+        plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
+        H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * energy.mean(-1, keepdim=True))
+        worse = _cost(W - W0, H) > _cost(plain - W0, H)
     W = torch.where(worse[..., None], plain, W)
     return W.reshape(weight.shape).to(weight.dtype)
 
