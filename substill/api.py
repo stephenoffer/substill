@@ -117,19 +117,23 @@ _PLAIN = (Tensor, str, int, float, bool, type(None))
 
 
 def _require_plain(value, where: str) -> None:
-    """Raise unless ``value`` holds only tensors, numbers, strings, None, lists and dicts."""
-    if isinstance(value, dict):
+    """Raise unless ``value`` holds only tensors, numbers, strings, None, lists and dicts.
+
+    Types are matched exactly: a subclass such as ``numpy.float64`` or a ``str`` enum would
+    save, but the weights-only loader refuses its class.
+    """
+    if type(value) is dict:
         for k, v in value.items():
-            if not isinstance(k, str):
+            if type(k) is not str:
                 raise TypeError(f"{where}: dict keys must be strings, got {type(k).__name__}")
             _require_plain(v, f"{where}.{k}")
-    elif isinstance(value, (list, tuple)):
+    elif type(value) in (list, tuple):
         for i, v in enumerate(value):
             _require_plain(v, f"{where}[{i}]")
-    elif not isinstance(value, _PLAIN):
+    elif type(value) not in _PLAIN:
         raise TypeError(
-            f"{where}: {type(value).__name__} cannot be saved in a profile; use tensors, "
-            f"numbers, strings, lists and dicts"
+            f"{where}: {type(value).__name__} cannot be saved in a profile; use plain tensors, "
+            f"numbers, strings, lists and dicts (convert with float(), int() or str())"
         )
 
 

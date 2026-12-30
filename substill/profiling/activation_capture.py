@@ -243,8 +243,9 @@ class ActivationCaptureEngine:
         return hook_fn
 
     def register_hooks(self) -> None:
-        for name in self.layer_names:
-            module = self.model.get_submodule(name)
+        """Hook every layer; resolve them all first, so a bad name hooks nothing."""
+        modules = {name: self.model.get_submodule(name) for name in self.layer_names}
+        for name, module in modules.items():
             if self.source == "delta":
                 self._shortcuts[name] = _residual_shortcut(module)
             hook = module.register_forward_hook(self._make_hook(name))
@@ -260,8 +261,8 @@ class ActivationCaptureEngine:
         Padding marked by an attention mask is left out of the covariance.
         """
         device = resolve_device(self.model, device)
-        self.register_hooks()
         try:
+            self.register_hooks()
             with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
                     batch = to_device(batch, device)
