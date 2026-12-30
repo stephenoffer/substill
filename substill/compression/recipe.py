@@ -19,8 +19,10 @@ an input stem (the first one, when it is a convolution reading the raw data) if 
 is left to prune; matrices the calibration data never reaches are left alone and reported.
 Pass ``layers`` to choose. Matrices are measured a block at a time (a block is a member of an
 ``nn.ModuleList``, or of an ``nn.Sequential`` of one module type, such as a transformer layer
-or a residual block), each pass stopping once the forward pass leaves the block; when a weight
-is used more than once in a forward pass, every pass runs to the end.
+or a residual block; where such containers nest, as Swin's stages hold its blocks, the
+innermost member), each pass stopping once the forward pass leaves the block; when a weight
+is used more than once in a forward pass, every pass runs to the end. Experts kept in an
+``nn.ModuleList`` are blocks too, so each takes a pass of its own.
 
 :func:`prune_while_distilling` picks its learning rate and starting gap by the model's kind
 (:func:`substill.kinds.model_kind`), from the runs measured on that kind; any value passed
@@ -237,9 +239,13 @@ def _drop_grad(param: Tensor) -> None:
 
 
 def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:
-    """Consecutive matrices in the same block form one stage, measured in one pass."""
+    """Consecutive matrices in the same block form one stage, measured in one pass.
+
+    Where blocks nest (Swin's stages hold its blocks), the innermost block is the one that
+    counts, so each is measured after the blocks before it are pruned.
+    """
     owner: dict[int, nn.Module] = {}
-    for m in model.modules():  # parents come before their children: the outermost wins
+    for m in model.modules():  # parents come before their children: the innermost wins
         kids = list(m.children())
         blocks = len(kids) > 1 and (
             isinstance(m, nn.ModuleList)
@@ -247,7 +253,7 @@ def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:
         )
         for kid in kids if blocks else ():
             for sub in kid.modules():
-                owner.setdefault(id(sub), kid)
+                owner[id(sub)] = kid
     stages, prev = [], None
     for i, mat in enumerate(mats):
         key = id(owner.get(id(mat.module), mat.module))
