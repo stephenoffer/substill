@@ -61,12 +61,19 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     For true residual compression (``s_hidden < t_hidden``) we still need
     a basis. We use channel-selection by per-channel residual variance
     (``diag(cov)``, reconstructed from PCA components and eigenvalues)
-    instead of PCA rotation. Channel-selection commutes with LayerNorm's
-    centering/scaling — gamma_s and beta_s can be sliced from gamma_t /
-    beta_t, preserving per-channel structure.
+    instead of PCA rotation. Channel-selection does *not* commute with
+    LayerNorm's normalization: the mean and variance (or RMS) over the ``k``
+    kept channels differ from those over all ``d``. What it does preserve is the
+    per-channel affine: gamma_s and beta_s are exact slices of gamma_t / beta_t,
+    which a rotation's ``V^T diag(gamma) V`` is not.
 
     There is deliberately no ``attn.o``/``ffn.down`` averaged-then-QR
     fallback: it has no theoretical justification and makes things worse.
+
+    Not :func:`substill.compression.seq_absorb.residual_basis`, which builds a basis from a
+    second moment ``S`` and a named method. This one reads a profile; its variance selection
+    is that function's ``"select"`` on the diagonal reconstructed from the profile, and its
+    fallback is ``"identity"``.
     """
     if s_hidden == t_hidden:
         return torch.eye(t_hidden)
@@ -119,9 +126,11 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     warnings.warn(
         "_residual_basis: no 'block.residual' branch in the profile, so the "
         "residual stream is being truncated to its first "
-        f"{s_hidden} of {t_hidden} coordinates. The profile's residual statistics "
-        "are NOT being used. profile(mode='residual') captures them, but the "
-        "statistics-driven bases measured worse than this fallback.",
+        f"{s_hidden} of {t_hidden} coordinates. To rank residual channels by variance "
+        "instead, add the branches of a profile(mode='residual') profile to this one "
+        "(TeacherProfile(branches=branch_profile.branches + residual_profile.branches)); "
+        "a residual-only profile has no FFN statistics to build from. The "
+        "variance-ranked selection measured worse than this truncation.",
         stacklevel=2,
     )
     return torch.eye(t_hidden, s_hidden)
@@ -149,7 +158,11 @@ def _channel_select_basis(profile, branch_name: str | list[str], k: int) -> Tens
     for name in [branch_name] if isinstance(branch_name, str) else branch_name:
         b = next((b for b in profile.branches if b.name == name), None)
         if b is None:
-            raise KeyError(f"branch {name!r} not in profile")
+            raise ValueError(
+                f"branch {name!r} not in profile: absorbed init selects FFN units from the "
+                "profile's ffn branches, which profile(mode='branch') (the default) records "
+                "and profile(mode='residual') does not"
+            )
         V = b.principal_components.float()
         eigvals = getattr(b, "eigenvalues", None)
         eigvals = torch.ones(V.shape[1], dtype=V.dtype) if eigvals is None else eigvals.float()
@@ -239,6 +252,13 @@ def gpt2_absorb_targets(teacher, student, profile):
     purely from ``profile`` and the *fixed* teacher/student hidden dims —
     re-running this with a refreshed profile gives a new set of bases on
     the same module structure, which is exactly what PRA needs.
+
+    The attention coordinates (``c_attn``'s q/k/v outputs, ``attn.c_proj``'s input) get their
+    own basis, the leading ``n_embd`` coordinates: the student's leading heads, whole when
+    ``n_embd`` is a multiple of the teacher's head width. They share the residual stream's
+    dimension but not its coordinates, so a variance-ranked residual selection would mix
+    parts of different heads (``absorb_gpt2``'s ``head_bases`` makes the same separation).
+    With the default profile the residual basis is that same truncation.
     """
     t_h = teacher.transformer.h
     s_h = student.transformer.h
@@ -254,7 +274,8 @@ def gpt2_absorb_targets(teacher, student, profile):
 
     V_r = _residual_basis(profile, t_hidden, s_hidden)
     V_r_full = _pad_rows_to(V_r, t_hidden)
-    V_qkv = torch.block_diag(V_r_full, V_r_full, V_r_full)
+    V_head = torch.eye(t_hidden)[:, :s_hidden]
+    V_qkv = torch.block_diag(V_head, V_head, V_head)
 
     for i, s_block in enumerate(s_h):
         t_block = t_h[i]
@@ -265,7 +286,7 @@ def gpt2_absorb_targets(teacher, student, profile):
             f"{prefix}.attn.c_proj",
             t_block.attn.c_proj,
             s_block.attn.c_proj,
-            V_r_full,
+            V_head,
             V_r_full,
         )
         yield (f"{prefix}.mlp.c_fc", t_block.mlp.c_fc, s_block.mlp.c_fc, V_r_full, V_up)
@@ -364,16 +385,44 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
 
 def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
     hidden, heads = int(student_cfg.hidden_size), int(student_cfg.num_attention_heads)
-    student = student_like(
-        teacher,
-        hidden_size=hidden,
-        intermediate_size=int(student_cfg.intermediate_size),
-        num_hidden_layers=int(student_cfg.num_hidden_layers),
-        num_attention_heads=heads,
-        num_key_value_heads=int(student_cfg.num_key_value_heads),
-        head_dim=hidden // heads,
-        tie_word_embeddings=False,
+    kv, head_dim = (
+        int(student_cfg.num_key_value_heads),
+        int(student_cfg.head_dim or hidden // heads),
     )
+
+    def build(heads: int, kv: int):
+        # Every non-size setting comes from the teacher, `tie_word_embeddings` included:
+        # this path folds no norm gain into the head, so a tied teacher's absorbed head
+        # equals its absorbed embedding and the student can share the one tensor.
+        return student_like(
+            teacher,
+            hidden_size=hidden,
+            intermediate_size=int(student_cfg.intermediate_size),
+            num_hidden_layers=int(student_cfg.num_hidden_layers),
+            num_attention_heads=heads,
+            num_key_value_heads=kv,
+            head_dim=head_dim,
+        )
+
+    student = build(heads, kv)
+    if student.model.layers[0].self_attn.q_proj.out_features != heads * head_dim:
+        # The class ignores head_dim and makes its heads hidden_size / heads wide (Qwen2 in
+        # older transformers releases). Keep whole groups at the head count that allows.
+        fit, group = hidden // head_dim, heads // kv
+        if hidden % head_dim or fit % group:
+            raise ValueError(
+                f"{type(student).__name__} in this transformers version derives head_dim from "
+                f"hidden_size / num_attention_heads, so it can't hold heads of width "
+                f"{head_dim} in groups of {group} at hidden_size {hidden}. Upgrade transformers."
+            )
+        warnings.warn(
+            f"{type(student).__name__} in this transformers version derives head_dim from "
+            f"hidden_size / num_attention_heads, so the student has {fit} heads and "
+            f"{fit // group} kv heads rather than the {heads} and {kv} the profile asks for",
+            UserWarning,
+            stacklevel=3,
+        )
+        student = build(fit, fit // group)
     t_cfg, s_cfg = teacher.config, student.config
 
     if not absorbed_init:
@@ -393,14 +442,29 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
 
     for _name, t_mod, s_mod, V_in, V_out in llama_absorb_targets(teacher, student, profile):
         absorbed_linear_init(t_mod, s_mod, V_in=V_in, V_out=V_out)
+    whole_heads = _keeps_whole_heads(t_cfg, s_cfg)
+    head_norms = [n for n in ("q_norm", "k_norm") if hasattr(teacher.model.layers[0].self_attn, n)]
+    if head_norms and not whole_heads:
+        warnings.warn(
+            f"the student's heads are not whole teacher heads, so the teacher's per-head "
+            f"{'/'.join(head_norms)} gains do not apply to them; the student's keep their "
+            f"initial weights",
+            UserWarning,
+            stacklevel=3,
+        )
     for t_block, s_block in zip(teacher.model.layers, student.model.layers, strict=False):
         # RMSNorm scale is a diagonal, project it.
         _copy_layernorm(t_block.input_layernorm, s_block.input_layernorm, V_r)
         _copy_layernorm(t_block.post_attention_layernorm, s_block.post_attention_layernorm, V_r)
+        if whole_heads:  # Qwen3's per-head gains apply to every head alike
+            for name in head_norms:
+                s_block.self_attn.get_submodule(name).weight.data.copy_(
+                    t_block.self_attn.get_submodule(name).weight.detach()
+                )
 
     _copy_layernorm(teacher.model.norm, student.model.norm, V_r)
 
-    # lm_head
+    # lm_head (on a tied student this writes the embedding again, with the same values)
     with torch.no_grad():
         W_lm = teacher.lm_head.weight.detach()
         Vr_lm = V_r.to(device=W_lm.device, dtype=W_lm.dtype)
@@ -411,6 +475,23 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
     return student
 
 
+def _keeps_whole_heads(t_cfg, s_cfg) -> bool:
+    """Whether every student attention head is a whole teacher head.
+
+    True when the student keeps the teacher's head_dim and grouped-query group size with no
+    more kv heads than the teacher, so leading heads can be copied as they are.
+    """
+    t_heads, s_heads = int(t_cfg.num_attention_heads), int(s_cfg.num_attention_heads)
+    t_kv = int(getattr(t_cfg, "num_key_value_heads", None) or t_heads)
+    s_kv = int(getattr(s_cfg, "num_key_value_heads", None) or s_heads)
+    return (
+        head_dim_of(s_cfg) == head_dim_of(t_cfg)
+        and t_heads % t_kv == 0
+        and s_kv <= t_kv
+        and s_heads == (t_heads // t_kv) * s_kv
+    )
+
+
 def llama_absorb_targets(teacher, student, profile):
     """Yield ``(name, t_module, s_module, V_in, V_out)`` for every absorbed weight.
 
@@ -419,54 +500,48 @@ def llama_absorb_targets(teacher, student, profile):
     conversion recover each linear's ``(V_in, V_out)`` to wrap it as a Stiefel-trainable
     :class:`TeacherFactoredLinear`. Layout is ``"linear"``.
 
-    When the student keeps the teacher's head dimension and grouped-query group size, each
-    student head is a whole teacher head: q/k/v keep the leading head rows and o_proj the
-    matching columns, one head map for all four, as `absorb_llama` does. That keeps each
-    query paired with its own key/value head and the rotary layout intact, and with the
-    identity residual basis at full width the student is the teacher. Otherwise heads are
-    shattered and the per-branch PCA bases are the legacy approximation. Gate, up and down
-    keep one unit selection between them.
+    When the student keeps the teacher's head dimension (``config.head_dim`` when set) and
+    grouped-query group size, each student head is a whole teacher head: q/k/v keep the
+    leading head rows and o_proj the matching columns, one head map for all four, as
+    `absorb_llama` does. That keeps each query paired with its own key/value head and the
+    rotary layout intact. The student built by `_build_llama` then computes the teacher's
+    function (up to floating point) when, in addition, the residual stream is kept whole
+    (``hidden_size`` equal to the teacher's, so the residual basis is the identity), every
+    FFN unit is kept (``intermediate_size`` equal to the teacher's) and every head is kept;
+    `_build_llama` also copies Qwen3's per-head ``q_norm``/``k_norm`` then, and the tied or
+    untied head of the teacher's config. Otherwise heads are shattered
+    and the attention bases are the legacy approximation: q's output and o's input keep
+    their leading coordinates, and so do k's and v's when both models' kv width equals
+    their residual width; otherwise k and v take their profiled PCA bases. The attention
+    bases never reuse the residual basis, whose coordinates are not head coordinates.
+    Gate, up and down keep one unit selection between them.
     """
     t_cfg, s_cfg = teacher.config, student.config
     t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
     s_interm = int(s_cfg.intermediate_size)
     t_interm = int(getattr(t_cfg, "intermediate_size", 4 * t_hidden))
     t_heads, s_heads = int(t_cfg.num_attention_heads), int(s_cfg.num_attention_heads)
-    t_kv_heads = int(getattr(t_cfg, "num_key_value_heads", t_heads))
-    s_kv_heads = int(getattr(s_cfg, "num_key_value_heads", s_heads))
+    t_kv_heads = int(getattr(t_cfg, "num_key_value_heads", None) or t_heads)
+    s_kv_heads = int(getattr(s_cfg, "num_key_value_heads", None) or s_heads)
     t_hd, s_hd = head_dim_of(t_cfg), head_dim_of(s_cfg)
-    whole_heads = (
-        s_hd == t_hd
-        and t_heads % t_kv_heads == 0
-        and s_kv_heads <= t_kv_heads
-        and s_heads == (t_heads // t_kv_heads) * s_kv_heads
-    )
-    s_kv_out = s_kv_heads * s_hd
-    t_kv = t_kv_heads * t_hd
+    whole_heads = _keeps_whole_heads(t_cfg, s_cfg)
+    t_q, s_q = t_heads * t_hd, s_heads * s_hd
+    t_kv, s_kv_out = t_kv_heads * t_hd, s_kv_heads * s_hd
 
     V_r_full = _pad_rows_to(_residual_basis(profile, t_hidden, s_hidden), t_hidden)
-    if whole_heads:
-        E_q = torch.eye(t_heads * t_hd)[:, : s_heads * s_hd]
-        E_kv = torch.eye(t_kv)[:, :s_kv_out]
+    # Attention coordinates are not residual coordinates: q/o keep their leading ones.
+    E_q, E_kv = torch.eye(t_q)[:, :s_q], torch.eye(t_kv)[:, :s_kv_out]
     t_layers, s_layers = teacher.model.layers, student.model.layers
     for i, s_block in enumerate(s_layers):
         t_block = t_layers[i]
         prefix = f"model.layers.{i}"
         attn, s_attn = t_block.self_attn, s_block.self_attn
         mlp, s_mlp = t_block.mlp, s_block.mlp
-        if whole_heads:
-            q, k, v, o = (V_r_full, E_q), (V_r_full, E_kv), (V_r_full, E_kv), (E_q, V_r_full)
-        else:
-            kv_k = kv_v = V_r_full
-            if s_kv_out != s_hidden:  # GQA with shattered heads: the per-branch bases
-                kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
-                kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
-            q, k, v, o = (
-                (V_r_full, V_r_full),
-                (V_r_full, kv_k),
-                (V_r_full, kv_v),
-                (V_r_full, V_r_full),
-            )
+        kv_k = kv_v = E_kv
+        if not whole_heads and (t_kv != t_hidden or s_kv_out != s_hidden):  # GQA, shattered
+            kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
+            kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
+        q, k, v, o = (V_r_full, E_q), (V_r_full, kv_k), (V_r_full, kv_v), (E_q, V_r_full)
         E = _pad_rows_to(
             _channel_select_basis(profile, [f"{prefix}.ffn.gate", f"{prefix}.ffn.up"], s_interm),
             t_interm,
@@ -513,19 +588,23 @@ def build_student(
 ) -> nn.Module:
     """Construct a compressed student from a teacher profile.
 
-    ``rank_map`` (optional): per-branch rank dict produced by
+    ``rank_map`` (optional): per-branch rank dict keyed by branch name, as produced by
     :func:`substill.compression.rank_allocator.allocate_ranks` (not
-    ``substill.experimental.allocate_ranks``, which allocates attention-route ranks). When provided,
-    overrides each branch's stored ``behavioral_rank`` and disables
-    ``arch_multiplier`` scaling — the rank-map already encodes the budget (and its
-    head geometry, so ``preserve_head_dim`` is ignored).
+    ``substill.experimental.allocate_ranks``, which allocates attention-route ranks) or
+    :func:`substill.compression.cpi.cpi_rank_map`. When provided, it overrides each branch's
+    stored ``behavioral_rank``, disables ``arch_multiplier`` scaling and ignores
+    ``preserve_head_dim`` (the map encodes its own head geometry). The student has one
+    width per branch kind, the largest rank the map gives that kind, so the map encodes the
+    budget only when its ranks agree within each kind; a warning says when they don't. A
+    key that names no branch raises ``ValueError``; the map
+    :meth:`substill.FSDPipeline.fold_for_inference` returns is keyed by module name and is
+    not a rank map for this function.
 
-    ``preserve_head_dim`` (default ``True``): size the student's ``hidden_size`` to a
-    multiple of the teacher's head_dim and drop whole heads, rather than keeping the
-    teacher's head count and shrinking head_dim. Absorbed init truncates the residual
-    stream to its first ``hidden_size`` coordinates, and heads live contiguously along
-    that axis, so this makes each surviving student head an intact teacher head. Worth
-    ~7% final PPL at matched parameters; see
+    ``preserve_head_dim`` (default ``True``): keep the teacher's head_dim and drop whole
+    heads (on a grouped-query teacher, whole groups), rather than keeping the teacher's head
+    count and shrinking head_dim; ``hidden_size`` is rounded to a multiple of the head_dim.
+    Absorbed init then copies the teacher's leading heads whole. Worth ~7% final PPL at
+    matched parameters on GPT-2; see
     :func:`substill.compression.width_pruner.profile_to_student_config`.
     """
     template = _resolve_template(teacher, template)

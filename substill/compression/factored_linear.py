@@ -428,8 +428,9 @@ class GatedFactoredLinear(nn.Module):
     def cost(self) -> Tensor:
         """Per-column parameter cost, ``k_out`` for each of the ``k_in`` latent columns.
 
-        Closing a latent input column removes that column of the folded
-        ``Linear(k_in, k_out)``: ``k_out`` weights.
+        That is the column a narrower ``Linear`` would drop. :meth:`fold` zeroes a closed
+        column but keeps it, so the budget these costs feed is a target for the gates, not a
+        parameter count the folded model realizes.
         """
         return torch.full((self.tfl.k_in,), float(self.tfl.k_out))
 
@@ -451,9 +452,13 @@ class GatedFactoredLinear(nn.Module):
         the inner ``tfl`` and multiply column ``j`` by gate value ``g_j``. With
         ``harden=True`` the gate is binarized by
         :meth:`~substill.compression.diff_rank.DifferentiableRankGate.hard_mask` (closed
-        columns become exact zeros -- the realized rank reduction, and the same columns
-        ``gate.harden()`` counts); otherwise the soft gate is used. Bias is unaffected (the
-        gate only scales ``x``).
+        columns become exact zeros, the same columns ``gate.harden()`` counts); otherwise
+        the soft gate is used. Bias is unaffected (the gate only scales ``x``).
+
+        This is a column mask, not a rank reduction: the folded ``Linear`` keeps its full
+        ``(k_out, k_in)`` shape, zeros included, and saves no parameters. Nor can one edge
+        drop the columns: they are coordinates of the edge's input space, which for q/k/v
+        and gate/up is the residual stream every block shares.
         """
         lin = self.tfl.fold()  # nn.Linear(k_in, k_out), weight (k_out, k_in)
         g = self.gate.gate()

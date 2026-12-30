@@ -193,6 +193,9 @@ def residual_basis(
 ) -> Tensor:
     """Return a ``(d, k)`` column-orthonormal residual-stream basis.
 
+    Built from a second moment ``S``; the profile-driven basis that
+    :func:`substill.build_student` uses is ``substill.builders._residual_basis``.
+
     - ``identity``   first ``k`` coordinates (the historical fallback; best measured)
     - ``random_sel`` an arbitrary ``k``-coordinate subset (control for ``identity``)
     - ``select``     the ``k`` highest-variance coordinates
@@ -289,8 +292,9 @@ def grassmann_logit_basis(
 
     is quadratic in ``P``, not linear -- so ``argmin f`` is a genuine Grassmann-manifold
     problem rather than a top-k eigenproblem. Solve it directly: Adam on ``V`` with a QR
-    retraction onto the Stiefel manifold each step, started from PCA (so it can only
-    improve on it). Cheap: the iterates are ``d x k``.
+    retraction onto the Stiefel manifold each step, started from PCA (or ``init``). Adam's
+    iterates need not descend, so it returns the best iterate seen, which is never worse
+    than an orthonormal start such as PCA's. Cheap: the iterates are ``d x k``.
 
     Measured (llama-160m, k=384 of 768): PCA gives 0.0192 relative logit error, this gives
     **0.0130** -- 32% less -- while retaining slightly *less* variance (0.9756 vs 0.9773).
@@ -305,16 +309,25 @@ def grassmann_logit_basis(
     V0 = init if init is not None else residual_basis(S, k, method="pca")
     V = V0.to(dev).double().clone().requires_grad_(True)
     opt = torch.optim.Adam([V], lr=lr)
-    for _ in range(steps):
+
+    def logit_error(V):
         P = eye - V @ V.T
-        loss = torch.trace(M64 @ P @ S64 @ P) / den
+        return torch.trace(M64 @ P @ S64 @ P) / den
+
+    best_loss, best_V = float("inf"), V.detach().clone()
+    for step in range(steps + 1):
+        loss = logit_error(V)
+        if loss.item() < best_loss:
+            best_loss, best_V = loss.item(), V.detach().clone()
+        if step == steps:
+            break
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
         with torch.no_grad():
             Q, _ = torch.linalg.qr(V)
             V.copy_(Q)
-    return V.detach().float().contiguous()
+    return best_V.float().contiguous()
 
 
 def relative_logit_error(S: Tensor, M: Tensor, V: Tensor) -> float:
@@ -456,9 +469,25 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
     return E
 
 
+def _gpt2_attn(attn: nn.Module, h: Tensor) -> Tensor:
+    """A GPT-2 attention module's output on ``h`` (no padding), causal in every version.
+
+    Called on its own, without the mask the model would build, transformers 5's eager
+    attention lets each position see the future (4.x eager applied its own causal buffer,
+    and the SDPA and flash kernels are causal when given no mask). So eager gets an explicit
+    additive causal mask, which 4.x eager adds harmlessly on top of its own.
+    """
+    mask = None
+    if getattr(attn.config, "_attn_implementation", "eager") == "eager":
+        T = h.shape[-2]
+        mask = torch.full((T, T), torch.finfo(h.dtype).min, dtype=h.dtype, device=h.device)
+        mask = mask.triu(1)[None, None]
+    return attn(h, attention_mask=mask)[0]
+
+
 def _gpt2_block_parts(block: nn.Module, x: Tensor) -> tuple[Tensor, Tensor]:
     """Return ``(mid, out)`` of a GPT-2 block: the post-attention and post-MLP states."""
-    mid = x + block.attn(block.ln_1(x))[0]
+    mid = x + _gpt2_attn(block.attn, block.ln_1(x))
     out = mid + block.mlp(block.ln_2(mid))
     return mid, out
 
@@ -878,7 +907,12 @@ def _fit_ln_f(student, teacher, h_last_t: Tensor, X: Tensor, fit_idx, cfg, devic
 # ---------------------------------------------------------------------------
 @torch.no_grad()
 def _ridge(X: Tensor, Y: Tensor, lam: float) -> tuple[Tensor, Tensor]:
-    """Solve ``min_W,b ||[X 1] [W; b] - Y||^2 + lam ||W||^2``. Returns ``(W, b)``."""
+    """Solve ``min_W,b ||[X 1] [W; b] - Y||^2 + lam * mean(diag(X^T X)) * ||W||^2``.
+
+    The penalty is scaled by the mean diagonal of the Gram matrix, so ``lam`` is relative
+    and the same value suits inputs of any scale; the bias is not penalized. Returns
+    ``(W, b)``.
+    """
     N, din = X.shape
     Xb = torch.cat([X, X.new_ones(N, 1)], 1).double()
     A = Xb.T @ Xb
@@ -966,7 +1000,7 @@ def closed_form_absorb_gpt2(
         w_save, b_save = sb.attn.c_proj.weight.clone(), sb.attn.c_proj.bias.clone()
         sb.attn.c_proj.weight.copy_(torch.eye(cfg.k, device=device))
         sb.attn.c_proj.bias.zero_()
-        ctx = sb.attn(sb.ln_1(X))[0]
+        ctx = _gpt2_attn(sb.attn, sb.ln_1(X))
         sb.attn.c_proj.weight.copy_(w_save)
         sb.attn.c_proj.bias.copy_(b_save)
         gap = mid_t @ V - X
@@ -974,7 +1008,7 @@ def closed_form_absorb_gpt2(
         sb.attn.c_proj.weight.copy_(W)
         sb.attn.c_proj.bias.copy_(b)
 
-        mid_s = X + sb.attn(sb.ln_1(X))[0]
+        mid_s = X + _gpt2_attn(sb.attn, sb.ln_1(X))
 
         # --- MLP: c_fc against the teacher's projected pre-GELU ------------
         E = ffn[li].to(device)

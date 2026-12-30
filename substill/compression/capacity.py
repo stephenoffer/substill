@@ -113,7 +113,14 @@ class RouteSpectrum:
 
 
 def allocate_ranks(spectra: list[RouteSpectrum], budget: int, *, floor: int = 1) -> list[int]:
-    """Optimal total rank under an equal cost per retained component."""
+    """Optimal total rank under an equal cost per retained component.
+
+    Optimal for spectra sorted in descending order, as :func:`route_spectrum` returns them.
+    Splits a rank budget over route spectra (exported as
+    ``substill.experimental.allocate_ranks``). Not
+    :func:`substill.compression.rank_allocator.allocate_ranks`, the greedy parameter-budget
+    knapsack whose ranks :func:`substill.build_student` takes as a ``rank_map``.
+    """
     if (
         not spectra
         or type(budget) is not int

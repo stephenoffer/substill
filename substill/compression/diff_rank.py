@@ -1,8 +1,8 @@
 """Distillation-driven differentiable rank (CPSD Phase 2-DDR).
 
-Replaces the frozen per-edge rank (behavioral-rank threshold, Fisher knapsack)
-with a *soft, differentiable* column gate trained against the KD loss under a
-global parameter budget. The gate
+An alternative to the frozen per-edge rank (behavioral-rank threshold, Fisher knapsack):
+a *soft, differentiable* column gate trained against the KD loss under a penalty on
+the gates' expected parameter cost. The gate
 is stable (finite grads, no Taylor stabilization) and selective (keeps the
 high-importance columns, 100% top-overlap under budget).
 
@@ -19,10 +19,17 @@ Usage::
     # ... build student forward, compute KD loss ...
     loss = kd + controller.budget_penalty()           # global param budget
     # after training:
-    rank = gate.harden()                              # integer rank for the builder
+    rank = gate.harden()                              # how many columns stay open
 
 Bases are assumed ordered by descending importance (eigenvalue), so a hardened
 gate yields a contiguous top-r prefix in practice.
+
+What hardening does not do: it does not shrink a model. A folded
+:class:`~substill.compression.factored_linear.GatedFactoredLinear` zeroes its closed columns
+and keeps them, and the budget penalty is a target on the gates' expected cost, not a
+parameter count the folded model realizes. The hardened counts are keyed by module name and
+count each edge's *input* columns, so they are not a rank map for
+:func:`substill.build_student`, which reads ranks by profile branch name.
 """
 
 from __future__ import annotations
@@ -145,7 +152,10 @@ class RankBudgetController:
 
     @torch.no_grad()
     def harden(self, threshold: float = 0.5, min_rank: int = 1) -> dict[str, int]:
-        """Final integer rank-map for the builder."""
+        """How many columns each gate keeps open, keyed like ``gates``.
+
+        Not a :func:`substill.build_student` rank map; see the module docstring.
+        """
         return {name: gate.harden(threshold, min_rank) for name, gate in self.gates.items()}
 
 

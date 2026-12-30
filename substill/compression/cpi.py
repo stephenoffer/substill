@@ -10,7 +10,11 @@ CPI uses a **shared subspace**: per KV-group, one orthonormal basis ``V`` is use
 both sides of the circuit, so the circuit becomes ``W_O V V^T W_V``. That removes the
 mismatch between two *different* bases; it does not make ``V V^T`` cancel. With fewer
 student than teacher head dimensions ``V V^T`` is a projector, and what remains lost is
-the value (or query/key) energy outside ``span(V)``, which the top-PCA choice minimizes.
+the energy outside ``span(V)``. The value basis is the top PCA of the group's value
+activations alone, so it minimizes the value energy lost. The query/key basis comes from the
+group's pooled query, key *and* value moment, so it does not minimize the query/key energy
+lost: its PCA variant minimizes the pooled q/k/v energy lost, and its RoPE-aware variant
+keeps the whole rotary planes with the most pooled energy.
 This module provides the construction helpers that turn per-group bases into the
 block-diagonal output basis the builder feeds to :func:`absorbed_linear_init`.
 
@@ -43,12 +47,16 @@ def cpi_rank_map(
 ) -> dict[str, int]:
     """Build a rank-map pinning a CPI-compatible student.
 
-    Keeps the teacher's attention-head count H and KV-group count G, compressing
-    only the per-head dim and the FFN. CPI's shared-per-group basis requires
-    ``H_s == H_t`` and ``G_s == G_t`` so the per-group block-diagonal mapping is
-    well-defined. ``head_dim_ratio`` sets ``s_d_h = round(d_h * ratio)`` (even), with ``d_h``
-    the teacher's own head width (its ``head_dim``, which Qwen3 and Mistral-Nemo set apart
-    from ``hidden_size / H``).
+    Keeps the teacher's attention-head count H and KV-group count G and compresses the
+    per-head dim, the FFN and the residual stream: the residual shrinks by the head-dim ratio,
+    to ``hidden_size * s_d_h / d_h`` (which is ``H * s_d_h`` when the teacher's attention is
+    as wide as its residual stream). CPI's shared-per-group basis requires ``H_s == H_t`` and
+    ``G_s == G_t`` so the per-group block-diagonal mapping is well-defined.
+    ``head_dim_ratio`` sets ``s_d_h = round(d_h * ratio)`` (even), with ``d_h`` the teacher's
+    own head width (its ``head_dim``, which Qwen3 and Mistral-Nemo set apart from
+    ``hidden_size / H``). The widths are floored by
+    :func:`~substill.compression.width_pruner.profile_to_student_config`'s ``min_hidden``,
+    so a teacher narrower than that keeps its full head width.
     """
     cfg = teacher.config
     H = int(cfg.num_attention_heads)
@@ -59,12 +67,15 @@ def cpi_rank_map(
     s_d_h = max(2, int(round(d_h * head_dim_ratio)))
     s_d_h -= s_d_h % 2  # even for RoPE plane alignment
     s_d_h = max(2, s_d_h)
-    s_hidden, s_kv = H * s_d_h, G * s_d_h
+    # The residual shrinks with the head; the pruner reads the head width back as
+    # s_hidden * (H * d_h / t_hidden) / H = s_d_h.
+    s_hidden, s_kv = t_hidden * s_d_h // d_h, G * s_d_h
     s_interm = max(8, int(round(t_interm * ffn_ratio)))
     rm: dict[str, int] = {}
     # NB ffn.down OUTPUTS to the residual dim (its branch rank drives the residual-size
     # fallback in width_pruner), so it must map to s_hidden, NOT s_interm. Only
-    # ffn.up/ffn.gate output to the intermediate dim.
+    # ffn.up/ffn.gate output to the intermediate dim. attn.q's rank drives the same
+    # fallback, so it maps to s_hidden too, even where q is wider than the residual.
     for b in profile.branches:
         if b.kind in ("block.residual", "attn.q", "attn.o", "ffn.down"):
             rm[b.name] = s_hidden
@@ -75,21 +86,34 @@ def cpi_rank_map(
     return rm
 
 
-def _real_tokens(batch):
-    """A function taking a ``(B, T, ...)`` capture to its ``(N, ...)`` rows at real tokens."""
+def _real_token_rows(batch):
+    """A function taking a ``(B, T, C)`` capture to its ``(N, C)`` rows at real tokens.
+
+    Raises ``ValueError`` when a capture's leading dims are not the batch's
+    ``attention_mask`` shape, rather than flattening it and selecting the wrong rows.
+    """
     mask = attention_mask_of(batch)
-    if mask is None:
-        return lambda x: x.reshape(-1, x.shape[-1])
-    rows = mask.reshape(-1).bool()
-    return lambda x: x.reshape(-1, x.shape[-1])[rows]
+
+    def keep(x):
+        if mask is None:
+            return x.reshape(-1, x.shape[-1])
+        if tuple(x.shape[:-1]) != tuple(mask.shape):
+            raise ValueError(
+                f"capture of shape {tuple(x.shape)} does not line up with the "
+                f"attention_mask of shape {tuple(mask.shape)}"
+            )
+        return x[mask.to(x.device).bool()]
+
+    return keep
 
 
 @torch.no_grad()
 def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
-    """Accumulate the joint per-KV-group covariance of q/k/v activations.
+    """Accumulate per-KV-group second moments of q/k/v activations.
 
     Captures each layer's q/k/v post-projection and pre-RoPE, at a batch's real tokens only
-    (its ``attention_mask``). Returns a mapping ``layer_idx -> tensor(G, d_h, d_h)``.
+    (its ``attention_mask``). Returns two mappings ``layer_idx -> tensor(G, d_h, d_h)``: the
+    joint moment of the group's queries, key and value, and the moment of its value alone.
     """
     from ..profiling.gqa_basis import gqa_config_from_model, joint_group_covariance
 
@@ -104,6 +128,7 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
         )
         for _ in layers
     ]
+    v_acc = [torch.zeros_like(a) for a in acc]
 
     caps: dict[int, dict] = {}
     hooks = []
@@ -129,16 +154,19 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
         for batch in calib_batches:
             batch = to_device(batch, device)
             run(teacher, batch)
-            keep = _real_tokens(batch)
+            keep = _real_token_rows(batch)
             for i in range(len(layers)):
                 c = caps[i]
                 if {"q", "k", "v"} <= c.keys():
                     q, k, v = (keep(c[key]).float() for key in ("q", "k", "v"))
                     acc[i] += joint_group_covariance(q, k, v, cfg).double()
+                    vg = v.reshape(-1, cfg.num_key_value_heads, cfg.head_dim).double()
+                    v_acc[i] += torch.einsum("ngi,ngj->gij", vg, vg)
     finally:
         for h in hooks:
             h.remove()
-    return {i: acc[i].float() for i in range(len(layers))}
+    joint = {i: acc[i].float() for i in range(len(layers))}
+    return joint, {i: v_acc[i].float() for i in range(len(layers))}
 
 
 @torch.no_grad()
@@ -175,7 +203,7 @@ def apply_ov_align_init(
             "apply_ov_align_init requires H_s==H_t and G_s==G_t (use cpi_rank_map); "
             f"got H_s={H} H_t={H_t} G_s={G} G_t={G_t}"
         )
-    s_d_h = s_hidden // H
+    s_d_h = head_dim_of(s_cfg)
     gqa = gqa_config_from_model(teacher)
     d_h = gqa.head_dim
     heads_per_group = H // G
@@ -197,7 +225,7 @@ def apply_ov_align_init(
         for batch in calib_batches:
             batch = to_device(batch, device)
             run(teacher, batch)
-            keep = _real_tokens(batch)
+            keep = _real_token_rows(batch)
             for i in range(len(layers)):
                 v = caps.get(i)
                 if v is None:
@@ -239,10 +267,12 @@ def apply_cpi_attention_init(
     disjoint-basis mismatch that a per-projection basis would introduce.
     Per group g: one basis is shared by all query heads in g and the group's K (so
     ``q_h·k_g`` keeps the energy inside the shared subspace) and one by V and the matching
-    O-input columns (so ``W_O W_V`` becomes ``W_O V V^T W_V``). The Q/K basis is
-    **plane-aligned** when ``rope_aware`` (exact under RoPE only at matching frequencies;
-    see :func:`substill.profiling.rope.rope_aware_basis`); the V/O basis is cross-plane PCA
-    (V carries no RoPE). Overwrites the disjoint absorbed init in place. Returns #layers done.
+    O-input columns (so ``W_O W_V`` becomes ``W_O V V^T W_V``). The Q/K basis comes from the
+    group's pooled q/k/v moment and is **plane-aligned** when ``rope_aware`` (exact under
+    RoPE only at matching frequencies; see :func:`substill.profiling.rope.rope_aware_basis`);
+    the V/O basis is the top PCA of the group's values alone, cross-plane (V carries no RoPE),
+    so it minimizes the value energy lost. Overwrites the disjoint absorbed init in place.
+    Returns #layers done.
     """
     from ..builders import _residual_basis
     from ..profiling.rope import rope_aware_basis
@@ -252,7 +282,7 @@ def apply_cpi_attention_init(
     t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
     H = int(s_cfg.num_attention_heads)
     G = int(getattr(s_cfg, "num_key_value_heads", H))
-    s_d_h = s_hidden // H
+    s_d_h = head_dim_of(s_cfg)
     if s_d_h % 2 != 0:
         raise ValueError(f"student head_dim {s_d_h} must be even for RoPE plane alignment")
     H_t = int(t_cfg.num_attention_heads)
@@ -263,13 +293,13 @@ def apply_cpi_attention_init(
             f"structure (H_s==H_t, G_s==G_t); got H_s={H}, H_t={H_t}, G_s={G}, G_t={G_t}. "
             f"Build the student with substill.compression.cpi.cpi_rank_map(...) as rank_map."
         )
-    covs = _accumulate_group_covariances(teacher, calib_batches, device=device)
+    covs, v_covs = _accumulate_group_covariances(teacher, calib_batches, device=device)
     V_r = _residual_basis(profile, t_hidden, s_hidden)
     heads_per_group = H // G
 
     t_layers, s_layers = teacher.model.layers, student.model.layers
     for i, (tb, sb) in enumerate(zip(t_layers, s_layers, strict=True)):
-        cov = covs[i].to(V_r.dtype)  # (G, d_h, d_h)
+        cov, v_cov = covs[i].to(V_r.dtype), v_covs[i].to(V_r.dtype)  # (G, d_h, d_h)
         qk_basis, v_basis = [], []
         for g in range(G):
             cg = 0.5 * (cov[g] + cov[g].T)
@@ -277,9 +307,10 @@ def apply_cpi_attention_init(
                 qk_basis.append(rope_aware_basis(cg, s_d_h // 2))  # (d_h, s_d_h)
             else:
                 qk_basis.append(torch.linalg.eigh(cg)[1][:, -s_d_h:])
-            v_basis.append(torch.linalg.eigh(cg)[1][:, -s_d_h:])  # cross-plane
-        # Block-diagonal output bases (disjoint row support => orthonormal columns).
-        # Block-diagonal output bases; shapes: Vq/Vo (t_hidden, s_hidden), Vk/Vv (t_kv, s_kv).
+            vg = 0.5 * (v_cov[g] + v_cov[g].T)
+            v_basis.append(torch.linalg.eigh(vg)[1][:, -s_d_h:])  # cross-plane, values only
+        # Block-diagonal output bases (disjoint row support => orthonormal columns);
+        # shapes: Vq/Vo (H * d_h, H * s_d_h), Vk/Vv (G * d_h, G * s_d_h).
         Vq = torch.block_diag(*[qk_basis[h // heads_per_group] for h in range(H)])
         Vk = torch.block_diag(*[qk_basis[g] for g in range(G)])
         Vv = torch.block_diag(*[v_basis[g] for g in range(G)])

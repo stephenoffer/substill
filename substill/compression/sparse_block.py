@@ -1,34 +1,35 @@
 """Block-diagonal per-head sparse correction.
 
-The absorbed-init weight ``W_S = V_out^T W_T V_in`` lives entirely in a low-rank
-subspace defined by the bases. Outlier weights — channels that contribute
-heavily to the output but along directions orthogonal to the retained subspace
-— are *unrecoverable* by any V choice. Real LLM weights are heavy-tailed
-(Dettmers/SmoothQuant etc.); a small but important set of channels falls in
-this regime.
+The absorbed-init weight ``W_S = V_out^T W_T V_in`` sees the teacher's weight only
+through the bases: what ``W_T`` does outside ``span(V_in)`` and ``span(V_out)`` is lost.
 
-We add a structured-sparse residual to the absorbed weight::
+This module adds a structured-sparse term to a square linear::
 
-    W_S = V_out^T W_T V_in + BlockDiag(S_1, …, S_H)
+    W = W_base + BlockDiag(S_1, …, S_H)
 
-where each ``S_h ∈ R^{d_h × d_h}`` is dense within one attention head's
-sub-space, and zero across heads. Cost: ``H · d_h² = d · d_h`` parameters per
-linear, where ``d`` is the student hidden size and ``d_h = d/H`` the head
-dimension. For a 2048-dim, 16-head Llama-3-1B-shape student, that's
-``2048 * 128 = 262K`` extra params per attention/FFN linear — fully orthogonal
-to the V structure, easy to ablate, cheap.
+where each ``S_h ∈ R^{d_h × d_h}`` is dense within one head's coordinates and zero
+across heads. Cost: ``H · d_h² = d · d_h`` parameters per linear, for a square linear of
+width ``d = H · d_h``. For a 2048-wide, 16-head student that's ``2048 * 128 = 262K`` extra
+parameters per square linear (``CorrectedLinear`` and the factored modules require
+``in == out``, which rules out the FFN projections); it is separate from the bases, so it
+is easy to ablate.
 
-The block-diagonal structure (vs. unstructured sparsity) is principled: heavy-
-tailed outliers in transformer weights cluster *within* attention heads
-(Dettmers et al., Bondarenko et al.), not across heads. A per-head dense block
-captures the heaviest residual directions per head exactly, while staying
-budget-friendly.
+What it can and cannot recover depends on the coordinates it acts in:
 
-Initialization: zeros. The student starts with W_S = absorbed weight only;
-the sparse correction grows during distillation training as needed. To bias
-training toward using the correction, callers can pre-fill S_h with the
-top-d_h singular components of the per-head residual ``W_T - V_out V_out^T W_T V_in V_in^T``
-restricted to head h.
+- In the **student's** coordinates (:class:`CorrectedLinear` on an absorbed student,
+  :class:`~substill.compression.factored_linear.TeacherFactoredLinear`'s correction), it
+  adds capacity *inside* the retained subspace only. It cannot recover directions outside
+  it: the student's input is already ``V_in^T x``. Nor is there a projected residual to warm
+  start it from: for orthonormal bases
+  ``V_out^T (W_T - V_out V_out^T W_T V_in V_in^T) V_in = 0`` identically.
+- In the **teacher's** coordinates
+  (:class:`~substill.compression.factored_linear.FactoredLinear`'s correction), it acts on
+  the full input and can hold the head-diagonal blocks of the residual
+  ``W_T - V_out V_out^T W_T V_in V_in^T``, part of what the projection lost.
+
+Initialization: zeros, so the model starts at its base weight and the correction grows
+during distillation. :meth:`BlockDiagonalCorrection.warm_init_from_residual` copies the
+diagonal blocks of a residual, which is only nonzero in the teacher's coordinates.
 """
 
 from __future__ import annotations
@@ -122,38 +123,33 @@ class BlockDiagonalCorrection(nn.Module):
         *,
         layout: str = "linear",
     ) -> None:
-        """Optional: initialise blocks from the per-head residual of the absorbed init.
+        """Set each block to the matching diagonal block of ``teacher_weight - absorbed_weight``.
 
-        ``teacher_weight``: original teacher linear weight (output × input layout).
-        ``absorbed_weight``: ``V_out^T W_T V_in`` already projected to student space.
+        Both are ``(out, in)`` Linear weights, ``num_heads * d_head`` square, in the
+        coordinates this correction acts in; afterwards ``x @ dense().T`` applies the
+        residual's head-diagonal blocks. That is useful in the teacher's coordinates:
+        :class:`~substill.compression.factored_linear.FactoredLinear` with ``W_T`` and its
+        ``effective_weight()`` before the correction, ``V_out V_out^T W_T V_in V_in^T``.
+        In the student's coordinates it gives zero: the student-space view of ``W_T`` is
+        ``V_out^T W_T V_in``, the absorbed weight itself (see the module docstring).
 
-        The residual ``R = W_T - V_out V_out^T W_T V_in V_in^T`` lives in the
-        complement of the retained subspace. Restricting R to one head's
-        in/out coordinates and projecting that into the student head's coords
-        gives a non-trivial warm start for ``S_h``. We approximate by reshaping
-        the *student-space* residual ``W_T_proj - V_out^T W_T V_in`` per head;
-        callers supply ``W_T_proj`` (same shape as absorbed_weight).
+        Raises ``ValueError`` when the shapes differ or are not ``num_heads * d_head``
+        square, or for a ``layout`` other than ``"linear"``.
         """
-        if teacher_weight.shape != absorbed_weight.shape:
-            # The intent is to call this with absorbed_weight already in student
-            # space and a same-shape "ideal" teacher reconstruction. On a shape
-            # mismatch the residual is reset to zero.
-            self.weight.zero_()
-            return
-        residual = teacher_weight - absorbed_weight
-        if layout == "linear":
-            # residual shape (out, in). Reshape into (num_heads, d_head, num_heads, d_head)
-            # and take the diagonal-block elements.
-            out_dim, in_dim = residual.shape
-            if out_dim != self.num_heads * self.d_head or in_dim != self.num_heads * self.d_head:
-                self.weight.zero_()
-                return
-            r = residual.view(self.num_heads, self.d_head, self.num_heads, self.d_head)
-            # Diagonal blocks r[h, :, h, :] are (out, in); S_h acts as x @ S_h, i.e. (in, out).
-            for h in range(self.num_heads):
-                self.weight[h].copy_(r[h, :, h, :].T)
-        else:
-            self.weight.zero_()
+        width = self.num_heads * self.d_head
+        if layout != "linear":
+            raise ValueError(f"only layout='linear' weights are supported, got {layout!r}")
+        if teacher_weight.shape != (width, width) or absorbed_weight.shape != (width, width):
+            raise ValueError(
+                f"expected two ({width}, {width}) weights, got {tuple(teacher_weight.shape)} "
+                f"and {tuple(absorbed_weight.shape)}"
+            )
+        r = (teacher_weight - absorbed_weight).view(
+            self.num_heads, self.d_head, self.num_heads, self.d_head
+        )
+        # Diagonal blocks r[h, :, h, :] are (out, in); S_h acts as x @ S_h, i.e. (in, out).
+        for h in range(self.num_heads):
+            self.weight[h].copy_(r[h, :, h, :].T)
 
     def num_extra_params(self) -> int:
         return int(self.weight.numel())
@@ -164,10 +160,10 @@ class CorrectedLinear(nn.Module):
 
     ``y = x @ W^T + b + BlockDiag-correction(x)``
 
-    This is what the student's attention/FFN linears become after the
+    This is what a square student linear (``in == out``) becomes after the
     block-diagonal correction is applied. The base linear's weight is the
-    absorbed-init projection; the
-    correction is trained in addition.
+    absorbed-init projection; the correction, in the student's coordinates, is trained in
+    addition and adds capacity inside the retained subspace only (see the module docstring).
 
     Construct with the same args as ``nn.Linear``, plus the head structure.
     """
