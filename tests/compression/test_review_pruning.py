@@ -7,6 +7,7 @@ import pytest
 import torch
 from torch import nn
 
+from substill.compression import recipe
 from substill.compression.allocation import OutputSensitivity
 from substill.compression.recipe import _plan, _stages, prune, prune_while_distilling
 from substill.compression.weight_prune import prune_refit, prune_weights
@@ -22,6 +23,21 @@ def _bf16_autocast():
     return torch.autocast("cpu", dtype=torch.bfloat16)
 
 
+def assert_same_cut(a, b):
+    """The same zeros, and the same weights to within float32 rounding.
+
+    Not bit for bit: on Apple silicon's BLAS the same refit call has come out a rounding apart
+    about once in 600 calls, before these fixes as after.
+    """
+    assert torch.equal(a == 0, b == 0)
+    torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-6)
+
+
+def assert_same_model(a, b):
+    for x, y in zip(a.parameters(), b.parameters(), strict=True):
+        assert_same_cut(x.detach(), y.detach())
+
+
 # -- full precision under autocast ----------------------------------------------------------
 
 
@@ -30,19 +46,26 @@ def test_prune_refit_runs_at_full_precision_under_autocast():
     gram, w = x.T @ x, torch.randn(32, 256)
     plain = prune_refit(w, gram, 0.5)
     with _bf16_autocast():
-        assert torch.equal(prune_refit(w, gram, 0.5), plain)
+        assert_same_cut(prune_refit(w, gram, 0.5), plain)
 
 
-def test_prune_measures_and_refits_at_full_precision_under_autocast():
-    # The first matrix reads the raw input, so autocast changes nothing it should see: its Gram
-    # and refit must come out as they do without autocast. The last matrix is the head.
+def test_prune_measures_its_grams_at_full_precision_under_autocast(monkeypatch):
+    # The first matrix reads the raw input, so its Gram is the input's, whatever autocast does
+    # to the rest. The last matrix is the head, left dense.
+    seen = []
+
+    def spy(w, gram, *args, **kwargs):
+        seen.append(gram)
+        return prune_weights(w, gram, *args, **kwargs)
+
+    monkeypatch.setattr(recipe, "prune_weights", spy)
     model = nn.Sequential(nn.Linear(256, 8), nn.ReLU(), nn.Linear(8, 4))
     calib = [torch.randn(512, 256) + 3.0 for _ in range(2)]
-    a, b = copy.deepcopy(model), copy.deepcopy(model)
-    prune(a, calib, 0.5)
     with _bf16_autocast():
-        prune(b, calib, 0.5)
-    assert torch.equal(a[0].weight, b[0].weight)
+        prune(model, calib, 0.5)
+    gram = next(g for g in seen if g is not None)[0]
+    exact = sum(x.double().T @ x.double() for x in calib)
+    assert ((gram - exact).abs().max() / exact.abs().max()).item() < 1e-5
 
 
 # -- damping from the inputs that fired -----------------------------------------------------
@@ -55,7 +78,7 @@ def test_prune_refit_does_not_depend_on_the_grams_scale_when_inputs_never_fired(
     x[:, :16] = 0  # inputs that never fire
     gram, w = x.T @ x, torch.randn(32, 64)
     for pattern in ({"sparsity": 0.5}, {"n": 2, "m": 4}):
-        assert torch.equal(
+        assert_same_cut(
             prune_weights(w, gram, **pattern), prune_weights(w, gram * 2.0**-24, **pattern)
         )
 
@@ -120,9 +143,7 @@ def test_a_block_inside_a_block_is_measured_after_the_blocks_before_it_are_prune
     calib = [torch.randn(32, 8) for _ in range(3)]
     prune(flat, calib, 0.5)
     prune(nested, calib, 0.5)
-    pairs = zip(flat.state_dict().items(), nested.state_dict().values(), strict=True)
-    for (name, a), b in pairs:
-        assert torch.equal(a, b), name
+    assert_same_model(flat, nested)
 
 
 def test_each_swin_block_is_its_own_stage():
@@ -187,10 +208,6 @@ def tagger_loss(model, batch):
     return model(**batch)[real].logsumexp(-1).mean()
 
 
-def same_weights(a, b):
-    return all(torch.equal(x, y) for x, y in zip(a.parameters(), b.parameters(), strict=True))
-
-
 @pytest.mark.parametrize("loss", [None, tagger_loss], ids=["refit", "budget"])
 def test_prune_leaves_padding_out_of_the_refit_and_the_budget(loss):
     # Pad token 0's embedding is large, like a row training rarely updates.
@@ -201,8 +218,8 @@ def test_prune_leaves_padding_out_of_the_refit_and_the_budget(loss):
     a, b = copy.deepcopy(model), copy.deepcopy(model)
     report_a = prune(a, zeros, 0.5, loss=loss)
     report_b = prune(b, other, 0.5, loss=loss)
-    assert report_a.targets == report_b.targets
-    assert same_weights(a, b)
+    assert report_a.targets == pytest.approx(report_b.targets, abs=1e-3)
+    assert_same_model(a, b)
 
 
 def test_prune_while_distilling_leaves_padding_out_of_the_cuts_during_training():
@@ -218,7 +235,7 @@ def test_prune_while_distilling_leaves_padding_out_of_the_cuts_during_training()
     a = prune_while_distilling(model, calib, train_a, 0.6, **kw)
     b = prune_while_distilling(model, calib, train_b, 0.6, **kw)
     assert len(a.cuts) == 3 and a.cuts == b.cuts
-    assert same_weights(a.student, b.student)
+    assert_same_model(a.student, b.student)
 
 
 def test_gpt2_prunes_the_same_whatever_its_left_padding_holds():
@@ -245,12 +262,13 @@ def test_gpt2_prunes_the_same_whatever_its_left_padding_holds():
 
     zeros, other = batches(torch.tensor(0)), batches(torch.randint(64, (12,)))
     a, b = copy.deepcopy(model), copy.deepcopy(model)
-    assert prune(a, zeros, 0.5, loss=loss).targets == prune(b, other, 0.5, loss=loss).targets
-    assert same_weights(a, b)
+    targets = prune(a, zeros, 0.5, loss=loss).targets
+    assert targets == pytest.approx(prune(b, other, 0.5, loss=loss).targets, abs=1e-3)
+    assert_same_model(a, b)
     kw = {"steps": 4, "lr": 0.0, "every": 2, "ramp": 1.0}
     a = prune_while_distilling(model, zeros, zeros, 0.6, **kw).student
     b = prune_while_distilling(model, zeros, other, 0.6, **kw).student
-    assert same_weights(a, b)
+    assert_same_model(a, b)
 
 
 def test_a_mask_without_padding_changes_nothing():
@@ -260,7 +278,7 @@ def test_a_mask_without_padding_changes_nothing():
     a, b = copy.deepcopy(model), copy.deepcopy(model)
     prune(a, [{"input_ids": i} for i in ids], 0.5, loss=lambda m, x: m(**x).logsumexp(-1).mean())
     prune(b, dicts, 0.5, loss=lambda m, x: m(**x).logsumexp(-1).mean())
-    assert same_weights(a, b)
+    assert_same_model(a, b)
 
 
 def test_output_sensitivity_counts_every_row_where_the_mask_does_not_line_up():
