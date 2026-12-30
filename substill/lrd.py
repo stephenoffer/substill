@@ -59,10 +59,13 @@ Or drive the phases yourself for inspection / checkpointing::
     lrd.fit(train_loader)              # descend the KD loss in (V, D) coordinates
     student = lrd.fold()               # collapse to a plain student
 
-Scope: Llama-family decoders (Llama, Mistral, and other bias-free RMSNorm decoders with
-``model.layers[*].self_attn.{q,k,v,o}_proj`` and ``mlp.{gate,up,down}_proj``). The
-restriction map is architecture-specific; :func:`learned_restriction_distill` validates
-the teacher and raises a clear error on an unsupported family.
+Scope: Llama-family decoders (Llama, Mistral, SmolLM3, and others) whose every layer holds
+exactly ``self_attn.{q,k,v,o}_proj`` and ``mlp.{gate,up,down}_proj`` without bias, behind a
+pre-attention and a pre-MLP bias-free RMSNorm, with ``head_dim * num_attention_heads ==
+hidden_size`` and logits that are not rescaled (Granite's ``logits_scaling``). The restriction
+map is architecture-specific; :func:`learned_restriction_distill`, :class:`LearnedRestriction`
+and :meth:`LRDConfig.for_ratio` validate the teacher and raise ``NotImplementedError`` on
+anything else.
 """
 
 from __future__ import annotations
@@ -136,34 +139,73 @@ def _is_llama_family(teacher: nn.Module) -> bool:
     return True
 
 
+#: The parameters of one decoder layer that the restriction map carries. A layer with any other
+#: (a per-head q/k norm, a norm inside the attention or MLP, a norm bias) or without one of
+#: these computes something the restricted student would not.
+_LAYER_PARAMS = frozenset(
+    [f"self_attn.{n}_proj.weight" for n in "qkvo"]
+    + [f"mlp.{n}_proj.weight" for n in ("gate", "up", "down")]
+    + ["input_layernorm.weight", "post_attention_layernorm.weight"]
+)
+
+
 def _require_llama_family(teacher: nn.Module) -> None:
+    name = type(teacher).__name__
     if not _is_llama_family(teacher):
         raise NotImplementedError(
             f"learned_restriction_distill supports bias-free RMSNorm decoders of the "
-            f"Llama family (Llama, Mistral, ...); {type(teacher).__name__} does not "
+            f"Llama family (Llama, Mistral, ...); {name} does not "
             f"expose the required q/k/v/o + gate/up/down projections without bias. "
             f"The restriction map (substill/compression/restricted.py) is architecture-specific."
         )
+    layers = list(teacher.model.layers)
+    if "Gemma" in type(getattr(layers[0], "input_layernorm", None)).__name__:
+        raise NotImplementedError(
+            f"{name} uses Gemma's (1 + weight) RMSNorm and scaled embeddings, "
+            f"which the restriction map does not model; this teacher is not supported."
+        )
+    attn = layers[0].self_attn
+    if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
+        raise NotImplementedError(
+            f"{name} normalizes queries and keys per head (q_norm/k_norm), "
+            f"which the restriction map does not carry; this teacher is not supported."
+        )
+    for i, layer in enumerate(layers):
+        have = {n for n, _ in layer.named_parameters()}
+        extra, missing = sorted(have - _LAYER_PARAMS), sorted(_LAYER_PARAMS - have)
+        if extra or missing:
+            found = [f"has {extra}, which it does not carry"] if extra else []
+            found += [f"lacks {missing}"] if missing else []
+            raise NotImplementedError(
+                f"{name}'s decoder layer {i} {' and '.join(found)}. The restriction map supports "
+                f"layers made of q/k/v/o and gate/up/down projections behind a pre-attention and "
+                f"a pre-MLP RMSNorm; this teacher is not supported."
+            )
+    norms = [teacher.model.norm] + [
+        n for layer in layers for n in (layer.input_layernorm, layer.post_attention_layernorm)
+    ]
+    for norm in norms:
+        if "RMSNorm" not in type(norm).__name__ or getattr(norm, "bias", None) is not None:
+            raise NotImplementedError(
+                f"{name} normalizes with {type(norm).__name__}; the gamma fold and the "
+                f"restriction map assume a bias-free RMSNorm (no centering, gain w * x / rms(x)). "
+                f"This teacher is not supported."
+            )
     c = teacher.config
+    if float(getattr(c, "logits_scaling", 1.0)) != 1.0:
+        raise NotImplementedError(
+            f"{name} divides its logits by logits_scaling={c.logits_scaling}, which the "
+            f"restricted module's head does not; KD would train logits that the folded student "
+            f"then rescales. This teacher is not supported."
+        )
     heads, hidden = int(c.num_attention_heads), int(c.hidden_size)
     if head_dim_of(c) * heads != hidden:
         raise NotImplementedError(
-            f"{type(teacher).__name__} sets head_dim={head_dim_of(c)} with {heads} heads, so "
+            f"{name} sets head_dim={head_dim_of(c)} with {heads} heads, so "
             f"its attention width ({head_dim_of(c) * heads}) differs from hidden_size "
-            f"({hidden}). The restriction keeps whole heads inside the residual subspace and "
-            f"needs the two to match; this Llama-family variant is not supported."
-        )
-    layer = teacher.model.layers[0]
-    if "Gemma" in type(layer.input_layernorm).__name__:
-        raise NotImplementedError(
-            f"{type(teacher).__name__} uses Gemma's (1 + weight) RMSNorm and scaled embeddings, "
-            f"which the restriction map does not model; this teacher is not supported."
-        )
-    attn = layer.self_attn
-    if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
-        raise NotImplementedError(
-            f"{type(teacher).__name__} normalizes queries and keys per head (q_norm/k_norm), "
-            f"which the restriction map does not carry; this teacher is not supported."
+            f"({hidden}). plan_restricted_geometry sizes the student's residual width as "
+            f"n_head * head_dim and needs the two to match; this Llama-family variant is not "
+            f"supported."
         )
 
 
