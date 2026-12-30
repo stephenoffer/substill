@@ -19,6 +19,7 @@ import torch.nn as nn
 
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
 from ..util.device import resolve_device
+from ..util.validation import check_reiterable
 
 
 def correct_teacher(
@@ -43,11 +44,13 @@ def correct_teacher(
     Returns a small dict with ``{"initial_loss", "final_loss", "steps"}``.
 
     Raises:
+        TypeError: If ``loader`` is a one-shot iterator rather than a re-iterable.
         ValueError: If ``loader`` yields no batches, or the teacher has no floating-point
             parameters to train.
     """
     from .distill import _cycle  # distill imports this module, so not at the top
 
+    check_reiterable("loader", loader)
     device = resolve_device(teacher, device)
     accum = max(1, grad_accum)
     frozen = [p for p in teacher.parameters() if not p.requires_grad and p.is_floating_point()]

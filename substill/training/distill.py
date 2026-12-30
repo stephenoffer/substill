@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 import torch
 import torch.nn as nn
@@ -42,8 +43,8 @@ from ..util.batches import (
     shift_ce,
     to_device,
 )
-from ..util.device import resolve_device
-from ..util.validation import check_choice
+from ..util.device import eval_mode, resolve_device
+from ..util.validation import check_choice, check_reiterable
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
 from .reabsorb import reabsorb_gpt2
@@ -93,7 +94,8 @@ def distill(
     ----------
     train_loader
         Any re-iterable of batches (dicts with ``input_ids``, optionally ``attention_mask``
-        and ``labels``). It is cycled until ``total_steps`` steps have run.
+        and ``labels``). It is cycled until ``total_steps`` steps have run, so a one-shot
+        iterator (``iter(batches)``, a generator) raises ``TypeError``.
     profile
         The teacher profile from :func:`substill.profile`; computed from ``train_loader``
         when omitted.
@@ -149,6 +151,10 @@ def distill(
 
     The feature loss, like the KD and task losses, leaves out padding: only positions the
     batch's ``attention_mask`` marks as real enter it.
+
+    The student is trained in place. Both models come back in the mode (training or eval) they
+    came in, submodule by submodule. An all-zero input-embedding row of the student is kept at
+    zero during the call only; no hook is left on the returned student.
     """
     if reabsorb_every_steps and not hasattr(getattr(student, "transformer", None), "wte"):
         raise ValueError(
@@ -156,6 +162,7 @@ def distill(
             f"is not one."
         )
     # Check options before any slow work: teacher correction and profiling come first.
+    check_reiterable("train_loader", train_loader)
     kd_loss(generative_kd)
     if loss_objective is not None:
         check_choice("loss_objective", loss_objective, Objective)
@@ -167,231 +174,258 @@ def distill(
         check_bits(quantize_bits)
     device = resolve_device(teacher, device)  # None: where the teacher already is
     resolve_device(student, device)
-    teacher.eval()
-    # All-zero embedding rows (e.g. llama-160m's BOS) stay zero; see substill.util.zero_rows.
-    freeze_zero_embedding_rows(student)
-
-    history: list[dict] = []
-    if teacher_correction_steps > 0:
-        tc_stats = correct_teacher(
-            teacher, train_loader, steps=teacher_correction_steps, device=device
-        )
-        history.append({"stage": "teacher_correction", **tc_stats})
-    if profile is None:
-        profile = profile_fn(teacher, train_loader)
-        history.append({"stage": "profile", "n_branches": len(profile.branches)})
-
-    if schedule is None and loss_objective is None:
-        schedule = default_schedule()
-    # Projectors are built lazily on the first forward, from the student's branch widths.
-    loss_fn = F_ASDLoss(
-        profile, student_widths=None, objective=loss_objective or "procrustes", schedule=schedule
-    ).to(device)
-
-    own_optimizer = optimizer is None
-    scheduler = None
-    if own_optimizer:
-        optimizer, scheduler = _adamw_warmup_cosine(
-            [p for p in student.parameters() if p.requires_grad]
-            + [p for p in loss_fn.parameters() if p.requires_grad],
-            lr,
-            total_steps,
-        )
-
-    replay = ReplayBuffer(capacity=max(64, on_policy_batch_size * 16))
-    off_policy = _cycle(train_loader)
-    fold_frac = _resolve_fold_frac(schedule, fold_after_frac)
-    eval_every = max(50, total_steps // 20)
-    folded = refreshed = False
-    nonfinite_in_a_row = 0
-    best_metric: float | None = None
-
-    step = 0
-    while step < total_steps:
-        frac = step / max(1, total_steps)
-        student.train()  # periodic evals and rollouts switch it to eval mode
-        on_policy = frac >= on_policy_start and rollout_prompts is not None
-
-        # With probability on_policy_ratio, once enough rollouts exist, train on one.
-        if (
-            on_policy
-            and len(replay) >= on_policy_batch_size
-            and torch.rand(1).item() < on_policy_ratio
-        ):
-            batch, source = _rollout_to_batch(replay.sample(on_policy_batch_size)), "on"
-        else:
-            batch, source = next(off_policy), "off"
-        batch = to_device(batch, device)
-
-        kd_kind = generative_kd
-        if source == "on" and generative_kd == "skew_kl" and frac > 0.8:
-            kd_kind = "reverse_kl"
-        task, sub, kd = _step_losses(
-            teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device
-        )
-        # F_ASDLoss builds each projector on its first forward; train it from that step, in
-        # a caller's optimizer too, or the fold bakes its random init into the bases.
-        _adopt_new_params(optimizer, scheduler, loss_fn, lr)
-        total = alpha * task + beta * sub + delta * kd
-        budget_loss = None
-        if rank_controller is not None:  # DDR: the global parameter budget on the gates
-            budget_loss = rank_controller.budget_penalty().to(total.dtype)
-            total = total + budget_loss
-        losses = {
-            "task_loss": float(task.detach().item()),
-            "sub_loss": float(sub.detach().item()),
-            "kd_loss": float(kd.detach().item()),
-        }
-
-        if not torch.isfinite(total):
-            nonfinite_in_a_row += 1
-            record = {"step": step, "frac": frac, "source": source}
-            if nonfinite_in_a_row >= 2:  # stop rather than spin at a degenerate state
-                history.append(
-                    {**record, "stage": "nan_abort", "consecutive_trips": nonfinite_in_a_row}
-                )
-                logger.warning("stopped at step %d: two non-finite losses in a row", step)
-                break
-            _halve_lr(optimizer, scheduler)
-            history.append(
-                {
-                    **record,
-                    "skipped": "nonfinite_loss",
-                    **losses,
-                    "lr_after": float(optimizer.param_groups[0]["lr"]),
-                }
+    with _as_found(teacher, student):
+        history: list[dict] = []
+        if teacher_correction_steps > 0:
+            tc_stats = correct_teacher(
+                teacher, train_loader, steps=teacher_correction_steps, device=device
             )
-            optimizer.zero_grad()
-            step += 1
-            continue
-        nonfinite_in_a_row = 0
+            history.append({"stage": "teacher_correction", **tc_stats})
+        if profile is None:
+            profile = profile_fn(teacher, train_loader)
+            history.append({"stage": "profile", "n_branches": len(profile.branches)})
 
-        optimizer.zero_grad()
-        total.backward()
-        # With clipping off, an infinite bound measures the norm and leaves the gradient as is.
-        grad_norm = torch.nn.utils.clip_grad_norm_(
-            [p for p in student.parameters() if p.requires_grad]
-            + [p for p in loss_fn.parameters() if p.requires_grad],
-            grad_clip if grad_clip is not None and grad_clip > 0.0 else math.inf,
-        )
-        if not torch.isfinite(grad_norm):
-            raise FloatingPointError(
-                f"step {step}: the loss is finite ({float(total.detach()):.4g}) but its "
-                f"gradient norm is {float(grad_norm)}; no update was applied at this step"
-            )
-        optimizer.step()
-        if scheduler is not None:
-            scheduler.step()
+        if schedule is None and loss_objective is None:
+            schedule = default_schedule()
+        # Projectors are built lazily on the first forward, from the student's branch widths.
+        loss_fn = F_ASDLoss(
+            profile,
+            student_widths=None,
+            objective=loss_objective or "procrustes",
+            schedule=schedule,
+        ).to(device)
 
-        total_loss = float(total.detach().item())
-        history.append(
-            {"step": step, "frac": frac, "source": source, **losses, "total_loss": total_loss}
-        )
-        if log_every > 0 and (step % log_every == 0 or step == total_steps - 1):
-            logger.info(
-                "step %d/%d source=%s task=%.3f sub=%.3f kd=%.3f total=%.3f",
-                step,
+        own_optimizer = optimizer is None
+        scheduler = None
+        if own_optimizer:
+            optimizer, scheduler = _adamw_warmup_cosine(
+                [p for p in student.parameters() if p.requires_grad]
+                + [p for p in loss_fn.parameters() if p.requires_grad],
+                lr,
                 total_steps,
-                source,
-                losses["task_loss"],
-                losses["sub_loss"],
-                losses["kd_loss"],
-                total_loss,
             )
 
-        # Fold once Procrustes, which is rotation-invariant inside the subspace, leads.
-        # Folding earlier freezes a partly trained rotation into the teacher bases.
-        if not folded and frac >= fold_frac:
-            loss_fn.fold_projectors_into_(student)
-            folded = True
-            history.append({"stage": "fold_projectors", "step": step, "fold_frac": frac})
+        replay = ReplayBuffer(capacity=max(64, on_policy_batch_size * 16))
+        off_policy = _cycle(train_loader)
+        fold_frac = _resolve_fold_frac(schedule, fold_after_frac)
+        eval_every = max(50, total_steps // 20)
+        folded = refreshed = False
+        nonfinite_in_a_row = 0
+        best_metric: float | None = None
 
-        if on_policy and not refreshed:
-            _maybe_generate_and_push(
-                student, rollout_prompts, replay, generation_max_new_tokens, device
+        step = 0
+        while step < total_steps:
+            frac = step / max(1, total_steps)
+            student.train()  # periodic evals and rollouts switch it to eval mode
+            on_policy = frac >= on_policy_start and rollout_prompts is not None
+
+            # With probability on_policy_ratio, once enough rollouts exist, train on one.
+            if (
+                on_policy
+                and len(replay) >= on_policy_batch_size
+                and torch.rand(1).item() < on_policy_ratio
+            ):
+                batch, source = _rollout_to_batch(replay.sample(on_policy_batch_size)), "on"
+            else:
+                batch, source = next(off_policy), "off"
+            batch = to_device(batch, device)
+
+            kd_kind = generative_kd
+            if source == "on" and generative_kd == "skew_kl" and frac > 0.8:
+                kd_kind = "reverse_kl"
+            task, sub, kd = _step_losses(
+                teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device
             )
-            if len(replay) >= on_policy_batch_size:
-                rollouts = [_rollout_to_batch(replay.sample(on_policy_batch_size))]
+            # F_ASDLoss builds each projector on its first forward; train it from that step, in
+            # a caller's optimizer too, or the fold bakes its random init into the bases.
+            _adopt_new_params(optimizer, scheduler, loss_fn, lr)
+            total = alpha * task + beta * sub + delta * kd
+            budget_loss = None
+            if rank_controller is not None:  # DDR: the global parameter budget on the gates
+                budget_loss = rank_controller.budget_penalty().to(total.dtype)
+                total = total + budget_loss
+            losses = {
+                "task_loss": float(task.detach().item()),
+                "sub_loss": float(sub.detach().item()),
+                "kd_loss": float(kd.detach().item()),
+            }
+
+            if not torch.isfinite(total):
+                nonfinite_in_a_row += 1
+                record = {"step": step, "frac": frac, "source": source}
+                if nonfinite_in_a_row >= 2:  # stop rather than spin at a degenerate state
+                    history.append(
+                        {**record, "stage": "nan_abort", "consecutive_trips": nonfinite_in_a_row}
+                    )
+                    logger.warning("stopped at step %d: two non-finite losses in a row", step)
+                    break
+                _halve_lr(optimizer, scheduler)
+                history.append(
+                    {
+                        **record,
+                        "skipped": "nonfinite_loss",
+                        **losses,
+                        "lr_after": float(optimizer.param_groups[0]["lr"]),
+                    }
+                )
+                optimizer.zero_grad()
+                step += 1
+                continue
+            nonfinite_in_a_row = 0
+
+            optimizer.zero_grad()
+            total.backward()
+            # With clipping off, an infinite bound measures the norm and leaves the gradient as is.
+            grad_norm = torch.nn.utils.clip_grad_norm_(
+                [p for p in student.parameters() if p.requires_grad]
+                + [p for p in loss_fn.parameters() if p.requires_grad],
+                grad_clip if grad_clip is not None and grad_clip > 0.0 else math.inf,
+            )
+            if not torch.isfinite(grad_norm):
+                raise FloatingPointError(
+                    f"step {step}: the loss is finite ({float(total.detach()):.4g}) but its "
+                    f"gradient norm is {float(grad_norm)}; no update was applied at this step"
+                )
+            optimizer.step()
+            if scheduler is not None:
+                scheduler.step()
+
+            total_loss = float(total.detach().item())
+            history.append(
+                {"step": step, "frac": frac, "source": source, **losses, "total_loss": total_loss}
+            )
+            if log_every > 0 and (step % log_every == 0 or step == total_steps - 1):
+                logger.info(
+                    "step %d/%d source=%s task=%.3f sub=%.3f kd=%.3f total=%.3f",
+                    step,
+                    total_steps,
+                    source,
+                    losses["task_loss"],
+                    losses["sub_loss"],
+                    losses["kd_loss"],
+                    total_loss,
+                )
+
+            # Fold once Procrustes, which is rotation-invariant inside the subspace, leads.
+            # Folding earlier freezes a partly trained rotation into the teacher bases.
+            if not folded and frac >= fold_frac:
+                loss_fn.fold_projectors_into_(student)
+                folded = True
+                history.append({"stage": "fold_projectors", "step": step, "fold_frac": frac})
+
+            if on_policy and not refreshed:
+                _maybe_generate_and_push(
+                    student, rollout_prompts, replay, generation_max_new_tokens, device
+                )
+                if len(replay) >= on_policy_batch_size:
+                    rollouts = [_rollout_to_batch(replay.sample(on_policy_batch_size))]
+                    try:
+                        new_profile = _profile_on(teacher, profile, rollouts)
+                        loss_fn.refresh_from_profile(new_profile)
+                        profile = new_profile
+                        history.append({"stage": "profile_refresh", "step": step})
+                    except Exception as e:
+                        history.append({"stage": "profile_refresh_failed", "error": str(e)})
+                        logger.warning("profile refresh failed at step %d: %s", step, e)
+                refreshed = True
+
+            if on_policy and step % max(1, on_policy_batch_size * 2) == 0:
+                _maybe_generate_and_push(
+                    student, rollout_prompts, replay, generation_max_new_tokens, device
+                )
+
+            # Periodic re-absorption (PRA): refresh the teacher PCA and rotate the student into
+            # the new bases, keeping what it learned. Not after the fold, which composes V into
+            # the teacher buffers and leaves no separate subspace to rotate.
+            if (
+                reabsorb_every_steps
+                and not folded
+                and step > 0
+                and step % reabsorb_every_steps == 0
+            ):
+                calib = _collect_reabsorb_calib(train_loader, reabsorb_calib_batches, device)
                 try:
-                    new_profile = _profile_on(teacher, profile, rollouts)
+                    new_profile = reabsorb_gpt2(
+                        teacher, student, profile, calib, optimizer=optimizer, device=device
+                    )
                     loss_fn.refresh_from_profile(new_profile)
                     profile = new_profile
-                    history.append({"stage": "profile_refresh", "step": step})
+                    logger.info("re-absorbed the student at step %d", step)
+                    history.append({"stage": "reabsorb", "step": step, "frac": frac})
                 except Exception as e:
-                    history.append({"stage": "profile_refresh_failed", "error": str(e)})
-                    logger.warning("profile refresh failed at step %d: %s", step, e)
-            refreshed = True
+                    history.append({"stage": "reabsorb_failed", "step": step, "error": str(e)})
+                    logger.warning("re-absorption failed at step %d: %s", step, e)
 
-        if on_policy and step % max(1, on_policy_batch_size * 2) == 0:
-            _maybe_generate_and_push(
-                student, rollout_prompts, replay, generation_max_new_tokens, device
+            if step > 0 and step % eval_every == 0:
+                if rank_controller is not None:  # DDR: sharpen the soft gates toward {0, 1}
+                    rank_controller.anneal_temperature(rank_anneal)
+                    history.append(
+                        {
+                            "stage": "diff_rank",
+                            "step": step,
+                            "expected_params": float(rank_controller.expected_params().item()),
+                            "budget_loss": float(budget_loss.detach().item()),
+                        }
+                    )
+                if val_loader is not None:
+                    ppl = _eval_ppl(student, val_loader, device)
+                    if math.isfinite(ppl) and (best_metric is None or ppl < best_metric):
+                        best_metric = ppl
+                    history.append(
+                        {
+                            "stage": "periodic_eval",
+                            "step": step,
+                            "val_ppl": ppl,
+                            "best_ppl": best_metric,
+                        }
+                    )
+
+            step += 1
+
+        if quantize:
+            report = quantize_student(
+                student, profile, bits=quantize_bits, group_size=128, protect_fraction=0.05
             )
+            history.append({"stage": "quantize_student", "replaced": report.replaced})
+            if qad_steps > 0:
+                qad = qad_finetune(student, teacher, train_loader, steps=qad_steps, device=device)
+                history.append({"stage": "qad_finetune", **qad})
 
-        # Periodic re-absorption (PRA): refresh the teacher PCA and rotate the student into
-        # the new bases, keeping what it learned. Not after the fold, which composes V into
-        # the teacher buffers and leaves no separate subspace to rotate.
-        if reabsorb_every_steps and not folded and step > 0 and step % reabsorb_every_steps == 0:
-            calib = _collect_reabsorb_calib(train_loader, reabsorb_calib_batches, device)
-            try:
-                new_profile = reabsorb_gpt2(
-                    teacher, student, profile, calib, optimizer=optimizer, device=device
-                )
-                loss_fn.refresh_from_profile(new_profile)
-                profile = new_profile
-                logger.info("re-absorbed the student at step %d", step)
-                history.append({"stage": "reabsorb", "step": step, "frac": frac})
-            except Exception as e:
-                history.append({"stage": "reabsorb_failed", "step": step, "error": str(e)})
-                logger.warning("re-absorption failed at step %d: %s", step, e)
-
-        if step > 0 and step % eval_every == 0:
-            if rank_controller is not None:  # DDR: sharpen the soft gates toward {0, 1}
-                rank_controller.anneal_temperature(rank_anneal)
-                history.append(
-                    {
-                        "stage": "diff_rank",
-                        "step": step,
-                        "expected_params": float(rank_controller.expected_params().item()),
-                        "budget_loss": float(budget_loss.detach().item()),
-                    }
-                )
-            if val_loader is not None:
-                ppl = _eval_ppl(student, val_loader, device)
-                if math.isfinite(ppl) and (best_metric is None or ppl < best_metric):
-                    best_metric = ppl
-                history.append(
-                    {
-                        "stage": "periodic_eval",
-                        "step": step,
-                        "val_ppl": ppl,
-                        "best_ppl": best_metric,
-                    }
-                )
-
-        step += 1
-
-    if quantize:
-        report = quantize_student(
-            student, profile, bits=quantize_bits, group_size=128, protect_fraction=0.05
-        )
-        history.append({"stage": "quantize_student", "replaced": report.replaced})
-        if qad_steps > 0:
-            qad = qad_finetune(student, teacher, train_loader, steps=qad_steps, device=device)
-            history.append({"stage": "qad_finetune", **qad})
-
-    result = DistillResult(student=student, profile=profile, history=history)
-    if val_loader is not None:
-        final = result.final_metric = _eval_ppl(student, val_loader, device)
-        if math.isfinite(final) and (best_metric is None or final < best_metric):
-            best_metric = final
-        result.teacher_metric = _eval_ppl(teacher, val_loader, device)
-        result.val_kl_forward = _eval_kl(teacher, student, val_loader, device, direction="forward")
-        result.val_kl_reverse = _eval_kl(teacher, student, val_loader, device, direction="reverse")
-    result.best_metric = best_metric
-    return result
+        result = DistillResult(student=student, profile=profile, history=history)
+        if val_loader is not None:
+            final = result.final_metric = _eval_ppl(student, val_loader, device)
+            if math.isfinite(final) and (best_metric is None or final < best_metric):
+                best_metric = final
+            result.teacher_metric = _eval_ppl(teacher, val_loader, device)
+            result.val_kl_forward = _eval_kl(
+                teacher, student, val_loader, device, direction="forward"
+            )
+            result.val_kl_reverse = _eval_kl(
+                teacher, student, val_loader, device, direction="reverse"
+            )
+        result.best_metric = best_metric
+        return result
 
 
 # -- helpers -----------------------------------------------------------
+
+
+@contextmanager
+def _as_found(teacher: nn.Module, student: nn.Module) -> Iterator[None]:
+    """Give both models back in the mode they came in, with no gradient hook left behind.
+
+    The teacher stays in eval mode inside the block, and the training loop switches the student
+    to training mode. All-zero embedding rows (e.g. llama-160m's BOS) are kept at zero while
+    the student trains (see :mod:`substill.util.zero_rows`); the hook doing that is removed on
+    the way out, so the caller's own later training reaches those rows.
+    """
+    hook = freeze_zero_embedding_rows(student)
+    try:
+        with eval_mode(teacher, student):
+            yield
+    finally:
+        if hook is not None:
+            hook.remove()
 
 
 def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device):

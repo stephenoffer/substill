@@ -57,7 +57,8 @@ def eval_mode(*models: nn.Module) -> Iterator[None]:
     """Put ``models`` in eval mode inside the block; restore every submodule's own mode after.
 
     Each submodule is restored to the mode it had, so a model in training with a frozen part
-    held in eval mode (a BatchNorm, a dropout) comes back exactly as it went in.
+    held in eval mode (a BatchNorm, a dropout) comes back exactly as it went in. A submodule
+    added inside the block (a quantized layer replacing a linear) takes its model's mode.
     """
     modes = {id(s): (s, s.training) for m in models for s in m.modules()}
     try:
@@ -65,6 +66,8 @@ def eval_mode(*models: nn.Module) -> Iterator[None]:
             m.eval()
         yield
     finally:
+        for m in models:
+            m.train(modes[id(m)][1])
         for s, was_training in modes.values():
             s.training = was_training
 
