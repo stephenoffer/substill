@@ -3,13 +3,16 @@
 The recipe measured on language models, in one call each, for any network whose weight
 matrices :mod:`.matrices` describes (linear layers, convolutions, attention, recurrent layers):
 
-1. **Budget.** With a ``loss``, backward passes of the original model estimate what removing
-   each weight would cost, and one threshold on that estimate gives each matrix its share of
-   the cut (:mod:`.allocation`). Without one, every matrix gets the same share.
+1. **Budget.** With a ``loss``, backward passes of the original model score each weight by a
+   diagonal Fisher estimate of what removing it would cost, a score whose ranking is what
+   counts, and one threshold on that score gives each matrix its share of the cut
+   (:mod:`.allocation`). Without one, every matrix gets the same share.
 2. **Cut and refit.** Matrices are pruned in the order the forward pass reaches them, each
-   measured on inputs that come through the matrices already pruned: each row keeps the
-   weights that write the most signal and the rest are refitted by least squares to keep its
-   output (:func:`~.weight_prune.prune_weights`). This is :func:`prune`.
+   measured on inputs that come through the matrices already pruned. Each row keeps the
+   weights SparseGPT's sequential score ranks highest, and the kept weights absorb the error
+   of those cut, column by column: SparseGPT's approximation to a least-squares refit, not
+   its solution. A row the refit leaves worse off than cutting alone is cut with nothing
+   refitted (:func:`~.weight_prune.prune_refit`). This is :func:`prune`.
 3. **Prune while distilling.** :func:`prune_while_distilling` cuts a copy part of the way, then
    trains it to match the original while :class:`~.gradual.GradualPruner` removes the rest on a
    cubic schedule, so the last cuts land on a model that has already adapted.
@@ -19,8 +22,10 @@ an input stem (the first one, when it is a convolution reading the raw data) if 
 is left to prune; matrices the calibration data never reaches are left alone and reported.
 Pass ``layers`` to choose. Matrices are measured a block at a time (a block is a member of an
 ``nn.ModuleList``, or of an ``nn.Sequential`` of one module type, such as a transformer layer
-or a residual block), each pass stopping once the forward pass leaves the block; when a weight
-is used more than once in a forward pass, every pass runs to the end.
+or a residual block; where such containers nest, as Swin's stages hold its blocks, the
+innermost member), each pass stopping once the forward pass leaves the block; when a weight
+is used more than once in a forward pass, every pass runs to the end. Experts kept in an
+``nn.ModuleList`` are blocks too, so each takes a pass of its own.
 
 :func:`prune_while_distilling` picks its learning rate and starting gap by the model's kind
 (:func:`substill.kinds.model_kind`), from the runs measured on that kind; any value passed
@@ -55,17 +60,19 @@ from substill.compression.allocation import OutputSensitivity, layer_sparsities
 from substill.compression.gradual import GradualPruner
 from substill.compression.matrices import (
     Matrix,
+    _real_rows,
     as_matrices,
     find,
     slow_attention,
     uncovered,
     watch,
 )
+from substill.compression.mlp_width import _gram
 from substill.compression.weight_prune import prune_weights
 from substill.kinds import KINDS, Kind, model_kind
 from substill.losses.generative_kd import forward_kl
 from substill.util.batches import attention_mask_of, logits_of, run, to_device
-from substill.util.device import accum_device, eval_mode, resolve_device
+from substill.util.device import eval_mode, resolve_device
 
 Forward = Callable[[nn.Module, Any], Any]
 Loss = Callable[[nn.Module, Any], Tensor]
@@ -131,7 +138,8 @@ class Distilled:
 # prune_while_distilling's defaults by kind; a kind not listed gets START_GAP and must pass lr.
 # The rates are those of the measured runs (experiments/refine and experiments/anynet). A
 # vision model starts at its target: cutting during training lost there to a one-shot start
-# with the same distillation (ViT-B/16 and ResNet-50, 70% removed in 3,000 steps).
+# with the same distillation (ViT-B/16 and ResNet-50, 70% removed in 3,000 steps). That rests
+# on one run per model, lost by 0.7 points (ViT-B/16) and 1.2 points (ResNet-50).
 LEARNING_RATES: dict[str, float] = {"language": 1e-5, "vision": 1e-4}
 START_GAPS: dict[str, float] = {"vision": 0.0}
 START_GAP = 0.2
@@ -192,7 +200,7 @@ def _named(model: nn.Module, layers: Iterable[nn.Module | Matrix]) -> list[Matri
 
 
 def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[float]:
-    """Each matrix's sparsity from one threshold on the estimated loss of zeroing each weight.
+    """Each matrix's sparsity from one threshold on every weight's loss saliency.
 
     A matrix, or a block of one (an expert no token went to), that no gradient reaches does not
     affect the loss, so its weights score zero.
@@ -216,7 +224,9 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
             for k, batch in enumerate(calib):
                 if batches is not None and k >= batches:
                     break
-                loss(model, to_device(batch, dev)).backward()
+                batch = to_device(batch, dev)
+                rec.mask = _padding(batch)
+                loss(model, batch).backward()
     finally:
         for h in drop:
             h.remove()
@@ -235,10 +245,26 @@ def _drop_grad(param: Tensor) -> None:
     param.grad = None
 
 
+def _padding(batch) -> Tensor | None:
+    """The batch's ``(batch, seq)`` attention mask if it marks any position as padding.
+
+    The statistics leave those positions out where a layer's rows line up with the mask
+    (:func:`~.matrices._real_rows`); with no mask, or no padding, every row counts.
+    """
+    mask = attention_mask_of(batch)
+    if mask is None or mask.dim() != 2 or bool(mask.all()):
+        return None
+    return mask
+
+
 def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:
-    """Consecutive matrices in the same block form one stage, measured in one pass."""
+    """Consecutive matrices in the same block form one stage, measured in one pass.
+
+    Where blocks nest (Swin's stages hold its blocks), the innermost block is the one that
+    counts, so each is measured after the blocks before it are pruned.
+    """
     owner: dict[int, nn.Module] = {}
-    for m in model.modules():  # parents come before their children: the outermost wins
+    for m in model.modules():  # parents come before their children: the innermost wins
         kids = list(m.children())
         blocks = len(kids) > 1 and (
             isinstance(m, nn.ModuleList)
@@ -246,7 +272,7 @@ def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:
         )
         for kid in kids if blocks else ():
             for sub in kid.modules():
-                owner.setdefault(id(sub), kid)
+                owner[id(sub)] = kid
     stages, prev = [], None
     for i, mat in enumerate(mats):
         key = id(owner.get(id(mat.module), mat.module))
@@ -265,6 +291,7 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
     magnitude.
     """
     stages = _stages(model, mats)
+    padding = [None]  # the current batch's
     for s, stage in enumerate(stages):
         after = [i for st in stages[s + 1 :] for i in st] if early else []
         idx, size, grams = stage + after, len(stage), {}
@@ -272,18 +299,19 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
         def on_call(k, g0, x, _y, _rows_of, idx=idx, size=size, grams=grams):
             if k >= size:
                 raise _StopError
-            x = x.detach()
-            x = x if x.dtype == torch.float64 else x.float()
-            g = (x.transpose(1, 2) @ x).to(accum_device(x.device), torch.float64)
             mat = mats[idx[k]]
+            keep = _real_rows(mat, x, padding[0])
+            g = _gram(x.detach() if keep is None else x.detach()[:, keep])
             if idx[k] not in grams:
                 grams[idx[k]] = g.new_zeros(mat.groups, mat.cols, mat.cols)
             grams[idx[k]][g0 : g0 + len(g)] += g
 
         with watch([mats[i] for i in idx], on_call):
             for batch in calib:
+                batch = to_device(batch, dev)
+                padding[0] = _padding(batch)
                 with contextlib.suppress(_StopError):
-                    forward(model, to_device(batch, dev))
+                    forward(model, batch)
         for i in stage:
             w, gram = mats[i].weight(), grams.get(i)
             new = prune_weights(w, None, targets[i], n=n, m=m, how="magnitude")
@@ -336,11 +364,17 @@ def prune(
         calib: Calibration batches, re-iterable (a list or a ``DataLoader``: it is read several
             times). Each is moved to the model's device and passed as
             :func:`substill.util.batches.run` does (a dict by name, a tensor alone, a tuple as
-            ``(input, mask, ...)``), or by ``forward``.
+            ``(input, mask, ...)``), or by ``forward``. Positions a ``(batch, seq)``
+            ``attention_mask`` marks as padding are left out of the refit's Grams and the
+            budget's statistics wherever a layer's rows line up with the mask (see
+            :class:`~substill.compression.allocation.OutputSensitivity`); every row of the
+            other layers counts.
         sparsity: The share of the pruned matrices' weights to remove, over all of them.
         loss: ``loss(model, batch)``, a scalar to backpropagate (a language model's next-token
-            loss, a classifier's cross-entropy). With it, each matrix's share comes from the
-            loss each weight's removal would cost; without it, every matrix gets ``sparsity``.
+            loss, a classifier's cross-entropy). With it, each matrix's share comes from a
+            score that ranks what each weight's removal would cost the loss
+            (:func:`~substill.compression.allocation.loss_saliency`); without it, every matrix
+            gets ``sparsity``.
         spread: How far a matrix's share may move from ``sparsity`` (with ``loss``).
         layers: The modules or matrices to prune; a module's matrices are named as in
             ``model``. Default: every matrix the forward pass reaches but the output head and a
@@ -448,7 +482,8 @@ def prune_while_distilling(
     Args:
         model: The original; it is not changed, and keeps its device, dtype and frozen weights.
         calib: Calibration batches for the budget and the first cut, as in :func:`prune`.
-        train: Training batches, cycled until ``steps`` steps have run.
+        train: Training batches, cycled until ``steps`` steps have run. Padding is left out of
+            the activity the cuts follow as it is out of ``calib``'s statistics.
         sparsity: The final share of the pruned matrices' weights to remove.
         steps: Optimizer steps.
         lr: Peak learning rate. Default: by kind, ``1e-5`` for a language model and ``1e-4``
@@ -607,6 +642,7 @@ def _distill(teacher, student, train, steps, lr, kd, forwards, dev, clip, amp, p
             batch = to_device(raw, dev)
             with torch.no_grad(), _autocast(t_dev, amp):
                 t_out = t_forward(teacher, to_device(raw, t_dev))
+            pruner.mask = _padding(batch)
             with _autocast(dev, amp):
                 s_out = s_forward(student, batch)
                 value = _kl(s_out, t_out, batch) if kd is None else kd(s_out, t_out, batch)

@@ -8,10 +8,16 @@ calibration data (:class:`~substill.compression.mlp_width.GramRecorder` records 
   on an input that is always near zero writes nothing; magnitude pruning keeps it anyway.
 * Zeroing weights also deletes what they wrote. :func:`prune_refit` lets the kept weights in
   each row absorb that error: it walks the columns in order, and when it zeroes ``W_ij`` it
-  moves the error onto row ``i``'s later columns through the inverse Gram matrix, the optimal
-  correction for ``E||(W - W') x||^2`` (Optimal Brain Surgeon, in SparseGPT's column order;
-  Frantar and Alistarh, 2023). Which weights go is chosen with the same correction in view:
-  ``W_ij^2 / [A^-1]_jj``, which reduces to the energy score when inputs are uncorrelated.
+  moves the error onto row ``i``'s later columns through the inverse Gram matrix (Optimal Brain
+  Surgeon in SparseGPT's sequential form; Frantar and Alistarh, 2023). Each step is the best
+  correction for ``E||(W - W') x||^2`` with every later column free, but later columns that
+  absorbed error can be cut in turn, so the result is an approximation to least squares, not
+  its solution: on the final mask a refitted row's error sits above the least-squares optimum
+  for that mask (a median 11-34% above it on synthetic correlated inputs 64 and 256 wide, at
+  50-70% removed). Which weights go is chosen with the same correction in view:
+  ``W_ij^2 / [(A_{j:,j:})^-1]_00``, the inverse of ``A`` restricted to column ``j`` and the
+  columns after it. That depends on the column order, equals ``W_ij^2 / [A^-1]_jj`` only for
+  the first column, and reduces to the energy score when inputs are uncorrelated.
 
 Zeroed weights save memory and compute only with sparse storage or kernels. ``n:m`` sparsity
 (at most ``n`` nonzeros in every ``m`` consecutive inputs, e.g. 2:4) is, on a linear layer, the
@@ -30,6 +36,7 @@ import math
 import torch
 from torch import Tensor
 
+from substill.compression.mlp_width import _full_precision
 from substill.util.device import accum_device
 
 
@@ -89,7 +96,7 @@ def prune_weights(
         sparsity: Fraction of each row's weights to zero (ignored when ``m`` is set).
         n: With ``m``, the most nonzero weights kept in each group of ``m``.
         m: Group width for n:m sparsity (0: unstructured, by ``sparsity``).
-        how: ``"refit"`` (energy-guided choice, kept weights refitted; :func:`prune_refit`),
+        how: ``"refit"`` (SparseGPT's sequential score, kept weights refitted; :func:`prune_refit`),
             ``"energy"`` (lowest ``W_ij^2 A_jj`` zeroed, no refit), ``"magnitude"`` (lowest
             ``|W_ij|`` zeroed) or ``"random"``.
         seed: For ``how="random"``.
@@ -160,25 +167,35 @@ def prune_refit(
     block: int = 128,
     damp: float = 0.01,
 ) -> Tensor:
-    """Zero weights chosen by ``W_ij^2 / [A^-1]_jj`` and correct the kept ones for the error.
+    """Zero weights by SparseGPT's sequential score and correct the kept ones for the error.
+
+    With ``H = A + lam I`` (``lam`` is ``damp`` times the mean of ``A``'s diagonal over the
+    inputs that fired, so the cut does not depend on ``A``'s overall scale) and ``U`` the upper
+    Cholesky factor of ``H^-1``, weight ``W_ij`` scores ``W_ij^2 / U_jj^2``, where
+    ``U_jj^2 = [(H_{j:,j:})^-1]_00`` and ``W`` holds the weights as the earlier columns' updates
+    left them. This is SparseGPT's sequential form: it depends on the column order and equals
+    ``W_ij^2 / [H^-1]_jj`` only for the first column. Each cut's error moves onto the row's
+    later columns through ``U`` (see the module's description; the result approximates least
+    squares on the final mask, it does not solve it).
 
     Masks are chosen ``block`` columns at a time (every ``m`` columns for n:m, with ``block``
-    rounded down to a multiple of ``m``). Each block takes its share of the row's
-    ``K = in - kept_per_row(sparsity, in)`` cuts, ``floor(K * end / in) - floor(K * start / in)``,
-    so the shares
-    add up to exactly that count for any block size. An input that never fired in calibration
+    rounded down to a multiple of ``m``). Every row takes the same share of its
+    ``K = in - kept_per_row(sparsity, in)`` cuts in each block,
+    ``floor(K * end / in) - floor(K * start / in)``, so the shares add up to exactly that count
+    for any block size; SparseGPT instead sets one threshold per block across all rows, so its
+    rows lose different numbers of weights. An input that never fired in calibration
     (``A_jj = 0``) writes nothing, so its weights are cut first; beyond the budget they are left
-    as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting. A
-    stack ``(..., out, in)`` with Gram matrices ``(..., in, in)`` is pruned matrix by matrix, in
-    one batched pass.
+    as they are. A stack ``(..., out, in)`` with Gram matrices ``(..., in, in)`` is pruned
+    matrix by matrix, in one batched pass.
 
     A block's mask is chosen before its updates move the weights. Where ``A`` is singular or
     nearly so (a LayerNorm whose bias is zero centres its output, so each input vector sums to
     zero), the first update can move the later weights so far that the mask no longer fits
     them. So each row ends as whichever does better on the damped objective the refit
-    minimizes, ``(w - W) (A + damp * mean(diag) I) (w - W)^T``: the refitted row, or the row
-    with its lowest ``W_ij^2 A_jj`` cut and nothing refitted. On layers a few hundred inputs
-    wide or more, the refitted row wins.
+    minimizes, ``(w - W) H (w - W)^T``: the refitted row, or the row with its lowest
+    ``W_ij^2 A_jj`` cut and nothing refitted at all. The refitted row usually wins on wide
+    layers, but not always: pruning Qwen2.5-0.5B to 70%, 144 rows ended as the plain cut, most
+    of them in its 896-wide attention output projections.
     """
     if block < 1:
         raise ValueError(f"block must be >= 1, got {block}")
@@ -199,34 +216,39 @@ def prune_refit(
     energy = H.diagonal(dim1=-2, dim2=-1).clone()
     # Inputs that never fire: their weights write nothing, and once H has no off-diagonal
     # entries for them their removal moves no other weight.
-    dead = H.diagonal(dim1=-2, dim2=-1) == 0
-    H.diagonal(dim1=-2, dim2=-1)[dead] = 1
+    dead = energy == 0
+    # The damping is a share of the mean energy of the inputs that fired. A dead input's diagonal
+    # stands in at that mean, so it neither moves the mean nor ties the cut to the Gram's scale.
+    live = (~dead).sum(-1, keepdim=True)
+    mean = torch.where(live > 0, energy.mean(-1, keepdim=True) * (cols / live.clamp(min=1)), 1.0)
+    H.diagonal(dim1=-2, dim2=-1).copy_(torch.where(dead, mean, energy))
     Hinv = _inverse_cholesky(H, damp)
-    for i1 in range(0, cols, block):
-        i2 = min(i1 + block, cols)
-        W1, Hinv1 = W[..., i1:i2].clone(), Hinv[:, i1:i2, i1:i2]
-        err = torch.zeros_like(W1)
-        d = Hinv1.diagonal(dim1=-2, dim2=-1)
-        dead1 = dead[:, i1:i2]
-        k = cuts * i2 // cols - cuts * i1 // cols
-        mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
-        for i in range(i2 - i1):
-            if m and i % m == 0:  # scored on the weights as the earlier columns left them
-                part = _score(W1[..., i : i + m], d[:, i : i + m], dead1[:, i : i + m])
-                piece = _mask_rows(part, 0, n, m)
-                mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
-                mask[..., i : i + m] = piece
-            w = W1[..., i]
-            q = w.masked_fill(mask[..., i], 0)
-            e = (w - q) / d[:, i, None]
-            W1[..., i:] -= e[..., None] * Hinv1[:, None, i, i:]
-            W1[..., i] = q
-            err[..., i] = e
-        W[..., i1:i2] = W1
-        W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
-    plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
-    H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * energy.mean(-1, keepdim=True))
-    worse = _cost(W - W0, H) > _cost(plain - W0, H)
+    with _full_precision(dev):  # float32 products in float32, under autocast or TF32 too
+        for i1 in range(0, cols, block):
+            i2 = min(i1 + block, cols)
+            W1, Hinv1 = W[..., i1:i2].clone(), Hinv[:, i1:i2, i1:i2]
+            err = torch.zeros_like(W1)
+            d = Hinv1.diagonal(dim1=-2, dim2=-1)
+            dead1 = dead[:, i1:i2]
+            k = cuts * i2 // cols - cuts * i1 // cols
+            mask = None if m else _mask_rows(_score(W1, d, dead1), k, 0, 0)
+            for i in range(i2 - i1):
+                if m and i % m == 0:  # scored on the weights as the earlier columns left them
+                    part = _score(W1[..., i : i + m], d[:, i : i + m], dead1[:, i : i + m])
+                    piece = _mask_rows(part, 0, n, m)
+                    mask = torch.zeros_like(W1, dtype=torch.bool) if mask is None else mask
+                    mask[..., i : i + m] = piece
+                w = W1[..., i]
+                q = w.masked_fill(mask[..., i], 0)
+                e = (w - q) / d[:, i, None]
+                W1[..., i:] -= e[..., None] * Hinv1[:, None, i, i:]
+                W1[..., i] = q
+                err[..., i] = e
+            W[..., i1:i2] = W1
+            W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
+        plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
+        H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * mean)  # the damping the solve used
+        worse = _cost(W - W0, H) > _cost(plain - W0, H)
     W = torch.where(worse[..., None], plain, W)
     return W.reshape(weight.shape).to(weight.dtype)
 
