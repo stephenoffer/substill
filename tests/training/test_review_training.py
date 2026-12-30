@@ -175,3 +175,204 @@ def test_distill_takes_a_lambda_scheduler_for_the_optimizer_it_is_given():
             optimizer=opt,
             scheduler=torch.optim.lr_scheduler.StepLR(opt, 1),
         )
+
+
+# -- on-policy training -------------------------------------------------------------------
+
+
+def tiny_gpt2(positions=64):
+    torch.manual_seed(0)
+    cfg = transformers.GPT2Config(
+        vocab_size=64, n_embd=32, n_layer=2, n_head=4, n_positions=positions
+    )
+    return transformers.GPT2LMHeadModel(cfg).eval()
+
+
+def _record_kd_masks(monkeypatch) -> list:
+    """Record the mask of every KD loss distill computes, one per training step."""
+    from substill.training import distill as driver
+
+    real, masks = driver.kd_loss, []
+
+    def spy(kind):
+        loss = real(kind)
+
+        def recorded(*args, mask=None, **kwargs):
+            masks.append(mask)
+            return loss(*args, mask=mask, **kwargs)
+
+        return recorded
+
+    monkeypatch.setattr(driver, "kd_loss", spy)
+    return masks
+
+
+def test_on_policy_steps_train_only_the_divergence_on_generated_tokens(monkeypatch):
+    """The student's own samples were its cross-entropy targets, and prompt positions entered
+    the KD."""
+    masks = _record_kd_masks(monkeypatch)
+    teacher, student, profile = teacher_and_student()
+    prompts = torch.randint(1, 64, (4, 6), generator=torch.Generator().manual_seed(9))
+    result = substill.distill(
+        teacher,
+        student,
+        batches(),
+        profile=profile,
+        total_steps=6,
+        on_policy_start=0.0,
+        on_policy_ratio=1.0,
+        rollout_prompts=prompts,
+        generation_max_new_tokens=8,
+    )
+    steps = [h for h in result.history if "source" in h]
+    assert len(steps) == len(masks) == 6
+    on = [(h, m) for h, m in zip(steps, masks, strict=True) if h["source"] == "on"]
+    assert on
+    for h, mask in on:
+        assert h["task_loss"] == 0.0
+        assert not mask[:, : prompts.shape[1] - 1].any()  # predicting a prompt token
+        assert mask[:, prompts.shape[1] - 1].all()  # the first generated token
+    off = [h for h in steps if h["source"] == "off"]
+    assert all(h["task_loss"] > 0 for h in off)
+
+
+def test_left_padded_rollout_prompts_take_their_mask(monkeypatch):
+    teacher, student, profile = teacher_and_student()
+    prompts = torch.randint(1, 64, (4, 6), generator=torch.Generator().manual_seed(9))
+    prompt_mask = torch.ones_like(prompts)
+    prompt_mask[:2, :3] = 0  # left padding
+    seen = []
+    real = student.generate
+
+    def generate(*args, **kwargs):
+        seen.append(kwargs["attention_mask"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(student, "generate", generate)
+    kwargs = {"profile": profile, "total_steps": 3, "on_policy_start": 0.0}
+    kwargs["rollout_prompts"] = prompts
+    with pytest.raises(ValueError, match="rollout_prompt_mask"):
+        substill.distill(
+            teacher, student, batches(), rollout_prompt_mask=prompt_mask[:, 1:], **kwargs
+        )
+    substill.distill(teacher, student, batches(), rollout_prompt_mask=prompt_mask, **kwargs)
+    assert seen and all(torch.equal(m, prompt_mask) for m in seen)
+
+
+def test_rollouts_from_a_list_eos_and_no_pad_token():
+    """Llama-3-style configs (eos_token_id=[...], pad_token_id=None) passed the list as the pad
+    id, and generation raised TypeError."""
+    from substill.training.onpolicy import generate_rollouts
+
+    model = tiny_llama()
+    for cfg in (model.config, model.generation_config):
+        cfg.pad_token_id, cfg.eos_token_id = None, [5, 6]
+    out = generate_rollouts(model, torch.tensor([[1, 2, 3], [4, 7, 8]]), max_new_tokens=6)
+    assert out is not None and out.sequences.shape[0] == 2
+
+
+def test_distill_refuses_rollouts_from_a_student_that_cannot_generate():
+    """It used to fail at the first on-policy step, after the off-policy part of training."""
+
+    class NoGenerate(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.w = torch.nn.Linear(2, 2)
+
+    class Untouched:
+        def __iter__(self):
+            raise AssertionError("distill started before checking its options")
+
+    teacher, _, profile = teacher_and_student()
+    with pytest.raises(TypeError, match="generate"):
+        substill.distill(
+            teacher, NoGenerate(), Untouched(), profile=profile, rollout_prompts=torch.ones(1, 2)
+        )
+
+
+def test_failed_rollouts_are_recorded_and_a_run_that_never_got_one_warns():
+    """Prompt + new tokens past GPT-2's position table: every rollout failed, every step ran
+    off-policy, and history said nothing."""
+    teacher = tiny_gpt2(positions=16)
+    profile = substill.profile(teacher, batches(2, T=12))
+    student = substill.build_student(teacher, profile, arch_multiplier=0.5)
+    with pytest.warns(RuntimeWarning, match="no rollout"):
+        result = substill.distill(
+            teacher,
+            student,
+            batches(T=12),
+            profile=profile,
+            total_steps=10,
+            on_policy_start=0.0,
+            on_policy_ratio=1.0,
+            rollout_prompts=torch.randint(1, 64, (4, 12)),
+            generation_max_new_tokens=8,
+        )
+    failed = [h for h in result.history if h.get("stage") == "rollout_failed"]
+    assert [h["step"] for h in failed] == [0, 8]  # the first on-policy step, then every 2 * 4
+    assert all("IndexError" in h["error"] for h in failed)
+
+
+def test_the_profile_refresh_waits_for_enough_rollouts():
+    """With fewer prompt rows than on_policy_batch_size the refresh never ran, but was marked
+    done."""
+    teacher, student, profile = teacher_and_student()
+    result = substill.distill(
+        teacher,
+        student,
+        batches(),
+        profile=profile,
+        total_steps=10,
+        on_policy_start=0.0,
+        rollout_prompts=torch.randint(1, 64, (2, 6)),
+        generation_max_new_tokens=4,
+    )
+    stages = [(h["stage"], h.get("step")) for h in result.history if "stage" in h]
+    assert ("profile_refresh", 8) in stages  # two rows at step 0, two more at step 8
+
+
+def test_result_profile_is_the_basis_the_student_is_in(monkeypatch):
+    """After the on-policy refresh, result.profile was the rollout profile, and re-absorption
+    rotated the student out of it although the student was never in it."""
+    from substill.training import distill as driver
+
+    olds, news = [], []
+    real = driver.reabsorb_gpt2
+
+    def spy(teacher, student, profile_old, *args, **kwargs):
+        olds.append(profile_old)
+        news.append(real(teacher, student, profile_old, *args, **kwargs))
+        return news[-1]
+
+    monkeypatch.setattr(driver, "reabsorb_gpt2", spy)
+    teacher, student, profile = teacher_and_student(tiny_gpt2)
+    result = substill.distill(
+        teacher,
+        student,
+        batches(),
+        profile=profile,
+        total_steps=6,
+        on_policy_start=0.0,
+        rollout_prompts=torch.randint(1, 64, (4, 6)),
+        generation_max_new_tokens=4,
+        reabsorb_every_steps=2,
+        fold_after_frac=1.0,
+    )
+    stages = [h["stage"] for h in result.history if "stage" in h]
+    assert stages.count("profile_refresh") == 1 and stages.count("reabsorb") == 2
+    assert len(olds) == 2 and olds[0] is profile and olds[1] is news[0]
+    assert result.profile is news[-1]
+
+    teacher, student, profile = teacher_and_student()
+    result = substill.distill(
+        teacher,
+        student,
+        batches(),
+        profile=profile,
+        total_steps=4,
+        on_policy_start=0.0,
+        rollout_prompts=torch.randint(1, 64, (4, 6)),
+        generation_max_new_tokens=4,
+    )
+    assert any(h.get("stage") == "profile_refresh" for h in result.history)
+    assert result.profile is profile

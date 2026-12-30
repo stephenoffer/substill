@@ -7,7 +7,8 @@ Provides:
   sequences and prompt lengths.
 - :class:`ReplayBuffer` — bounded FIFO buffer of rollouts.
 - :class:`HybridCollator` — iterates mixed batches from an off-policy
-  loader and the replay buffer at a target ratio.
+  loader and the replay buffer at a target ratio. A standalone utility:
+  :func:`substill.distill` mixes its batches itself.
 - :func:`contrastive_response_loss` — re-exported from
   :mod:`substill.losses.generative_kd` for convenience.
 """
@@ -47,6 +48,11 @@ class RolloutBatch:
 # -- rollout generator ------------------------------------------------
 
 
+# What a failed sample raises: non-finite probabilities (RuntimeError), a sequence longer than
+# the position table (IndexError), a generation option the model rejects (ValueError).
+_SAMPLING_ERRORS = (RuntimeError, ValueError, IndexError)
+
+
 @torch.no_grad()
 def generate_rollouts(
     student: nn.Module,
@@ -56,32 +62,69 @@ def generate_rollouts(
     temperature: float = 0.9,
     top_p: float = 0.95,
     pad_token_id: int | None = None,
-    eos_token_id: int | None = None,
+    eos_token_id: int | list[int] | None = None,
     prompt_mask: Tensor | None = None,
 ) -> RolloutBatch | None:
     """Sample from the student on the given prompts.
 
-    ``prompts`` is ``(B, T_p)`` int64. ``prompt_mask`` is an optional
-    ``(B, T_p)`` attention mask — if a prompt row is right-padded,
-    sampling should still proceed from the last non-pad position, but
-    this assumes left-padded or equal-length prompts.
+    ``prompts`` is ``(B, T_p)`` int64. ``prompt_mask`` is an optional ``(B, T_p)`` attention
+    mask for left-padded prompts, 0 on the padding. Every row continues from position ``T_p``,
+    so right-padded prompts are not supported.
 
-    Returns ``None`` when generation fails (e.g. the student produced
-    NaN logits or an out-of-vocab token that would trip the embedding
-    lookup on the next step). Callers should handle ``None`` as "skip
-    this on-policy batch, use off-policy instead."
+    Without ``pad_token_id``, the config's ``pad_token_id`` is used, else its ``eos_token_id``
+    (the first one, when it is a list), else 0.
+
+    Returns ``None``, with a warning, when sampling fails: non-finite probabilities, or a
+    prompt plus ``max_new_tokens`` longer than the student's position table. Callers should
+    handle ``None`` as "skip this on-policy batch, use off-policy instead."
 
     The student samples in eval mode and is returned in the mode it came in.
     """
+    try:
+        return _rollouts(
+            student,
+            prompts,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            top_p=top_p,
+            pad_token_id=pad_token_id,
+            eos_token_id=eos_token_id,
+            prompt_mask=prompt_mask,
+        )
+    except _SAMPLING_ERRORS as e:
+        warnings.warn(
+            f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); skipping this rollout",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        return None
+
+
+@torch.no_grad()
+def _rollouts(
+    student: nn.Module,
+    prompts: Tensor,
+    *,
+    max_new_tokens: int = 64,
+    temperature: float = 0.9,
+    top_p: float = 0.95,
+    pad_token_id: int | None = None,
+    eos_token_id: int | list[int] | None = None,
+    prompt_mask: Tensor | None = None,
+) -> RolloutBatch:
+    """:func:`generate_rollouts`, raising what a failed sample raises."""
     cfg = getattr(student, "config", None)
     vocab_size = int(getattr(cfg, "vocab_size", 0)) if cfg is not None else 0
     if pad_token_id is None:
-        pad_token_id = getattr(cfg, "pad_token_id", None) if cfg is not None else None
-        if pad_token_id is None:
-            pad_token_id = getattr(cfg, "eos_token_id", 0) if cfg is not None else 0
-            pad_token_id = pad_token_id or 0
+        pad_token_id = getattr(cfg, "pad_token_id", None)
+    if pad_token_id is None:
+        # Llama-3-style configs have no pad token and a list of EOS ids: pad with the first.
+        eos = getattr(cfg, "eos_token_id", None)
+        if isinstance(eos, (list, tuple)):
+            eos = eos[0] if eos else None
+        pad_token_id = eos or 0
     if eos_token_id is None:
-        eos_token_id = getattr(cfg, "eos_token_id", None) if cfg is not None else None
+        eos_token_id = getattr(cfg, "eos_token_id", None)
     B, T_p = prompts.shape
     device = prompts.device
 
@@ -89,29 +132,21 @@ def generate_rollouts(
     if vocab_size > 0:
         prompts = prompts.clamp(0, vocab_size - 1)
 
-    try:
-        with eval_mode(student):
-            gen = student.generate(
-                prompts,
-                attention_mask=prompt_mask,
-                max_new_tokens=max_new_tokens,
-                do_sample=temperature > 0,
-                temperature=max(1e-5, temperature),
-                top_p=top_p,
-                pad_token_id=pad_token_id,
-                eos_token_id=eos_token_id,
-                return_dict_in_generate=True,
-            )
-    except (RuntimeError, ValueError, IndexError) as e:
-        warnings.warn(
-            f"generate_rollouts: sampling failed ({type(e).__name__}: {e}); skipping this rollout",
-            RuntimeWarning,
-            stacklevel=2,
+    with eval_mode(student):
+        gen = student.generate(
+            prompts,
+            attention_mask=prompt_mask,
+            max_new_tokens=max_new_tokens,
+            do_sample=temperature > 0,
+            temperature=max(1e-5, temperature),
+            top_p=top_p,
+            pad_token_id=pad_token_id,
+            eos_token_id=eos_token_id,
+            return_dict_in_generate=True,
         )
-        return None
     sequences = gen.sequences.to(device)
-    # Post-hoc safety: if generation produced an out-of-vocab token (can happen
-    # when logits have NaN/Inf and argmax wraps), clamp to the valid range.
+    # A head wider than config.vocab_size can sample an id past the embedding table; keep
+    # every id inside the vocabulary, as the prompts were, so the batch can be embedded.
     if vocab_size > 0:
         sequences = sequences.clamp(0, vocab_size - 1)
     prompt_lens = torch.full((B,), T_p, dtype=torch.long, device=device)
@@ -199,7 +234,8 @@ class ReplayBuffer:
 class HybridCollator:
     """Iterate mixed batches from an off-policy loader and a replay buffer.
 
-    Each call to :meth:`__iter__` returns a generator that yields
+    A standalone utility for your own training loop; :func:`substill.distill` does not use it
+    and mixes its batches itself. Each call to :meth:`__iter__` returns a generator that yields
     ``{"source": "off" | "on", "batch": <...>}`` dicts. The ``ratio``
     is the probability of drawing from the replay buffer at each step;
     when the buffer is empty we fall back to off-policy.

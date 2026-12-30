@@ -9,8 +9,8 @@ One call trains a student against its teacher for ``total_steps`` steps:
    ``schedule``; by default Gram, then CKA, then Procrustes, fading out over the last 20%.
 4. Projector fold-away once Procrustes leads (or at ``fold_after_frac``).
 5. On-policy training from ``on_policy_start`` when ``rollout_prompts`` are given: the
-   student's own rollouts are mixed into the batches, and the profile is refreshed on
-   them once.
+   student's own rollouts are mixed into the batches, where only the KD on the generated
+   tokens trains it, and the feature loss's bases are refreshed on them once.
 6. Optional periodic re-absorption (GPT-2 students) and a quantization-aware final stage.
 """
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import math
+import warnings
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
@@ -46,7 +47,7 @@ from ..util.batches import (
 from ..util.device import eval_mode, resolve_device
 from ..util.validation import check_choice, check_reiterable
 from ..util.zero_rows import freeze_zero_embedding_rows
-from .onpolicy import ReplayBuffer, RolloutBatch, generate_rollouts
+from .onpolicy import _SAMPLING_ERRORS, ReplayBuffer, RolloutBatch, _rollouts
 from .reabsorb import reabsorb_gpt2
 from .teacher_correction import correct_teacher
 
@@ -84,6 +85,7 @@ def distill(
     log_every: int = 50,
     device: str | torch.device | None = None,
     rollout_prompts: Tensor | None = None,
+    rollout_prompt_mask: Tensor | None = None,
     generation_max_new_tokens: int = 32,
     fold_after_frac: float | None = None,
     reabsorb_every_steps: int | None = None,
@@ -116,10 +118,20 @@ def distill(
         Steps of teacher correction on ``train_loader`` before training (0 skips it).
     on_policy_start, on_policy_ratio, on_policy_batch_size, rollout_prompts
         From step fraction ``on_policy_start`` on, the student generates continuations of
-        ``rollout_prompts`` and a ``on_policy_ratio`` share of batches is drawn from them.
-        Without ``rollout_prompts`` training stays off-policy.
+        ``rollout_prompts`` (at that step, then every ``2 * on_policy_batch_size`` steps) and,
+        once ``on_policy_batch_size`` of them exist, a ``on_policy_ratio`` share of batches is
+        drawn from them. On those batches the student trains on the KD loss at the positions
+        that generated a token, and on the feature loss; its own samples are no target for
+        the task loss. The feature loss's bases are refreshed once on rollouts, as soon as
+        there are enough. Without ``rollout_prompts`` training stays off-policy. A student
+        without ``generate`` raises ``TypeError``.
+    rollout_prompt_mask
+        The ``attention_mask`` of left-padded ``rollout_prompts``: padding is neither sampled
+        from nor trained on.
     generation_max_new_tokens
-        Length of each student rollout.
+        Length of each student rollout. A rollout that fails (the prompt plus these tokens
+        overrun the position table, say) is recorded as ``rollout_failed`` in the history;
+        if none succeeds, ``distill`` warns that every step trained off-policy.
     quantize, quantize_bits, qad_steps
         Quantize the student after training, then fine-tune it for ``qad_steps`` steps.
     total_steps, lr, grad_clip
@@ -146,8 +158,12 @@ def distill(
         stays.
     reabsorb_every_steps, reabsorb_calib_batches
         Every ``reabsorb_every_steps`` steps before the fold, recompute the teacher bases on
-        ``reabsorb_calib_batches`` batches and rotate the student into them. GPT-2 students
-        only.
+        ``reabsorb_calib_batches`` batches and rotate the student into them from the bases it
+        is in. GPT-2 students only.
+
+    ``result.profile`` is the profile whose bases the student's weights are in: the one passed
+    (or computed), or the last re-absorption's. The on-policy refresh changes only the feature
+    loss's target bases, not the student's, so it does not change ``result.profile``.
 
     Two non-finite losses in a row end training early; a single one halves the learning
     rate and skips the step. Every event is recorded in ``result.history``. A finite loss
@@ -177,6 +193,19 @@ def distill(
         raise ValueError(f"temperature must be > 0, got {temperature}")
     if quantize:
         check_bits(quantize_bits)
+    if rollout_prompts is not None and not callable(getattr(student, "generate", None)):
+        raise TypeError(
+            f"rollout_prompts needs a student that samples: {type(student).__name__} has no "
+            f"generate()"
+        )
+    if rollout_prompt_mask is not None and (
+        rollout_prompts is None or rollout_prompt_mask.shape != rollout_prompts.shape
+    ):
+        raise ValueError(
+            f"rollout_prompt_mask must have rollout_prompts' shape "
+            f"{None if rollout_prompts is None else tuple(rollout_prompts.shape)}; got "
+            f"{tuple(rollout_prompt_mask.shape)}"
+        )
     if scheduler is not None:
         if not isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR):
             raise TypeError(
@@ -197,6 +226,7 @@ def distill(
         if profile is None:
             profile = profile_fn(teacher, train_loader)
             history.append({"stage": "profile", "n_branches": len(profile.branches)})
+        student_profile = profile  # the bases the student is in; only re-absorption moves it
 
         if schedule is None and loss_objective is None:
             schedule = default_schedule()
@@ -221,6 +251,7 @@ def distill(
         fold_frac = _resolve_fold_frac(schedule, fold_after_frac)
         eval_every = max(50, total_steps // 20)
         folded = refreshed = False
+        rollouts_tried = rollouts_made = 0
         nonfinite_in_a_row = 0
         best_metric: float | None = None
 
@@ -231,12 +262,14 @@ def distill(
             on_policy = frac >= on_policy_start and rollout_prompts is not None
 
             # With probability on_policy_ratio, once enough rollouts exist, train on one.
+            prompt_lens = None
             if (
                 on_policy
                 and len(replay) >= on_policy_batch_size
                 and torch.rand(1).item() < on_policy_ratio
             ):
-                batch, source = _rollout_to_batch(replay.sample(on_policy_batch_size)), "on"
+                rollout = replay.sample(on_policy_batch_size)
+                batch, prompt_lens, source = _rollout_to_batch(rollout), rollout.prompt_lens, "on"
             else:
                 batch, source = next(off_policy), "off"
             batch = to_device(batch, device)
@@ -245,7 +278,16 @@ def distill(
             if source == "on" and generative_kd == "skew_kl" and frac > 0.8:
                 kd_kind = "reverse_kl"
             task, sub, kd = _step_losses(
-                teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device
+                teacher,
+                student,
+                batch,
+                profile,
+                loss_fn,
+                frac,
+                kd_kind,
+                temperature,
+                device,
+                prompt_lens=None if prompt_lens is None else prompt_lens.to(device),
             )
             # F_ASDLoss builds each projector on its first forward; train it from that step, in
             # a caller's optimizer too, or the fold bakes its random init into the bases.
@@ -331,26 +373,36 @@ def distill(
                     }
                 )
 
-            if on_policy and not refreshed:
-                _maybe_generate_and_push(
-                    student, rollout_prompts, replay, generation_max_new_tokens, device
+            # Sample at the first on-policy step, then every 2 * on_policy_batch_size steps.
+            if on_policy and (rollouts_tried == 0 or step % max(1, on_policy_batch_size * 2) == 0):
+                rollouts_tried += 1
+                error = _push_rollouts(
+                    student,
+                    rollout_prompts,
+                    rollout_prompt_mask,
+                    replay,
+                    generation_max_new_tokens,
+                    device,
                 )
-                if len(replay) >= on_policy_batch_size:
-                    rollouts = [_rollout_to_batch(replay.sample(on_policy_batch_size))]
-                    try:
-                        new_profile = _profile_on(teacher, profile, rollouts)
-                        loss_fn.refresh_from_profile(new_profile)
-                        profile = new_profile
-                        history.append({"stage": "profile_refresh", "step": step})
-                    except Exception as e:
-                        history.append({"stage": "profile_refresh_failed", "error": str(e)})
-                        logger.warning("profile refresh failed at step %d: %s", step, e)
-                refreshed = True
+                if error is None:
+                    rollouts_made += 1
+                else:
+                    history.append({"stage": "rollout_failed", "step": step, "error": error})
+                    logger.warning("rollout failed at step %d: %s", step, error)
 
-            if on_policy and step % max(1, on_policy_batch_size * 2) == 0:
-                _maybe_generate_and_push(
-                    student, rollout_prompts, replay, generation_max_new_tokens, device
-                )
+            # Refresh the feature loss's bases on rollouts once, when there are enough. The
+            # student is not rotated into them, so student_profile stays.
+            if on_policy and not refreshed and len(replay) >= on_policy_batch_size:
+                refreshed = True
+                rollouts = [_rollout_to_batch(replay.sample(on_policy_batch_size))]
+                try:
+                    new_profile = _profile_on(teacher, profile, rollouts)
+                    loss_fn.refresh_from_profile(new_profile)
+                    profile = new_profile
+                    history.append({"stage": "profile_refresh", "step": step})
+                except Exception as e:
+                    history.append({"stage": "profile_refresh_failed", "error": str(e)})
+                    logger.warning("profile refresh failed at step %d: %s", step, e)
 
             # Periodic re-absorption (PRA): refresh the teacher PCA and rotate the student into
             # the new bases, keeping what it learned. Not after the fold, which composes V into
@@ -364,10 +416,10 @@ def distill(
                 calib = _collect_reabsorb_calib(train_loader, reabsorb_calib_batches, device)
                 try:
                     new_profile = reabsorb_gpt2(
-                        teacher, student, profile, calib, optimizer=optimizer, device=device
+                        teacher, student, student_profile, calib, optimizer=optimizer, device=device
                     )
                     loss_fn.refresh_from_profile(new_profile)
-                    profile = new_profile
+                    profile = student_profile = new_profile
                     logger.info("re-absorbed the student at step %d", step)
                     history.append({"stage": "reabsorb", "step": step, "frac": frac})
                 except Exception as e:
@@ -400,6 +452,15 @@ def distill(
 
             step += 1
 
+        if rollouts_tried and not rollouts_made:
+            warnings.warn(
+                f"on-policy training was asked for, but no rollout succeeded in {rollouts_tried} "
+                f"tries, so every step trained off-policy; see the rollout_failed entries in "
+                f"result.history",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+
         if quantize:
             report = quantize_student(
                 student, profile, bits=quantize_bits, group_size=128, protect_fraction=0.05
@@ -409,7 +470,7 @@ def distill(
                 qad = qad_finetune(student, teacher, train_loader, steps=qad_steps, device=device)
                 history.append({"stage": "qad_finetune", **qad})
 
-        result = DistillResult(student=student, profile=profile, history=history)
+        result = DistillResult(student=student, profile=student_profile, history=history)
         if val_loader is not None:
             final = result.final_metric = _eval_ppl(student, val_loader, device)
             if math.isfinite(final) and (best_metric is None or final < best_metric):
@@ -446,8 +507,15 @@ def _as_found(teacher: nn.Module, student: nn.Module) -> Iterator[None]:
             hook.remove()
 
 
-def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device):
-    """One forward of each model; return the (task, feature, KD) losses for this batch."""
+def _step_losses(
+    teacher, student, batch, profile, loss_fn, frac, kd_kind, temperature, device, prompt_lens=None
+):
+    """One forward of each model; return the (task, feature, KD) losses for this batch.
+
+    ``prompt_lens`` marks an on-policy batch of rollouts: the student's own samples are no
+    target for it, so the task loss is zero, and the KD scores only the positions that sampled
+    a generated token (position ``t`` predicts token ``t + 1``), as in on-policy KD (GKD).
+    """
     with capture(teacher, profile, detach=True) as t_hiddens, torch.no_grad():
         t_logits = logits_of(run(teacher, batch))
     with capture(student, profile) as s_hiddens:
@@ -456,12 +524,16 @@ def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, tempe
         n = min(s_logits.shape[1], t_logits.shape[1])
         s_logits, t_logits = s_logits[:, :n], t_logits[:, :n]
 
-    labels = labels_of(batch)
+    labels = labels_of(batch) if prompt_lens is None else None
     task = shift_ce(s_logits, labels) if labels is not None else torch.zeros((), device=device)
     # Tuple and mapping batches mask alike: score position t only when it and t+1 are real.
     mask = next_token_mask(batch)
     if mask is not None:
         mask = mask[..., : s_logits.shape[1] - 1]
+    if prompt_lens is not None:
+        target = torch.arange(1, s_logits.shape[1], device=s_logits.device)
+        generated = target[None, :] >= prompt_lens[:, None]
+        mask = generated if mask is None else mask & generated
     kd = kd_loss(kd_kind)(
         s_logits[:, :-1].contiguous(),
         t_logits[:, :-1].contiguous(),
@@ -570,12 +642,19 @@ def _collect_reabsorb_calib(loader, n: int, device) -> list:
     return out
 
 
-def _maybe_generate_and_push(student, prompts, replay, max_new_tokens, device):
-    # generate_rollouts returns None (with a warning) when sampling fails; a student that
-    # cannot generate at all is a configuration error and raises.
-    batch = generate_rollouts(student, prompts.to(device), max_new_tokens=max_new_tokens)
-    if batch is not None:
-        replay.add(batch)
+def _push_rollouts(student, prompts, prompt_mask, replay, max_new_tokens, device) -> str | None:
+    """Sample rollouts of ``prompts`` into ``replay``; return why sampling failed, or ``None``."""
+    try:
+        rollouts = _rollouts(
+            student,
+            prompts.to(device),
+            max_new_tokens=max_new_tokens,
+            prompt_mask=None if prompt_mask is None else prompt_mask.to(device),
+        )
+    except _SAMPLING_ERRORS as e:
+        return f"{type(e).__name__}: {e}"
+    replay.add(rollouts)
+    return None
 
 
 def _adopt_new_params(optimizer, scheduler, module: nn.Module, lr: float) -> None:
@@ -595,15 +674,9 @@ def _adopt_new_params(optimizer, scheduler, module: nn.Module, lr: float) -> Non
         optimizer.param_groups[-1]["lr"] = lr * scheduler.lr_lambdas[0](scheduler.last_epoch)
 
 
-def _rollout_to_batch(r: RolloutBatch | None) -> dict | None:
-    if r is None:
-        return None
-    return {
-        "input_ids": r.sequences,
-        "attention_mask": r.attention_mask,
-        # Padding from generation is not a target.
-        "labels": r.sequences.masked_fill(r.attention_mask == 0, IGNORE_INDEX),
-    }
+def _rollout_to_batch(r: RolloutBatch) -> dict:
+    """A model batch of rollouts. No labels: the student's own samples are not its targets."""
+    return {"input_ids": r.sequences, "attention_mask": r.attention_mask}
 
 
 def _eval_ppl(model, loader, device) -> float:
