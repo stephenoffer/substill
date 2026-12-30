@@ -294,8 +294,9 @@ def stiefel_param_groups(
 ) -> list[dict]:
     """Build param-groups for FSD: Stiefel for tagged params, AdamW for the rest.
 
-    Looks for any module whose ``__class__.is_stiefel_q`` (RRNorm) or attribute
-    ``stiefel_parameters()`` returns parameters; those go into the Stiefel group.
+    Every module with a callable ``stiefel_parameters()`` (RRNorm's ``Q``, the factored
+    linears' bases) puts the trainable parameters it returns into the Stiefel group; an
+    exception it raises propagates. Every other trainable parameter goes to the AdamW group.
 
     Parameters
     ----------
@@ -310,12 +311,8 @@ def stiefel_param_groups(
     seen: set[int] = set()
 
     for mod in model.modules():
-        if hasattr(mod, "stiefel_parameters"):
-            try:
-                sp = list(mod.stiefel_parameters())
-            except Exception:
-                sp = []
-            for p in sp:
+        if callable(getattr(mod, "stiefel_parameters", None)):
+            for p in mod.stiefel_parameters():
                 if id(p) not in seen and p.requires_grad:
                     stiefel_params.append(p)
                     seen.add(id(p))

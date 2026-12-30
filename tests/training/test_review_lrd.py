@@ -91,6 +91,15 @@ def test_a_centering_norm_without_a_bias_is_refused():
         LRDConfig.for_ratio(teacher, 0.5)
 
 
+def test_write_back_without_a_free_residual_is_a_clear_error():
+    """It raised AttributeError on the missing D."""
+    teacher = _tiny("Llama")
+    cfg = LRDConfig.for_ratio(teacher, 0.5, steps=0, calib_batches=2, device="cpu", free_core=False)
+    lrd = LearnedRestriction(teacher, cfg).prepare(_data())
+    with pytest.raises(ValueError, match="free=True"):
+        lrd.restricted.write_back(lrd.fold())
+
+
 @pytest.mark.parametrize(
     ("family", "kw"),
     [

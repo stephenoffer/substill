@@ -5,7 +5,29 @@ from __future__ import annotations
 import pytest
 import torch
 
-from substill.training.stiefel_optim import _cayley_step, _project_tangent
+from substill.training.stiefel_optim import _cayley_step, _project_tangent, stiefel_param_groups
+
+
+class _Broken(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.U = torch.nn.Parameter(torch.eye(4))
+
+    def stiefel_parameters(self):
+        raise RuntimeError("cannot list the bases")
+
+
+def test_stiefel_param_groups_lets_an_error_in_stiefel_parameters_propagate():
+    """It was swallowed, and the module's bases silently trained under AdamW, off the manifold."""
+    with pytest.raises(RuntimeError, match="cannot list the bases"):
+        stiefel_param_groups(_Broken(), base_lr=1e-3)
+
+
+def test_stiefel_param_groups_ignores_a_non_callable_attribute_of_that_name():
+    m = torch.nn.Linear(3, 3)
+    m.stiefel_parameters = None
+    (group,) = stiefel_param_groups(m, base_lr=1e-3)
+    assert not group["stiefel"] and len(group["params"]) == 2
 
 
 @pytest.mark.parametrize(("n", "k"), [(64, 16), (16, 16)])

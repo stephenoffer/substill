@@ -841,6 +841,8 @@ class RestrictedLlama(nn.Module):
         Writes the restriction directly into the student's tensors -- no fresh model is
         allocated, so a refresh costs one restricted forward/backward, not a rebuild.
         """
+        if not self.free:
+            raise ValueError("write_back needs free=True (the residual D)")
         base = self._restriction(detach=True)
         sp = dict(student.model.named_parameters())
         for n, dw in self.D.items():
