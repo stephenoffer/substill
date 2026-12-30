@@ -504,11 +504,12 @@ def llama_absorb_targets(teacher, student, profile):
     grouped-query group size, each student head is a whole teacher head: q/k/v keep the
     leading head rows and o_proj the matching columns, one head map for all four, as
     `absorb_llama` does. That keeps each query paired with its own key/value head and the
-    rotary layout intact. The student built by `_build_llama` is then exactly the teacher
-    when, in addition, the residual stream is kept whole (``hidden_size`` equal to the
-    teacher's, so the residual basis is the identity), every FFN unit is kept
-    (``intermediate_size`` equal to the teacher's) and every head is kept; `_build_llama`
-    also copies Qwen3's per-head ``q_norm``/``k_norm`` then. Otherwise heads are shattered
+    rotary layout intact. The student built by `_build_llama` then computes the teacher's
+    function (up to floating point) when, in addition, the residual stream is kept whole
+    (``hidden_size`` equal to the teacher's, so the residual basis is the identity), every
+    FFN unit is kept (``intermediate_size`` equal to the teacher's) and every head is kept;
+    `_build_llama` also copies Qwen3's per-head ``q_norm``/``k_norm`` then, and the tied or
+    untied head of the teacher's config. Otherwise heads are shattered
     and the attention bases are the legacy approximation: q's output and o's input keep
     their leading coordinates, and so do k's and v's when both models' kv width equals
     their residual width; otherwise k and v take their profiled PCA bases. The attention
@@ -599,12 +600,11 @@ def build_student(
     :meth:`substill.FSDPipeline.fold_for_inference` returns is keyed by module name and is
     not a rank map for this function.
 
-    ``preserve_head_dim`` (default ``True``): size the student's ``hidden_size`` to a
-    multiple of the teacher's head_dim and drop whole heads, rather than keeping the
-    teacher's head count and shrinking head_dim. Absorbed init truncates the residual
-    stream to its first ``hidden_size`` coordinates, and heads live contiguously along
-    that axis, so this makes each surviving student head an intact teacher head. Worth
-    ~7% final PPL at matched parameters; see
+    ``preserve_head_dim`` (default ``True``): keep the teacher's head_dim and drop whole
+    heads (on a grouped-query teacher, whole groups), rather than keeping the teacher's head
+    count and shrinking head_dim; ``hidden_size`` is rounded to a multiple of the head_dim.
+    Absorbed init then copies the teacher's leading heads whole. Worth ~7% final PPL at
+    matched parameters on GPT-2; see
     :func:`substill.compression.width_pruner.profile_to_student_config`.
     """
     template = _resolve_template(teacher, template)
