@@ -1,15 +1,15 @@
 """Learned Restriction Distillation (LRD) on a tiny Llama, end to end, on CPU.
 
 Builds a small Llama teacher from scratch (no download), then distils it into a
-half-width student whose every weight is an exact restriction ``V^T W_T V`` of the
-teacher, with the residual-stream projection ``V`` trained on the Stiefel manifold
-against the KD loss. The student folds to a plain ``LlamaForCausalLM`` with zero
-inference overhead.
+half-width student that starts as a restriction of the teacher: weights reading the residual
+stream see it through ``V`` (a square one becomes ``V^T W_T V``), with ``V`` trained on the
+Stiefel manifold against the KD loss, plus a free residual ``D`` on every weight. The student
+folds to a plain ``LlamaForCausalLM`` with zero inference overhead.
 
-This is the verified method (docs/learned_restriction.md); on Llama-160M it beats the same
-student with a frozen SVD basis by 2.7% PPL with both tuned, and beats prune-then-distill on
-every seed (docs/capacity_audit.md). Here we just confirm the machinery runs and that the
-folded student reproduces the trained restriction.
+This is the verified method (docs/learned_restriction.md). On Llama-160M, training ``V`` gives
+2.35% lower perplexity than the same run with ``V`` frozen, and LRD beats prune-then-distill
+on every seed (docs/benchmarks.md). Here we just confirm the machinery runs and that the
+folded student reproduces the trained module.
 
 Run:
     python examples/learned_restriction.py

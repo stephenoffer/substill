@@ -55,8 +55,9 @@ episodes, and it responds 25.5% faster on a CPU.
 ```
 
 **A better small LLM from the same training.** Llama-160M shrunk 3×: substill beats the usual
-prune-then-distill approach on every run at equal training steps, and beats the subspace choices
-of SVD-based compression methods, each rebuilt in the same pipeline. See
+prune-then-distill approach on every run at equal training steps. And learning which subspace
+to keep beats keeping a fixed one, as fixed-formula methods like SliceGPT do: with everything
+else the same, 2.4% lower perplexity in all three runs. See
 [how substill compares](comparison.md) with eleven other methods.
 
 ```{image} assets/results_llm.png
@@ -69,14 +70,14 @@ of SVD-based compression methods, each rebuilt in the same pipeline. See
 :alt: Llama-160M shrunk to 53M: perplexity 83.2 for substill against 86.5 for prune-then-distill after 2,048 steps, and 61.1 against 63.6 after 8,192 steps, three runs each
 ```
 
-```{image} assets/results_svd.png
+```{image} assets/results_v.png
 :class: only-light
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
 
-```{image} assets/results_svd-dark.png
+```{image} assets/results_v-dark.png
 :class: only-dark
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
 
 **How much of a popular model is junk?** We measured 23 popular open models. Delete a third of

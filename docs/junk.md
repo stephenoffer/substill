@@ -282,6 +282,10 @@ magnitude pruning keeps it anyway. When it zeroes weights it moves their error o
 the row through the inverse Gram matrix (the Optimal Brain Surgeon correction, applied in
 SparseGPT's column order), and it picks them with that correction in view, by
 `W_ij² / [A⁻¹]_jj`, with `A = E[x xᵀ]`, which equals the energy when inputs are uncorrelated.
+In detail, as in SparseGPT: `A` is damped by 1% of its mean diagonal, the inverse diagonal is
+the sequential one from a Cholesky factor, and the correction is applied block by block; unlike
+SparseGPT, every row loses the same number of weights in each 128-column block (the
+[guide](guide.md#single-weights-any-linear-layer) has the details).
 The "score alone" column below ranks by the energy with no correction. Every linear layer in
 the decoder is pruned, layer by layer, each from the inputs that the already-pruned layers before it produce, on the same 128 × 2,048 C4
 calibration tokens. Embeddings and the output head are left dense, so a sparsity of 50% removes
@@ -333,7 +337,10 @@ Then we took a third of Llama-3.2-1B away seven ways and distilled each one iden
 Cutting where the analysis finds junk decides how much training wins back. Single weights
 start at 91% and end at 95.9%, 28 points above the usual MLP-width cut at the same size and
 budget. The zeroed weights stay zero through training (402,915,328 before and after). Each row
-is one run.
+is one run. The MLP-units row and the 33% Llama-3.2-1B row of the distillation table above
+(69%, perplexity 17.9) have the same model, cut size, training settings and evaluation, but
+are separate runs from different drivers (`llm_recover.py` here, `recover.py` there). The
+two-point gap between them is the difference between those two runs.
 
 ## Robot policies
 

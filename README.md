@@ -123,12 +123,12 @@ Every run, control and caveat, including what random deletion does to the same m
 Shrink Llama-160M 3× and train both ways on the same data for the same number of steps. Substill ends with lower perplexity than prune-then-distill in all six runs.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/results_svd-dark.png">
-  <img src="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/results_svd.png" width="900"
-       alt="Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/results_v-dark.png">
+  <img src="https://raw.githubusercontent.com/stephenoffer/substill/main/docs/assets/results_v.png" width="900"
+       alt="Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each">
 </picture>
 
-SVD-based compressors pick what to keep with a fixed formula. We rebuilt three of them inside the same pipeline and trained them the same way. They tie with each other, and learning what to keep beats all three.
+Methods like SliceGPT pick the subspace to keep once, with a fixed formula. Substill learns it during training. Run the same training both ways, with the subspace fixed at its starting point or learned, and learning it gives 2.4% lower perplexity in all three runs, in the same time. Each arm's learning rate was chosen on held-out text.
 
 ### Any network, one call
 
@@ -153,7 +153,7 @@ To remove more from a language model, `prune_while_distilling` gives each matrix
 |---|---|---|
 | Minitron | Prune, then distill | **Lower perplexity in every run**: 6 of 6 at equal steps, 9 of 9 at equal GPU time |
 | Magnitude pruning | Zero the smallest weights | **Better on all 14 LLMs** with half the weights zeroed and no training |
-| SliceGPT, ASVD, SVD-LLM, AIR | Keep directions picked by a fixed formula | **5% lower perplexity** than every formula in all six runs at the original settings; 2.7% against a frozen basis at today's defaults |
+| SliceGPT, AIR | Keep the directions a fixed formula picks | **2.4% lower perplexity** than the same training with the subspace fixed, in 3 of 3 runs at equal time; 5% lower than PCA and AIR-style subspaces trained with plain distillation, in 6 of 6 runs at earlier settings |
 | Sheared LLaMA, LLM-Pruner | Prune heads, neurons or layers, then retrain | Learns which directions to keep while it trains |
 | MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model from the big one's weights, and can train with MiniLLM's or DistiLLM's divergence |
 
@@ -177,7 +177,7 @@ Then train the smaller model to copy the original. `shrink_mlps` handles gated a
 
 ## How it works
 
-The small model is the big one restricted to a subspace: every weight becomes `Vᵀ W V`, the teacher's own matrix seen through fewer coordinates. SVD-based methods choose `V` once, with a fixed rule. Substill trains `V` against the distillation loss through the whole network, along with a free correction to each weight. We call this Learned Restriction Distillation (LRD).
+The small model is the big one restricted to a subspace of its residual stream: weights that read the stream get `V` on their input side and weights that write to it get `Vᵀ` on their output side, so a square one becomes `Vᵀ W V`, the teacher's own matrix seen through fewer coordinates. Attention heads and MLP units are kept or dropped whole. Fixed-formula methods such as SliceGPT choose `V` once. Substill trains `V` against the distillation loss through the whole network, along with a free correction to each weight. We call this Learned Restriction Distillation (LRD).
 
 | Read | For |
 |---|---|

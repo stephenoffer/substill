@@ -461,28 +461,30 @@ def arms(path):
 
 
 def svd(path):
-    """Perplexity after identical distillation from four subspaces."""
-    fig, ax = plt.subplots(figsize=(3.25, 1.45))
-    fig.subplots_adjust(left=0.36, right=0.97, top=0.97, bottom=0.27)
+    """Test perplexity per seed: LRD with V trained against the same run with V frozen."""
+    by_seed = mf.V_RESULTS["result"]["by_seed"]
+    fig, ax = plt.subplots(figsize=(3.25, 1.2))
+    fig.subplots_adjust(left=0.36, right=0.97, top=0.95, bottom=0.33)
     grid(ax, "x")
-    y = np.arange(len(mf.SVD_METHODS))[::-1]
-    for yi, (_, mean, sd, _) in zip(y, mf.SVD_METHODS, strict=True):
-        color = C["blue"] if yi == 0 else C["ink2"]
-        ax.plot([mean - sd, mean + sd], [yi, yi], color=color, lw=1.2, solid_capstyle="round")
-        ax.scatter([mean], [yi], s=18, color=color, zorder=3)
+    rows = [
+        ("$V$ frozen", "frozen_basis_ppl", C["ink2"]),
+        ("$V$ trained (LRD)", "lrd_ppl", C["blue"]),
+    ]
+    for yi, (_, field, color) in zip((1, 0), rows, strict=True):
+        ppl = [r[field] for r in by_seed]
+        ax.scatter(ppl, [yi] * len(ppl), s=16, color=color, zorder=3)
         ax.text(
-            mean + sd + 0.2,
+            max(ppl) + 0.25,
             yi,
-            f"{mean:.2f}",
+            f"{np.mean(ppl):.2f}",
             va="center",
             fontsize=7,
             weight="bold" if yi == 0 else "normal",
         )
-    labels = ["Activation SVD", "AIR", "SVD-LLM", "LRD (learned)"]
-    ax.set(yticks=y, ylim=(-0.6, len(y) - 0.4), xlim=(69.5, 77.5))
-    ax.set_yticklabels(labels)
+    ax.set(yticks=[1, 0], ylim=(-0.6, 1.6), xlim=(68.6, 74.2))
+    ax.set_yticklabels([r[0] for r in rows])
     ax.get_yticklabels()[-1].set_weight("bold")
-    ax.set_xlabel("WikiText-2 perplexity (lower is better)")
+    ax.set_xlabel("WikiText-2 test perplexity, one point per seed")
     fig.savefig(path)
     plt.close(fig)
 

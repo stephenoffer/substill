@@ -3,8 +3,11 @@
 Every number here is multi-seed (mean ± standard deviation). Unless a section says
 otherwise, the arms are compared at matched steps on identical data. The scripts behind them:
 
-- the corrected n=6 headline and the corrected SVD-method chart:
-  `scripts/analysis/lrd_validate.py`, with the statistics from `scripts/analysis/lrd_stats.py`;
+- the headline, training `V` against freezing it at today's defaults:
+  `scripts/capacity/permanence.py` part i, results in
+  `docs/results/lrd_v_vs_frozen_2026-12-29.json`;
+- the earlier n=6 comparison against fixed-rule bases: `scripts/analysis/lrd_validate.py`,
+  with the statistics from `scripts/analysis/lrd_stats.py`;
 - the prune-then-distill chart: `scripts/capacity/permanence.py`
   ([capacity audit, section 5](capacity_audit.md));
 - the pre-audit tables (pooled covariance, including the scale and compression-ratio tables):
@@ -25,33 +28,58 @@ The full study, with every control and ablation, is the
 > pre-audit note below. The audit also withdraws one false theoretical claim and restates the
 > statistics for the small `n` they actually have.
 
-Perplexity (PPL) is on WikiText-2, where **lower is better**. "Best prior" means the
-strongest frozen-basis baseline. On the corrected covariance, the frozen bases behind the
-2026 SVD-compression methods listed below tie with each other (activation SVD 74.96, AIR
-75.00, SVD-LLM 74.97), so the comparison does not depend on which one stands in.
+Perplexity (PPL) is on WikiText-2, where **lower is better**. On the corrected covariance,
+the two fixed rules for choosing the residual basis that we rebuilt, activation PCA and an
+AIR-style influence-weighted PCA, tie with each other (74.96 and 75.00), so the comparison
+does not depend on which one stands in. A third arm labelled "whitened SVD" in earlier
+versions of these pages turned out to compute the PCA subspace, so it is not a separate
+rule.
 
 ## The controlled result
 
-On `JackFram/llama-160m` compressed 3.07×, training the projection `V` beats freezing it,
-with everything else held identical: student geometry, FFN selection, whole heads, data
-order, seed and optimizer. All arms run 2000 steps, n=6.
+On `JackFram/llama-160m` compressed 3.07× (a 52.9M student), LRD trains the projection `V`.
+The control is the same run with `V` frozen at its starting PCA basis (`v_lr=1e-12`): same
+student geometry, FFN selection, whole heads, data order, seed, losses, optimizer and
+schedule, so the two differ only in whether `V` turns. Both run at today's defaults
+(`v_every=4`) for 2,000 steps of 4 × 128 tokens, three seeds. Each arm took the learning rate
+in {1e-3, 3e-4, 1e-4} with the lowest perplexity on held-out validation rows (both chose 3e-4),
+and is reported on separate test rows. The rule was fixed before the runs.
 
-**On the corrected restriction map** (post-audit — this is the number to quote):
+| arm | test PPL (3 seeds) |
+|---|---:|
+| `V` frozen | 71.89 (70.72 / 72.59 / 72.38) |
+| **`V` trained (LRD)** | **70.20** (69.21 / 70.48 / 70.93) |
+
+**2.35% lower perplexity**, 95% interval [2.04, 2.66] (paired bootstrap over test rows,
+averaged over seeds). LRD wins on every seed (171–195 of 256 rows each), and the two arms take
+the same wall time (about 157 s per run on an L4). The margin was 1.3–2.3% at 1e-3 and
+4.2–5.7% at 1e-4, where both arms are worse.
+
+```{image} assets/results_v.png
+:class: only-light
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
+```
+
+```{image} assets/results_v-dark.png
+:class: only-dark
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
+```
+
+### Against fixed-rule bases trained with plain distillation
+
+An earlier comparison (n=6, LRD's old learning rate 1e-3) set LRD's full recipe against
+frozen bases chosen by fixed rules and then distilled with plain forward KL:
 
 | arm | what trains | final PPL (n=6) |
 |---|---|---:|
-| `pca` — activation SVD | weights, frozen basis | 74.96 ± 1.13 |
-| `gn` — AIR (**strongest** frozen principle) | weights, frozen basis | 75.00 ± 1.07 |
+| `pca`, activation PCA | weights, frozen basis | 74.96 ± 1.13 |
+| `gn`, AIR-style influence-weighted PCA | weights, frozen basis | 75.00 ± 1.07 |
 | **`substill` / LRD** | weights `D` **+ `V` trained** | **71.25 ± 1.12** |
 
-**−3.75 PPL (−5.0%)** against the strongest frozen basis, 95% CI [−5.16, −2.34] (Welch, dof 10),
-**p < 0.001**, and all six LRD seeds beat all six baseline seeds.
-
-> **Update, December 2026: learning rate.** Both arms above ran at LRD's old default learning
-> rate, 1e-3, which was too high. A sweep on a different held-out slice (3 seeds, same student
-> and step budget) found 3e-4 best for both arms: LRD 70.1, frozen basis 72.1, a margin of
-> 2.7% [2.4, 3.1]. LRD's default is now 3e-4. The table above has not been rerun at the new
-> rate. Details: [capacity audit, section 5](capacity_audit.md).
+**−3.75 PPL (−5.0%)** against `gn`, 95% CI [−5.16, −2.34] (Welch, dof 10), and all six LRD
+seeds beat all six baseline seeds. This compares whole recipes: the frozen arms trained with
+plain KD and AdamW, while LRD also used its consistency loss and its Stiefel optimizer, so
+the 5.0% does not isolate training `V`. The controlled result above does.
 
 Against a different baseline, prune-then-distill (energy-selected channels, then KD), at the
 same student size and data and at matched updates and tokens, LRD (at lr 2e-4) wins on every
@@ -102,7 +130,7 @@ was −0.5% and each run took 0.86× the time. Reproduce with part `h`
 before 0.5.0 used `v_every=1`; set it to reproduce them.
 
 **Pre-audit numbers, for the record** (pooled covariance, before the initialization fixes;
-superseded by the corrected n=6 result above):
+superseded by the corrected results above):
 
 | arm | what trains | final PPL |
 |---|---|---:|
@@ -110,12 +138,13 @@ superseded by the corrected n=6 result above):
 | `pca_reparam` (control) | weights `D`, **`V` frozen** | 81.25 ± 1.06 |
 | LRD | weights `D` **+ `V` trained** | **75.45 ± 0.79** |
 
-These reported a −6.8% margin. The audit found **two** bugs in the initialization that both arms
-share: a mis-scaled RMS gain (39% too large at layer 0), and a residual covariance dominated by
-the highest-norm deep layers. Correcting them improves the **baseline** by 5.9 PPL and LRD by
-only 2.5, because a trained projection can compensate for a bad start and a frozen basis cannot.
-Roughly half the published margin was measured against a handicapped baseline. See
-[§10–§11](learned_restriction.md).
+These reported a −6.8% margin (5.49 PPL against `pca`). The audit found **two** bugs in the
+initialization that both arms share: a mis-scaled RMS gain (39% too large at layer 0), and a
+residual covariance dominated by the highest-norm deep layers. Correcting them improves the
+`pca` baseline by 6.0 PPL (80.94 → 74.96) and LRD by 4.2 (75.45 → 71.25), because a trained
+projection can compensate for a bad start and a frozen basis cannot. The margin shrinks from
+5.49 to 3.71 PPL, so about a third of the published margin was measured against a handicapped
+baseline. See [§10–§11](learned_restriction.md).
 
 In this pre-audit run, `pca_reparam` is the control: it runs LRD's exact code path with the
 Stiefel learning rate set to zero, and it reproduces the PCA baseline, so turning on the `V`
@@ -135,13 +164,14 @@ frozen basis, not prune-then-distill.
 
 Repeated on larger Sheared-LLaMA teachers (RMSNorm, untied embeddings):
 
-| teacher | d | compression | best prior | **substill (LRD)** | gain | n |
+| teacher | d | compression | frozen basis | **substill (LRD)** | gain | n |
 |---|---:|---:|---:|---:|---:|---:|
 | Llama-160M | 768 | 3.07× | 75.00 ± 1.07 | **71.25 ± 1.12** | **−5.0%** | 6 |
 | Sheared-LLaMA-1.3B | 2048 | 3.64× | 366.70 ± 0.75 | **341.99 ± 7.15** | **−6.7%** | 2 |
 | Sheared-LLaMA-2.7B | 2560 | 9.8× | 635.57 ± 112.87 | **528.66 ± 36.06** | **−16.8%** | 3 |
 
-Only the 160M row is post-audit. The 1.3B and 2.7B rows are pre-audit (pooled covariance)
+The 160M row is the n=6 comparison above (frozen AIR-style `gn` basis with plain KD, LRD's
+old learning rate); it is the only post-audit row. The 1.3B and 2.7B rows are pre-audit (pooled covariance)
 and were once read as "the win grows with scale". **That claim is withdrawn**
 ([§11g](learned_restriction.md)): the 2.7B baseline's sd (±113) exceeds the row's claimed
 effect, and the corrected 1.3B re-measurement (n=4) gives −7.9% with p = 0.35. The 2.7B
@@ -151,7 +181,7 @@ training `V` stabilizes runs at that scale.
 ## Compression ratio (pre-audit)
 
 > Every row here is pre-audit (pooled covariance, before the initialization fixes). At
-> 3.07× it is superseded by the corrected n=6 result above (75.00 against 71.25, −5.0%).
+> 3.07× it is superseded by the corrected n=6 comparison above (75.00 against 71.25, −5.0%).
 > The two tighter ratios have not been re-measured on the corrected map.
 
 Same `llama-160m` teacher, student width swept down, matched steps:
@@ -171,29 +201,20 @@ Surveying the recent methods (AIR, LASER, Swift-SVD, SVD-LLM v2, IO-SVD, SigmaSc
 COMPOT, SAES-SVD), every one picks its subspace by a *frozen surrogate* (activation,
 influence, reconstruction), and not one of them distills through the network.
 
-On the corrected covariance (n=6; [§11b](learned_restriction.md)), all the frozen principles
-tie and LRD beats every one:
+On the corrected covariance (n=6; [§11b](learned_restriction.md)), the two fixed rules we
+rebuilt tie (activation PCA 74.96, AIR-style 75.00), and training `V` beats freezing it in the
+controlled comparison at the top of this page.
 
-```{image} assets/results_svd.png
-:class: only-light
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
-```
+On the earlier, pooled covariance (pre-audit), reproducing each principle as the frozen basis
+and distilling identically (llama-160m, 3.07×, n=3), LRD beat the best of them, the AIR-style
+basis at 79.98 PPL, by 5.7%. In that contest the `grassmann` basis, which had the lowest
+logit error of the frozen bases (0.0130), finished worst on perplexity (81.56): the proxy
+these methods optimize did not predict distilled quality.
 
-```{image} assets/results_svd-dark.png
-:class: only-dark
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
-```
-
-On the earlier, pooled covariance, the same contest read as follows. Reproducing each principle as the frozen basis and distilling identically (llama-160m,
-3.07×, n=3), LRD beats the **best** of them, AIR's activation+influence basis at 79.98
-PPL, by **5.7% (≈5σ)**.
-
-One detail is worth dwelling on: the surrogate that *minimizes* logit error lands
-near-worst on final PPL. The proxy these methods climb does not predict distilled quality.
-That is the whole argument for training the basis instead of choosing it.
-
-Rank-allocation methods (UniRank, ARA, LLRC) sit on an orthogonal axis that `substill`'s
-differentiable-rank option composes with rather than competes against.
+Rank-allocation methods (UniRank, ARA, LLRC) sit on an orthogonal axis: they choose how many
+directions each layer keeps. LRD uses one width ratio for every layer. The older
+`FSDPipeline` has a differentiable-rank option (`use_diff_rank`) of that kind; it has not
+been combined with LRD.
 
 ## How much of a popular model is junk?
 

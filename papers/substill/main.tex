@@ -128,9 +128,12 @@ claim is that \emph{the granularity of the cut decides the quality of the compre
 a single calibration pass finds the right one}. Our contributions are:
 
 \begin{enumerate}[leftmargin=12pt]
-  \item Substill, which scores five granularities with one statistic, refits after each cut,
-  sets a share for each weight matrix from the loss, cuts the rest during distillation, and
-  runs in one call on any network built from standard layers (\cref{sec:substill}).
+  \item Substill, which scores parts at five granularities from calibration data, refits
+  after each cut, sets a share for each weight matrix from the loss, and cuts the rest during
+  distillation; the single-weight recipe runs in one call on any network built from standard
+  layers (\cref{sec:substill}).
+  \item Evidence that learning the subspace beats fixing it: LRD against the same training
+  with its subspace frozen, everything else equal (\cref{sec:llm}).
   \item A study of two robot policies: SmolVLA made smaller and faster on a CPU, and OpenVLA-7B
   zeroed in part with no added action error (\cref{sec:robots}).
   \item A measurement of redundancy at every granularity in fourteen language models and seven
@@ -195,7 +198,7 @@ a single calibration pass finds the right one}. Our contributions are:
 \small
 \begin{algorithmic}[1]
 \Require teacher $T$, calibration inputs $X$, target share $t$, optional loss $L$
-\State $S \gets$ copy of $T$ (optionally minus unused vocabulary)
+\State $S \gets$ copy of $T$
 \State $t_m \gets$ share of matrix $m$ from $L$ (\cref{eq:saliency}), or $t$ \Comment{budget}
 \For{each block $\ell$ of $S$, first to last}
   \State run $X$; record $A=\mathbb{E}[xx^\top]$ per matrix \Comment{measure}
@@ -219,18 +222,23 @@ data runs through the model. The diagonal entry $A_{jj}$ measures how strongly i
 active, so the energy written through weight $W_{ij}$ is $A_{jj}W_{ij}^2$: the squared weight,
 scaled by the signal on its input. When weights are refitted after the cut, the cost of removing
 $W_{ij}$ is instead its Optimal Brain Surgeon saliency $W_{ij}^2/[A^{-1}]_{jj}$, which reduces to
-$A_{jj}W_{ij}^2$ when inputs are uncorrelated; single weights are chosen by it.
+$A_{jj}W_{ij}^2$ when inputs are uncorrelated; single weights are chosen by it. As in SparseGPT,
+$A$ is damped by a fixed fraction of its mean diagonal and the inverse diagonal is the sequential
+one read off a Cholesky factor, so after the first column it depends on column order.
 
-\paragraph{Scoring at every granularity.} The same statistic scores each kind of part
-(\cref{tab:granularity}). An MLP unit is scored by the energy it writes through the
+\paragraph{Scoring at every granularity.} The Gram matrix scores units, heads and single
+weights (\cref{tab:granularity}). An MLP unit is scored by the energy it writes through the
 down-projection, and an attention head by the energy summed over its columns of the output
-projection; heads are removed in equal numbers from every key-value group. A layer is scored by
-how much it changes the residual stream~\citep{men2024shortgpt}. Vocabulary rows are removed
-for tokens absent from a large sample of deployment text, which are never read or predicted.
+projection; heads are removed in equal numbers from every key-value group. Two parts need other
+measurements: a layer is scored by how much it changes the residual stream~\citep{men2024shortgpt},
+and vocabulary rows are removed for tokens absent from a large sample of deployment text, which
+are never read or predicted. The library's one-call API cuts single weights; the head, layer and
+vocabulary cuts of the survey are in its scripts.
 
 \begin{table}[t]
   \centering
-  \caption{What substill scores, all from one calibration statistic per layer.}
+  \caption{What substill scores. Units, heads and single weights use the input Gram matrix $A$;
+  layers and vocabulary rows use the measurements shown.}
   \label{tab:granularity}
   \small
   \setlength{\tabcolsep}{3pt}
@@ -249,18 +257,19 @@ for tokens absent from a large sample of deployment text, which are never read o
 
 \paragraph{Pruning and refitting.} Removing a part also removes its contribution to the layer's
 output. Substill therefore replaces the remaining weights with the least-squares fit that best
-reproduces the full output from the kept inputs $S$:
+reproduces the full output from the kept inputs $\mathcal{K}$:
 \begin{gather}
-  W' = \arg\min_{W'}\; \mathbb{E}\,\lVert W' x_S - W x \rVert^2
-       + \lambda \lVert W' - W_{:,S} \rVert^2, \nonumber\\
-  W'^{\top} = (A_{SS} + \lambda I)^{-1} (A_{S:} W^\top + \lambda W_{:,S}^\top),
+  W' = \arg\min_{W'}\; \mathbb{E}\,\lVert W' x_{\mathcal{K}} - W x \rVert^2
+       + \lambda \lVert W' - W_{:,\mathcal{K}} \rVert^2, \nonumber\\
+  W'^{\top} = (A_{\mathcal{K}\mathcal{K}} + \lambda I)^{-1} (A_{\mathcal{K}:} W^\top + \lambda W_{:,\mathcal{K}}^\top),
   \label{eq:refit}
 \end{gather}
-with a small ridge $\lambda$, a fixed fraction of the mean diagonal of $A_{SS}$. A kept input that
+with a small ridge $\lambda$, a fixed fraction of the mean diagonal of $A_{\mathcal{K}\mathcal{K}}$. A kept input that
 is correlated with a removed one absorbs its contribution. For single weights, zeroing $W_{ij}$
 transfers its error to the rest of row $i$ through $A^{-1}$, the Optimal Brain Surgeon
 correction~\citep{hassibi1993obs}, applied one block of columns at a time as in
-SparseGPT~\citep{frantar2023sparsegpt}. When the inputs satisfy a linear constraint, as the
+SparseGPT~\citep{frantar2023sparsegpt}; this approximates the least-squares refit on the final
+mask rather than solving it. When the inputs satisfy a linear constraint, as the
 output of a LayerNorm without bias does, $A$ is singular and the column-by-column correction can
 end worse than no correction; each row therefore keeps whichever of the refitted row and the
 uncorrected cut scores lower on the damped objective of \cref{eq:refit}. Blocks are pruned in
@@ -272,23 +281,27 @@ what it writes alone, so it can keep two units that write the same direction, an
 cannot restore a direction no kept unit carries. For vision models and robot policies, substill
 can instead rank each unit by the error its deletion leaves while every other unit is refitted
 to compensate. That is the Optimal Brain Surgeon cost of a whole input column,
-$\lVert W_{:,j}\rVert^2 / [K^{-1}]_{jj}$ with $K = A + \lambda\,\mathrm{diag}(A)$. Units are
+$\lVert W_{:,j}\rVert^2 / [K^{-1}]_{jj}$ with $K = A + \mu\,\mathrm{diag}(A)$. Units are
 dropped in 64 blocks, every remaining cost updated after each, so two units that back each other
-up are not dropped together. It then tries exact exchanges of one kept unit for one removed
-unit, each scored through a Schur complement and kept only when the refitted objective falls,
-for up to three rounds. Language models keep the energy score.
+up are not dropped together. It then proposes batches of disjoint exchanges of one kept unit for
+one removed unit, each scored through a Schur complement, and keeps a batch when the refitted
+objective falls, halving it otherwise, for up to three rounds; exchanges within an accepted
+batch are not checked one by one. Language models keep the energy score.
 
 \paragraph{A share for each matrix.} Matrices differ in how much the loss depends on them. Given
 a loss, substill records the squared loss gradient at every output of every matrix over a few
 backward passes of the original model, $s_i = \mathbb{E}[(\partial L/\partial y_i)^2]$, and
-estimates what zeroing each weight alone would cost~\citep{molchanov2019importance}:
+ranks weights by an estimate of what zeroing each alone would cost~\citep{molchanov2019importance};
+because $L$ is a mean over positions, the estimate is scaled by a constant, so only the ranking
+is used:
 \begin{equation}
   \Delta L_{ij} \approx \tfrac{1}{2}\, s_i\, A_{jj}\, W_{ij}^2 .
   \label{eq:saliency}
 \end{equation}
 One threshold on $\Delta L$ across the whole model sets each matrix's share $t_m$, the fraction
 of its weights below the threshold, kept within a fixed spread of the overall target and chosen
-so that the shares add up to the target exactly. The allocation reads one matrix's saliencies at
+so that the planned shares add up to the target exactly; the realized share differs by the
+rounding of each row's count. The allocation reads one matrix's saliencies at
 a time and never holds more than that.
 
 \paragraph{Cutting while distilling.} A large cut made at once leaves little for distillation to
@@ -333,7 +346,8 @@ report = substill.prune(model, calib, 0.5)
 # or, from the unpruned model:
 out = substill.prune_while_distilling(
     model, calib, train, 0.7, steps=3000,
-    lr=1e-5, loss=lambda m, b: m(**b).loss)
+    lr=1e-5, loss=lambda m, b:
+        m(**b, labels=b["input_ids"]).loss)
 \end{verbatim}
 \end{minipage}
 \end{center}
@@ -404,8 +418,9 @@ a single evaluation is close to that threshold.
     & 2,000 ImageNetV2 images~\citep{recht2019imagenetv2}
     & Top-1 accuracy on the other 8,000 ImageNetV2 images
     & 4,000 steps on about 100 unlabeled ImageNet-train images per class \\
-    LRD & Llama-160M & WikiText-2 & WikiText-2 perplexity & Shared student shape, data order,
-    seed and optimizer across arms \\
+    LRD & Llama-160M & WikiText-2 & WikiText-2 perplexity & Shared student shape, data order
+    and seed; against a frozen $V$, also the losses, optimizer and schedule, with each arm's
+    learning rate chosen on held-out rows \\
     Any network & \Cref{tab:anynet} & As vision and language models; SST-2: 2,048 training
     sentences~\citep{socher2013sst}; Mamba: 16 sequences
     & As vision and language models; SST-2: accuracy above chance on its 872 validation
@@ -421,8 +436,8 @@ a single evaluation is close to that threshold.
 \subsection{SmolVLA: smaller and faster}
 
 \paragraph{Unused modules.} SmolVLA's action expert reads only the key/value cache of its
-vision-language model, so the language-model head and the last text layer never influence an
-action. Deleting them leaves every sampled action exactly unchanged (\cref{tab:robots}).
+vision-language model, so the language-model head and the last text layer's MLP never
+influence an action. Deleting them leaves every sampled action exactly unchanged (\cref{tab:robots}).
 
 \paragraph{Pruning without training.} With the refit, removing MLP units moves SmolVLA's actions
 only a little, even with half of the policy gone; without the refit, the same cuts move them
@@ -688,10 +703,14 @@ recipe behind Minitron at both step budgets, and every LRD seed outperformed eve
 seed. At equal time on one GPU, LRD won every seed and budget pair, by more as the budget grew
 (\cref{tab:time}).
 
-\paragraph{Fixed subspaces.} The subspaces chosen by activation SVD, SVD-LLM and AIR, rebuilt in
-the same pipeline, perform the same. Learning the subspace improves on all three, and every LRD
-seed beats every AIR seed (\cref{fig:svd}). The margin shrinks, but stays, at a better learning
-rate found on a separate held-out slice.
+\paragraph{Learning the subspace.} Methods such as SliceGPT fix the subspace by formula before
+training. To isolate what learning it is worth, LRD is compared with the same training run with
+$V$ frozen at its starting basis, so the two differ only in whether $V$ turns. Each arm chose its
+learning rate on held-out rows, by a rule fixed before the runs, and both are scored on separate
+test rows. Training $V$ lowers perplexity on every seed, in the same time (\cref{fig:svd}). An
+earlier comparison against fixed activation-PCA and AIR-style subspaces trained with plain
+distillation found LRD further ahead, but it also differed in LRD's consistency loss and
+optimizer.
 
 \begin{table}[t]
   \centering
@@ -717,11 +736,11 @@ rate found on a separate held-out slice.
 \begin{figure}[t]
   \centering
   \includegraphics[width=\columnwidth]{figures/svd.pdf}
-  \caption{\textbf{Three fixed subspace rules tie; the learned subspace improves on all three.}
-  WikiText-2 perplexity after identical distillation of Llama-160M; mean and standard deviation
-  over six seeds (three for SVD-LLM). Against AIR, LRD lowers perplexity by 3.75 (95\% Welch CI
-  [2.34, 5.16]). At a learning rate of $3\times10^{-4}$, chosen on a separate held-out slice,
-  the margin over the fixed basis is 2.7\% (95\% CI [2.4, 3.1], three seeds).}
+  \caption{\textbf{Learning the subspace beats fixing it.} WikiText-2 test perplexity of
+  Llama-160M shrunk threefold after 2,000 steps: LRD against the same run with $V$ frozen at its
+  starting basis, one point per seed (mean labelled). Both arms chose a learning rate of
+  $3\times10^{-4}$ on held-out rows. Training $V$ lowers perplexity by 2.35\% (95\% CI
+  [2.04, 2.66], paired over test rows) in the same wall time.}
   \label{fig:svd}
 \end{figure}
 
@@ -963,9 +982,10 @@ multiplies.
 
 \paragraph{Relation to Wanda and SparseGPT.} Substill's energy score $A_{jj}W_{ij}^2$ ranks the
 weights in a row exactly as Wanda's $|W_{ij}|\,\lVert x_j\rVert$ does~\citep{sun2024wanda}. With
-the refit, the single-weight step is SparseGPT~\citep{frantar2023sparsegpt}: the same saliency,
-mask selection and update, block by block, with a per-row guard for singular statistics; every
-single-weight result here uses it. No prior method scores every granularity with one statistic,
+the refit, the single-weight step is SparseGPT's~\citep{frantar2023sparsegpt} saliency and
+update, block by block, with two differences: every row loses the same number of weights in each
+block, where SparseGPT thresholds the block across all rows, and a per-row guard handles singular
+statistics; every single-weight result here uses it. No prior method scores every granularity with one statistic,
 compares them on the same model and distills from the one where it is most redundant.
 
 \paragraph{Shares and schedules.} OWL gives each layer of a language model its own sparsity from
@@ -983,7 +1003,8 @@ we studied; substill measures every granularity first and keeps a plain, static 
 
 \paragraph{Subspaces and distillation.} SliceGPT~\citep{ashkboos2024slicegpt},
 ASVD~\citep{yuan2023asvd}, SVD-LLM~\citep{wang2025svdllm} and AIR~\citep{harder2026air} choose a
-fixed subspace by formula, whereas LRD learns it. MiniLLM, GKD and
+fixed subspace or factorization by formula, whereas LRD learns its subspace; we rebuilt the
+activation-PCA and AIR-style subspace rules, not the full released systems. MiniLLM, GKD and
 DistiLLM~\citep{gu2024minillm,agarwal2024gkd,ko2024distillm} improve the training objective for
 a student that the user supplies, whereas substill constructs the student.
 

@@ -46,10 +46,10 @@ That smaller, genuinely-used space is the **activation subspace**. The whole str
 to find the subspace the teacher actually uses, and build the student to live in exactly
 that space, instead of compressing blindly channel by channel.
 
-Finding it is not exotic. Run a little representative data through the frozen teacher and
-watch the activations, then compute the directions that carry statistically real signal.
-(The standard tool for this is PCA, plus a noise-floor cutoff so you keep signal and drop
-noise.)
+Finding a starting point is not exotic. Run a little representative data through the frozen
+teacher, watch the activations, and take the directions that carry the most of them (PCA).
+You choose how many to keep with one setting, the width ratio, and the student keeps whole
+attention heads.
 
 ## Idea one: restrict the teacher instead of rebuilding it
 
@@ -59,22 +59,27 @@ activations. Both run into the same wall: the pieces you kept were tuned to work
 the pieces you threw away.
 
 `substill` does something different. It doesn't fit new weights at all. Given a basis `V`
-for the subspace worth keeping, it *restricts* each of the teacher's weight matrices onto
-that subspace:
+for the subspace worth keeping, it *restricts* the teacher's weight matrices onto that
+subspace. A weight that maps the stream to itself becomes
 
 ```
 W_s = Vᵀ W V
 ```
 
-This is not a new matrix fitted to data. It is the teacher's own weight, viewed in fewer
-coordinates. And because every layer is restricted with the *same* `V`, the student's
-layers still compose the way the teacher's did. The teacher's behavior is preserved
-structurally rather than approximated.
+while attention heads and FFN units are kept or dropped whole, not rotated.
+
+This is not a new matrix fitted to data. It is the teacher's own weights, viewed in fewer
+coordinates, and every layer uses the *same* `V`, so all the layers still share one stream.
+The starting student is an approximation of the teacher, not a copy: whatever a layer writes
+outside the kept subspace is lost before the next layer reads it. Training then closes the
+gap.
 
 > **An analogy.** Rather than copying a painting onto a blank canvas, you start from a
 > photograph of the original and touch up the details. You begin most of the way there.
 
-The principle in one line: **restrict the teacher's operator; never refit it.**
+The principle in one line, for this basis: **restrict the teacher's operator; don't refit
+it.** (The pruning tools, which cut individual weights or units, do refit what remains;
+that is a different step.)
 
 ## Idea two: don't guess the subspace, learn it
 
@@ -117,28 +122,29 @@ Against the usual recipe (keep the channels that carry the most energy, then dis
 reaches lower perplexity at the same number of training steps, and every one of its three
 seeds beats every baseline seed.
 
-Recent SVD-based compression methods choose the subspace with a fixed rule. Rebuild each
-rule inside the same pipeline and train identically, and the rules tie with each other while
-learning the subspace beats them all:
+Fixed-formula methods such as SliceGPT choose the subspace once, before training. To measure
+what learning it is worth, run LRD's training twice, once as usual and once with `V` frozen at
+its starting PCA basis. Everything else is the same, and each run picks its learning rate on
+held-out text:
 
-```{image} assets/results_svd.png
+```{image} assets/results_v.png
 :class: only-light
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
 
-```{image} assets/results_svd-dark.png
+```{image} assets/results_v-dark.png
 :class: only-dark
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
 
-The tightest comparison is against LRD's own code with `V` frozen, which reproduces the PCA
-baseline. The only difference between the two is whether `V` may rotate, and with both
-tuned, rotating it is worth 2.7% [2.4, 3.1] of perplexity.
+The only difference between the two is whether `V` may rotate, and rotating it is worth
+2.4% of perplexity (95% interval 2.0–2.7%), in all three runs and in the same time.
 
 An earlier version of this page quoted a 6.8% margin that grew with model size. Neither
 survived. An audit found bugs that hurt the frozen baseline more than LRD, which cut the
 margin to 5.0%, and withdrew the scaling claim because the larger runs were too noisy to show
-a trend. Tuning the learning rate for both sides then brought the margin to 2.7%. The
+a trend. That 5.0% also compared whole recipes: the frozen arms trained without LRD's
+consistency loss and optimizer. The comparison above holds everything but `V` fixed. The
 [benchmarks](benchmarks.md) page has the full tables, along with the controls and the
 commands to reproduce them.
 
@@ -196,14 +202,15 @@ is true of RMSNorm transformer decoders such as Llama and Mistral. It is not tru
 ReLU convolutional network, where only channel *selection* commutes with the
 nonlinearity, not rotation.
 
-So on a ResNet-50, you can still select the teacher's behaviorally important channels and
-absorb its weights into them, and that works: it beats random initialization by around 2
-points of accuracy on CIFAR-10. But you cannot *rotate* the subspace, and sure enough,
-choosing the channels against the distillation loss does no better than plain selection there.
+So on a ResNet-50, you can still keep the teacher's highest-variance channels and absorb
+its weights into them, and that works: it beats random initialization by around 2 points of
+accuracy on CIFAR-10. But you cannot *rotate* the subspace, and choosing the channels against
+the distillation loss does no better than plain selection there; it finishes slightly below
+random initialization.
 
-That is a useful negative. It means the transformer win comes specifically from
-rotating the subspace, not merely from selecting it. The vision arm isolates the mechanism
-by being the case where the mechanism is unavailable.
+Because the rotation has no analogue in a ReLU network, this result doesn't tell us where the
+transformer gain comes from. It only shows that starting from the teacher's channels helps a
+CNN too.
 
 ## What we know, and what we don't
 

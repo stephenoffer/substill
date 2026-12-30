@@ -58,8 +58,8 @@ and the `V0` basis, and builds a trainable
 
 `fit` trains `V` on the Stiefel manifold and, with `free_core=True` (the default and the
 winning arm), a zero-initialized Euclidean residual `D` alongside it. Training starts at
-exactly the absorbed-init student, so `V` is the only coordinate that differs from a plain
-baseline.
+the absorbed-init student, so the same run with `V` frozen (`v_lr` near zero) is the control
+that differs only in whether `V` turns.
 
 `fold` returns a plain model of the teacher's class (a Mistral teacher gives a
 `MistralForCausalLM`) whose weights are `Vᵀ W_T V (+ D)`. It is
@@ -74,7 +74,7 @@ function-identical to the trained module and carries zero inference overhead.
 | `hidden`, `intermediate`, `n_head`, `n_kv` | — | student geometry (use `for_ratio` to derive) |
 | `steps` | `2000` | training steps |
 | `lr` | `3e-4` | AdamW LR for the Euclidean residual `D` (was `1e-3` before 0.5; 3e-4 gives about 10% lower perplexity) |
-| `v_lr` | `0.0` | Stiefel step for `V`, in **radians of subspace rotation per step**; `0` selects the default. Dimensionless, so it needs no per-teacher constant (see `learned_restriction.md` §9c) |
+| `v_lr` | `0.0` | Stiefel step for `V`, in **radians of subspace rotation per update of `V`** (every `v_every` steps), an upper bound on the rotation; `0` selects the default, `0.002·√v_every` (0.004 at `v_every=4`). It transfers between teachers better than a per-width rule but is still a hyperparameter (see `learned_restriction.md` §9c) |
 | `v_every` | `4` | update `V` once every this many steps, caching the student weights in between; every step's gradient still reaches `V`. Runs take 14–23% less time. Was every step before 0.5; `1` reproduces earlier results |
 | `kd` | `"forward_kl"` | KD objective: `forward_kl` / `reverse_kl` / `distillm_skl` / `distillm_srkl` (DistiLLM's skew KL and skew reverse KL); `skew_kl` is `KL(p_s ‖ 0.1·p_t + 0.9·p_s)`, a weak signal bounded by 0.105 nats per token, kept for older results |
 | `basis` | `"pca"` | `V0` initializer: `pca` / `identity` / `gn` |
@@ -180,8 +180,9 @@ The energy ranking scores each unit alone, so it can keep two units that write t
 and the refit cannot bring back a direction no kept unit carries. `exchange_units` instead
 scores each unit by what deleting it costs while the others are free to compensate. It drops
 units in 64 blocks, rescoring the rest after each block so two units that back each other up are
-not dropped together, then tries exact one-for-one swaps and keeps any that lower the refitted
-error. It returns the units and the refitted down-projection together:
+not dropped together. It then proposes up to 64 disjoint one-for-one swaps at a time and keeps
+the batch if the refitted error falls, halving the batch when it doesn't; swaps within an
+accepted batch are not checked one by one. It returns the units and the refitted down-projection together:
 
 ```python
 for m, gram in zip(mlps, rec.gram):
@@ -345,9 +346,14 @@ four does not divide.
 
 Language models use nearly all of their MLP units, but not all of their weights. Each weight
 writes output energy `W_ij² · E[x_j²]`. The default rule zeroes the weights that cost least to
-remove once the rest of the row has absorbed their error through the inverse Gram matrix: it
-scores each by `W_ij² / [A⁻¹]_jj`, with `A = E[x xᵀ]`, which equals the energy when inputs are
-uncorrelated (the Optimal Brain Surgeon correction, in SparseGPT's column order). Prune one
+remove once the rest of the row has absorbed their error through the inverse Gram matrix. It
+scores each by `W_ij² / [A⁻¹]_jj`, with `A = E[x xᵀ]` plus damping of 1% of its mean diagonal,
+which equals the energy when inputs are uncorrelated (the Optimal Brain Surgeon correction).
+As in SparseGPT, the inverse diagonal is the sequential one from a Cholesky factor, so after
+the first column it is `[(A_{j:,j:})⁻¹]_{00}`, which depends on column order, and the
+correction is SparseGPT's block-by-block approximation of the least-squares refit. Unlike
+SparseGPT, which thresholds each 128-column block across all rows, every row loses the same
+number of weights in each block. Prune one
 decoder layer at a time, recording each layer's Grams on
 the outputs of the layers already pruned, then distill with the zeroed weights held at zero.
 

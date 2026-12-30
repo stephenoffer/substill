@@ -11,10 +11,12 @@ number is n=3 seeds, mean ± sd. Reproduce with `scripts/analysis/lrb.py`; the m
 `substill.learned_restriction_distill(teacher, train_loader, config=substill.LRDConfig.for_ratio(teacher, 0.5, steps=2000))`
 returns a folded, zero-overhead model of the teacher's class (see `substill/lrd.py`,
 `examples/learned_restriction.py`). `LRDConfig.for_ratio` sizes the student from a
-compression ratio. The Stiefel step is a **trust region** — `v_lr` is the RMS angle `V` turns
-per step (§9c), so it is a *physical* quantity that transfers between teachers rather than a
-fitted `1/d` rule; the default `0.002` rad/step is the best value at both scales measured. It is
-**not** tuning-free — see §11f, where my first default (0.005) turned out to over-rotate
+compression ratio. The Stiefel step is a **normalized step** (called a trust region below):
+`v_lr` is the RMS angle `V` may turn per update of `V` (§9c), which happens every `v_every`
+steps. It is an upper bound on the rotation (about 0.93 of it with the default free core), so it
+transfers between teachers better than a fitted `1/d` rule. The default is `0.002·√v_every`:
+0.002 rad per update at `v_every=1`, the best value at both scales measured, and 0.004 at the
+current default `v_every=4`. It is **not** tuning-free — see §11f, where my first default (0.005) turned out to over-rotate
 catastrophically at 1.3B. The width-dependent rule `min(1e-3, 0.77/d)` that this document used to
 prescribe (§5) is retained only behind `v_trust_region=False`, to reproduce the published ambient
 numbers.
@@ -29,7 +31,7 @@ numbers.
 > **The method works at 160M. Most of the published margin was baseline weakness. The scaling
 > claim is withdrawn.**
 >
-> | | strongest frozen basis | `lrd` | LRD's margin |
+> | | frozen basis (AIR-style `gn`) | `lrd` | LRD's margin |
 > |---|---:|---:|---:|
 > | as published (n=3) | 80.81 ± 0.85 | 74.20 ± 0.38 | −6.61 (−8.2%) |
 > | **corrected (n=6)** | **75.00 ± 1.07** | **71.25 ± 1.12** | **−3.75 (−5.0%), p < 0.001** |
@@ -40,10 +42,17 @@ numbers.
 > worth another ~4.5. Fix both and the frozen baseline climbs from 80.8 to **75.0** — landing *on
 > top of the originally-published LRD result*.
 >
-> What survives is **smaller and far better established**: measured at n=6 against the strongest
-> corrected frozen basis (AIR), training the projection is worth **−3.75 PPL (−5.0%)**, 95% CI
+> What survives is **smaller and far better established**: measured at n=6 against the
+> corrected AIR-style frozen basis, LRD's recipe is worth **−3.75 PPL (−5.0%)**, 95% CI
 > [−5.16, −2.34], p < 0.001, with all six seeds beating all six. The best model in the study is
-> LRD on the corrected basis (**71.25**).
+> LRD on the corrected basis (**71.25**). The frozen arms in that comparison trained with plain
+> KD, without LRD's consistency loss and optimizer, so the 5.0% is recipe against recipe.
+>
+> **Update, December 2026.** The controlled comparison, LRD against its own code path with `V`
+> frozen (`v_lr=1e-12`), at today's defaults and with each arm's learning rate chosen on held-out
+> rows, gives **2.35% [2.04, 2.66]** lower perplexity (70.20 against 71.89, three seeds, every
+> seed better, equal wall time). That is the number to quote for training `V`. Details:
+> [capacity audit, section 5](capacity_audit.md) and [benchmarks](benchmarks.md).
 >
 > **But §5's "the win grows with scale" is withdrawn (§11g).** At 1.3B the seed noise (±68 PPL
 > between two seeds) dwarfs every effect anyone is measuring; re-measured at n=4 on the corrected
@@ -53,8 +62,9 @@ numbers.
 >
 > **§9–§11 are the headline; the tables below are pre-audit, kept for the record.**
 
-This document reports the one construction in this repository that **beats the strongest
-baseline at matched wall-clock**, on the architecture family the library targets. It is
+This document reports the construction in this repository that beat a frozen PCA basis at
+matched wall-clock in the pre-audit study (§3; not repeated on the corrected map), on the
+architecture family the library targets. It is
 built directly on the single principle that survived `docs/init_findings.md`.
 
 ## 0. The opening the audit left
@@ -221,7 +231,7 @@ collapse is budget-independent. `aux_w`, `v_floor` and `aux_until_frac` are expo
 low-diversity data trajectory. Hand the public entry point a *plain, unshuffled* list (a
 natural thing to do) and it walks the corpus in order, landing at **95.0 PPL instead of
 75.7**: a silent 19-point regression that never touched the research driver, which shuffles
-internally. `substill.lrd._cycle_ids` now buffers and draws a seeded permutation by default
+internally. `substill.lrd._cycle_batches` now buffers and draws a seeded permutation by default
 (`LRDConfig.shuffle`, opt out when the loader already shuffles each epoch), so the front door
 reproduces the driver regardless of how the caller built the loader.
 
@@ -259,10 +269,10 @@ objective, but that is not a weight-side full-model restriction. Stiefel-factor 
 ("Don't be so Stief!") likewise train KV-cache factors on the manifold.
 
 LRD's delta is precise: **the weight-side residual-stream projection of the entire model,
-trained on the Stiefel manifold against the KD loss through the whole network, while the
-student remains an exact restriction of the teacher at every step**, folding to a plain model
-with zero inference overhead. The isolated control (§2) shows the gain is attributable to that
-and nothing else.
+trained on the Stiefel manifold against the KD loss through the whole network**, folding to a
+plain model with zero inference overhead. (The student is an exact restriction of the teacher
+at every step only with `free_core=False`; the default also trains a free residual, see §9d.)
+The isolated control (§2) shows the gain is attributable to training `V`.
 
 ## 4a. Measured against the 2026 SVD-compression wave
 
@@ -311,8 +321,9 @@ the influence-**optimal** basis has the lowest error and a near-worst PPL. Every
 is climbing a proxy that does not predict distilled quality. LRD optimizes the quantity itself.
 
 The **rank-allocation** axis (UniRank, ARA, LLRC) is orthogonal. LRD keeps whole heads at a
-uniform rank, and the repo's `use_diff_rank` DDR composes on top of it, so those methods are
-complements, not competitors, to the basis-training claim. The one recent method that *does*
+uniform rank. The repo's differentiable-rank option (`use_diff_rank`) belongs to the older
+`FSDPipeline` and has not been combined with LRD, so those methods are complements to the
+basis-training claim, untested ones. The one recent method that *does*
 train a Stiefel projection, **MAPL** (2606.05484), targets pipeline-parallel activation
 communication, not weight-side model compression; **MatryoshkaKV** (2410.14731) trains
 projections with a distillation objective, but for the KV cache. Neither is a weight-side
@@ -472,7 +483,7 @@ lives*:
    not, and which ReLU makes illegal in a CNN.
 
 So vision confirms the half of the story that survives without a rotation-equivariant stream
-(restriction > random) and, by KD selection not helping, confirms the other half by elimination: the 6σ gain in §2
+(restriction > random) and, by KD selection not helping, confirms the other half by elimination: the gain in §2 (whose statistics §9e restates)
 comes from rotating the residual subspace, not from choosing which coordinates to keep. Run with
 `scripts/vision/resnet_kd_select.py`; invariants pinned by `tests/vision/test_vision_gated.py`.
 
@@ -504,8 +515,9 @@ PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONPATH=. python -m scripts.
     --batch-size 1 --steps 600 --v-lr 3e-4 --seeds 0 1 --arms pca lrb_joint --no-compute-match
 
 # vs the 2026 SVD-compression wave (§4a): each method's basis principle, distilled equally
+# (the `whiten` basis these runs included was removed: it computed the `pca` subspace)
 PYTHONPATH=. python -m scripts.analysis.llama_basis --steps 2000 --seeds 0 1 2 \
-    --hidden 384 --interm 1536 --n-head 6 --n-kv 6 --bases pca whiten gn grassmann
+    --hidden 384 --interm 1536 --n-head 6 --n-kv 6 --bases pca gn grassmann
 
 # vision: KD-driven vs variance channel selection (§7)
 PYTHONPATH=. python -m scripts.vision.resnet_kd_select --width-ratio 0.5 --steps 2000
@@ -1007,9 +1019,11 @@ corrected one (llama-160m, 3.07×, n=3, identical budget/data/seeds):
 Two things, and the first is a *vindication*.
 
 **The "no criterion beats plain PCA" finding survives — and strengthens.** On the corrected
-covariance all three frozen principles collapse into a dead heat (74.70 / 74.94 / 74.97,
-overlapping at one sd). AIR's influence weighting, SVD-LLM's whitening, and plain activation SVD
-are **interchangeable**. §0's central claim was right about the *criterion*; it was simply
+covariance the frozen principles collapse into a dead heat (74.70 / 74.94 / 74.97,
+overlapping at one sd). AIR-style influence weighting and plain activation SVD are
+**interchangeable**. (A later code review found that the `whiten` arm computed exactly the
+`pca` subspace, so its row is a repeat of `pca` with different noise, not SVD-LLM's rule; SVD-LLM
+whitens a *weight*, `W S^{1/2}`. Two principles tie here, not three.) §0's central claim was right about the *criterion*; it was simply
 computing all of them from a broken *statistic*, which depressed every one of them by ~5-6 PPL at
 once. Correcting the statistic lifts them all together and leaves the ranking unchanged.
 
@@ -1041,11 +1055,11 @@ budget/data/seeds:**
 | arm | final PPL (n=6) | seeds |
 |---|---:|---|
 | `pca` — activation SVD (LASER, ASVD) | 74.96 ± 1.13 | 74.79 / 73.74 / 76.31 / 73.98 / 76.36 / 74.60 |
-| `gn` — activation+influence (**AIR**, the best frozen principle) | 75.00 ± 1.07 | 74.04 / 74.64 / 75.41 / 73.78 / 76.66 / 75.49 |
+| `gn` — activation+influence (**AIR**-style) | 75.00 ± 1.07 | 74.04 / 74.64 / 75.41 / 73.78 / 76.66 / 75.49 |
 | `whiten` — activation-whitened (SVD-LLM) | 74.97 ± 1.28 (n=3) | — |
 | **LRD — `V` trained against the KD loss** | **71.80 ± 1.13** | 72.72 / 69.95 / 72.37 / 70.98 / 72.82 / 71.97 |
 
-**Against the strongest corrected frozen basis (AIR):**
+**Against the corrected AIR-style frozen basis (`gn`):**
 
 > **−3.20 PPL (−4.3%)**, 95% CI **[−4.61, −1.79]** (Welch, dof 10.0), t = −5.06, **p < 0.001**.
 > Complete separation — all six LRD seeds beat all six baseline seeds — exact one-sided
@@ -1212,7 +1226,7 @@ is not distinguishable from seed noise**, and no honest reading of these numbers
 
 So, stated exactly:
 
-> **160M: settled.** −3.75 PPL (−5.0%) against the strongest frozen basis, n=6, 95% CI
+> **160M: settled.** −3.75 PPL (−5.0%) against the AIR-style frozen basis, n=6, 95% CI
 > [−5.16, −2.34], p < 0.001, every seed beating every seed.
 >
 > **1.3B: not settled, in either direction.** −7.9% point estimate, p = 0.35 at n=4. The

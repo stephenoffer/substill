@@ -32,21 +32,31 @@ regression fit. That replacement does not survive further training.
 The core object is the teacher's **activation subspace**, the low-dimensional space its
 residual stream actually occupies. Given an orthonormal basis `V` for a `k`-dimensional
 subspace of the `d`-dimensional stream, `substill` builds the student by *restricting*
-every teacher weight onto it:
+the teacher's weights onto it. Every weight that reads the residual stream is multiplied by
+`V` on its input side, and every weight that writes to it by `Vᵀ` on its output side. For a
+square residual-to-residual map that is
 
 ```
 W_s = Vᵀ W_T V
 ```
 
-This is not a new matrix fit to data. It is the teacher's own weight, viewed through fewer
-coordinates. Because every layer is restricted with the *same* `V`, the student's layers
-still compose the way the teacher's do, and behavior is preserved as a structural property
-rather than an approximation.
+Attention heads and FFN units are not rotated: the student keeps a subset of the teacher's
+heads and units, so `q/k/v` keep teacher rows (`W[rows] V`) and `gate/up` keep selected units
+(`W[units] V`). The embedding and the output head become `W V`, and each RMSNorm becomes a
+scalar gain.
 
-> **The principle in one line:** *restrict the teacher's operator; never refit it.*
-> Changing the basis restricts, and transfers through distillation. Refitting the weights
-> replaces, and does not. This held on two architectures and across every ablation we
-> tried; the evidence is in the [re-measurement audit](init_findings.md).
+This is not a new matrix fit to data. It is the teacher's own weights, viewed through fewer
+coordinates, and because every layer uses the *same* `V`, the student's layers still read and
+write one shared stream. At `k < d` the starting student only approximates the teacher: two
+consecutive layers compose as `Vᵀ W₂ (V Vᵀ) W₁ V`, so whatever `W₁` writes outside the
+subspace is lost. Distillation then trains the student from that start.
+
+> **The principle, for the residual basis:** *restrict the teacher's operator; don't refit
+> it.* Choosing the residual basis this way transferred through distillation, and a
+> layerwise refit of the same student did not, on two architectures and across every ablation
+> we tried; the evidence is in the [re-measurement audit](init_findings.md). This is about
+> the basis LRD learns. The pruning tools do refit the weights that remain after a cut
+> (`shrink_mlps`, `prune`), and there the refit is what repairs the cut.
 
 ## Learn the subspace
 
@@ -68,10 +78,10 @@ output-linearized criterion scores it as unimportant. Training through the netwo
 it.
 
 Trained jointly with `V` is a zero-initialized Euclidean residual `D`, giving
-`W_s = Vᵀ W_T V + D`. Because `D` starts at zero, training *begins* at exactly the
-absorbed-init student that a plain baseline starts from. The learned-restriction
-coordinate is therefore the only thing that differs between the two, which is what makes
-the win measurable in isolation.
+`W_s = Vᵀ W_T V + D`. Because `D` starts at zero, training *begins* at the absorbed-init
+student. The natural control is the same training with `V` frozen (`v_lr` near zero): it
+starts from the same student, with the same losses and optimizer, and differs only in
+whether `V` turns. The [benchmarks](benchmarks.md) report that comparison.
 
 ## The three phases
 
@@ -84,18 +94,21 @@ the win measurable in isolation.
    `Vᵀ W_T V + D`. It is function-identical to the trained module, so inference carries
    **zero overhead**. Nothing custom runs at deploy time.
 
-## Why it scales
+## What it costs
 
-The only trainable object that grows with the teacher is one `(d, k)` matrix. The
-teacher's weights are read-only, so they carry no optimizer state. That is what lets the
-same recipe run on a 30M-parameter student and, in principle, on a frontier decoder, where
-materializing `Vᵀ W V` per edge is affordable but keeping optimizer state for every
-teacher weight is not.
+The teacher's weights are read-only, so they carry no optimizer state. With
+`free_core=False` the only trainable object is the `(d, k)` matrix `V`. The default,
+`free_core=True`, also trains the residuals `D`, which have the student's shapes, including
+vocabulary-sized ones for the embedding and the head, so the optimizer state is about that of
+an ordinary student of the same size (§9g of the [LRD write-up](learned_restriction.md) has
+the counts).
 
-The Stiefel learning rate does not need retuning per teacher. With the default trust
-region, `v_lr` *is* the RMS angle, in radians, that `V` turns per step, a physical quantity
-that means the same thing on a 768-wide teacher as on a 2048-wide one. `LRDConfig` picks it
-automatically when left at `0` (see §9c of the [LRD write-up](learned_restriction.md)).
+The Stiefel learning rate is a normalized step. With the default trust region, `v_lr` is the
+RMS angle, in radians, that `V` may turn per update of `V`, which happens every `v_every`
+steps. It is an upper bound on the rotation (about 0.93 of it with the default free core),
+and it means roughly the same thing on a 768-wide teacher as on a 2048-wide one, but it is
+still a hyperparameter. `LRDConfig` picks a default when it is left at `0` (see §9c of the
+[LRD write-up](learned_restriction.md)).
 
 ## Scope, and the vision analogue
 
@@ -104,7 +117,8 @@ RMSNorm transformer decoders (Llama, Mistral), which is where the learned-rotati
 lives. A ReLU CNN has no such stream: only channel *selection* commutes with ReLU, not
 rotation.
 
-So in `substill.vision` the restriction *principle* transfers, and selecting the teacher's
-behavioral channels beats random init by about 2 points on ResNet-50 / CIFAR-10. The
-learned *rotation* does not apply. That independently pins the transformer win on the
-rotation rather than the selection. See the [benchmarks](benchmarks.md).
+So in `substill.vision` only the selection half of the idea applies. Starting from the
+teacher's highest-variance channels beats random init by about 2 points on ResNet-50 /
+CIFAR-10, and choosing the channels against the KD loss does not help. The learned
+*rotation* has no analogue there, so the CNN result says nothing either way about where the
+transformer gain comes from. See the [benchmarks](benchmarks.md).

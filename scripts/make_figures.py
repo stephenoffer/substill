@@ -461,14 +461,9 @@ def llm_chart(path):
 # 2410.24164, Section IV: "a total of 3.3 billion parameters"), SmolVLA (arXiv 2506.01844).
 VLA_SIZES = [("OpenVLA", 7.0e9), ("π0", 3.3e9), ("SmolVLA", 450e6)]
 
-# Frozen-subspace methods rebuilt and distilled identically: docs/learned_restriction.md, 11b
-# and 11f (Llama-160M, 3.07x; mean, sd, runs). Measured before 0.5's learning-rate change.
-SVD_METHODS = [
-    ("Activation SVD\n(LASER, ASVD)", 74.96, 1.13, 6),
-    ("Activation + influence\n(AIR)", 75.00, 1.07, 6),
-    ("Whitened SVD\n(SVD-LLM)", 74.97, 1.28, 3),
-    ("substill\n(learned subspace)", 71.25, 1.12, 6),
-]
+# Training V against freezing it, both through LRD's code path at today's defaults:
+# scripts/capacity/permanence.py part i.
+V_RESULTS = json.loads((ROOT / "docs" / "results" / "lrd_v_vs_frozen_2026-12-29.json").read_text())
 
 
 def size_chart(path):
@@ -504,36 +499,38 @@ def size_chart(path):
     plt.close(fig)
 
 
-def svd_chart(path):
-    fig, ax = plt.subplots(figsize=(10, 3.2), dpi=200, facecolor=C["surface"])
-    fig.subplots_adjust(left=0.24, right=0.97, top=0.76, bottom=0.17)
+def v_chart(path):
+    by_seed = V_RESULTS["result"]["by_seed"]
+    fig, ax = plt.subplots(figsize=(10, 2.7), dpi=200, facecolor=C["surface"])
+    fig.subplots_adjust(left=0.24, right=0.97, top=0.7, bottom=0.22)
     style(ax)
-    y = np.arange(len(SVD_METHODS))[::-1]
-    for yi, (_, mean, sd, _) in zip(y, SVD_METHODS, strict=True):
-        ours = yi == 0
-        color = C["blue"] if ours else C["ink2"]
-        ax.plot([mean - sd, mean + sd], [yi, yi], color=color, lw=2, solid_capstyle="round")
+    rows = [
+        ("Subspace frozen\n(its starting PCA basis)", "frozen_basis_ppl", C["ink2"]),
+        ("Subspace trained\n(substill)", "lrd_ppl", C["blue"]),
+    ]
+    for yi, (_, field, color) in zip((1, 0), rows, strict=True):
+        ppl = [r[field] for r in by_seed]
         ax.scatter(
-            [mean], [yi], s=110, color=color, edgecolors=C["surface"], linewidths=2, zorder=3
+            ppl, [yi] * len(ppl), s=90, color=color, edgecolors=C["surface"], linewidths=2, zorder=3
         )
         ax.text(
-            mean + sd + 0.2,
-            yi,
-            f"{mean:.2f}",
-            va="center",
+            np.mean(ppl),
+            yi + 0.32,
+            f"{np.mean(ppl):.1f}",
+            ha="center",
             fontsize=11,
-            weight="bold" if ours else "normal",
+            weight="bold" if yi == 0 else "normal",
             color=C["ink"],
         )
-    ax.set(yticks=y, ylim=(-0.6, len(SVD_METHODS) - 0.4), xlim=(69, 77.5))
-    ax.set_yticklabels([m[0] for m in SVD_METHODS], fontsize=10.5, color=C["ink"])
+    ax.set(yticks=[1, 0], ylim=(-0.5, 1.7))
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10.5, color=C["ink"])
+    lo, hi = ax.get_xlim()
+    ax.set_xlim(lo - 0.6, hi + 0.6)
     ax.set_xlabel(
-        "perplexity: lower is better · mean ± sd over 6 runs (SVD-LLM: 3)",
-        fontsize=9,
-        color=C["ink2"],
+        "perplexity: lower is better · one dot per training run", fontsize=9, color=C["ink2"]
     )
     fig.suptitle(
-        "Every SVD-style method ties. Learning the subspace beats them all.",
+        "Learning which subspace to keep beats fixing it in advance",
         x=0.02,
         ha="left",
         fontsize=13,
@@ -542,9 +539,9 @@ def svd_chart(path):
     )
     fig.text(
         0.02,
-        0.85,
-        "Llama-160M shrunk 3×; each method picks the subspace, then all are "
-        "distilled identically. Measured before 0.5's learning-rate change.",
+        0.8,
+        "Llama-160M shrunk 3×, 2,000 steps. Both arms run the same training; the control "
+        "keeps the subspace fixed. Each picks its learning rate on held-out text.",
         fontsize=9,
         color=C["ink2"],
     )
@@ -875,7 +872,7 @@ def draw_all():
         vla_chart(ASSETS / f"results_vla{suffix}.png")
         llm_chart(ASSETS / f"results_llm{suffix}.png")
         size_chart(ASSETS / f"vla_sizes{suffix}.png")
-        svd_chart(ASSETS / f"results_svd{suffix}.png")
+        v_chart(ASSETS / f"results_v{suffix}.png")
         junk_chart(ASSETS / f"junk_oneshot{suffix}.png")
         recovery_chart(ASSETS / f"junk_recovery{suffix}.png")
         weights_chart(ASSETS / f"junk_weights{suffix}.png")

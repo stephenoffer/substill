@@ -4,9 +4,9 @@
 or pick a smaller set of directions with a fixed formula and stop there. Substill builds the
 small model from the directions the big one uses, then *learns* which directions to keep while
 it trains the small model to copy the big one. On the same data, with the same number of
-training steps or the same time on the same GPU, that gives a better small model than the
-approaches below. And you get back
-an ordinary model of the class you started with.
+training steps or the same time on the same GPU, that gave a better small model than the
+prune-then-distill and fixed-subspace approaches we measured below. And you get back an
+ordinary model of the class you started with.
 
 ## At a glance
 
@@ -20,10 +20,10 @@ code.
 | **Sheared LLaMA** | Learn a pruning mask, then continue pretraining | Keeps a learned blend of directions, not just a subset of neurons, and learns it in the same stage that trains the model. Learns from the original model's full predictions, not from raw text alone |
 | **LLM-Pruner** | Prune coupled structures, then LoRA recovery | Uniform layer widths, so the result saves and loads with `save_pretrained` / `from_pretrained`. LLM-Pruner's own README says its pruned models need `torch.load` |
 | **Magnitude pruning** | Zero the smallest weights | Scores each weight by the signal it carries, then refits the rest of its row. **Measured:** better on all 14 LLMs with half the weights zeroed and no training, 77–95% of quality kept against 30–88% ([survey](junk.md#single-weights)) |
-| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace beats the PCA rule by 5% at the earlier settings, 2.7% with both tuned ([below](#against-the-svd-family-learning-beats-every-fixed-rule)) |
-| **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture. **Measured:** beats the activation-SVD rule by 5% at the earlier settings |
-| **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above. **Measured:** beats the SVD-LLM rule by 5% at the earlier settings |
-| **AIR** | Activation- and influence-weighted low-rank | **Measured:** beats the AIR rule by 5% at the earlier settings, every run better than every AIR run |
+| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace gives 2.4% lower perplexity than keeping the PCA subspace fixed, with everything else the same, in 3 of 3 runs ([below](#against-fixed-subspaces-learning-beats-fixing)) |
+| **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture |
+| **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above |
+| **AIR** | Activation- and influence-weighted low-rank | **Measured:** substill's recipe gave 5% lower perplexity than an AIR-style subspace trained with plain distillation, every run better than every AIR-style run, at earlier settings |
 | **MiniLLM** | Reverse-KL distillation into a smaller model you supply | Substill also *builds* the student from the teacher's weights, so it starts from what the teacher knows. Reverse KL ships with substill (`kd="reverse_kl"`) |
 | **GKD** | On-policy distillation into a smaller model you supply | Same: substill builds and initializes the student, starting it from what the teacher knows |
 | **DistiLLM** | Skew-KL distillation into a smaller model you supply | Same, and DistiLLM's skew KL and skew reverse KL ship with substill (`kd="distillm_skl"`, `kd="distillm_srkl"`) |
@@ -80,32 +80,38 @@ while every batch still counts. It won all nine runs, and its lead grows with th
 *Budgets of 126, 252 and 504 seconds. Llama-160M shrunk 3× to 53M, 4 × 128 tokens per step, three runs each. The 95% intervals on
 the improvement are 0.8–2.1%, 1.9–3.1% and 2.2–3.3%.*
 
-### Against the SVD family: learning beats every fixed rule
+### Against fixed subspaces: learning beats fixing
 
-SliceGPT, ASVD, SVD-LLM and AIR each choose the directions to keep with a fixed formula. We
-put each formula inside the same pipeline and trained all of them identically. The formulas
-tie with each other. Substill, which learns the directions, beats all of them by 5%, and all
-six of its runs beat all six runs of the best formula (p < 0.001). These runs used LRD's
-earlier settings: learning rate 1e-3, with `V` updated every step. At the current default
-rate, 3e-4, chosen for both arms on a separate held-out slice, learning the directions beats
-the same model with its basis frozen by 2.7% (95% interval 2.4–3.1%, three runs each).
+SliceGPT and AIR choose the directions to keep with a fixed formula. Substill learns them while
+it trains. To measure exactly that difference, we ran substill's training twice on Llama-160M
+shrunk 3×: once as usual, and once with the subspace frozen at its starting point (activation
+PCA). Everything else was the same: the student, the data, the losses, the optimizer and the
+2,000 steps. Each arm took the learning rate that did best on held-out text, and both chose
+3e-4.
 
-| How the directions are chosen | Perplexity |
+| How the directions are chosen | Perplexity (3 runs) |
 |---|---:|
-| Activation PCA / SVD (SliceGPT, ASVD) | 74.96 |
-| Whitened SVD (SVD-LLM) | 74.97 |
-| Activation + influence (AIR) | 75.00 |
-| **Learned (substill)** | **71.25** |
+| Fixed at the start (activation PCA) | 71.9 |
+| **Learned (substill)** | **70.2** |
 
-```{image} assets/results_svd.png
+Learning the subspace gave 2.4% lower perplexity (95% interval 2.0–2.7%), better in all three
+runs, and took the same time.
+
+```{image} assets/results_v.png
 :class: only-light
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
 
-```{image} assets/results_svd-dark.png
+```{image} assets/results_v-dark.png
 :class: only-dark
-:alt: Perplexity after distillation: activation SVD 74.96, AIR 75.00, SVD-LLM 74.97, substill 71.25
+:alt: Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each
 ```
+
+At earlier settings we also compared substill's whole recipe with fixed subspaces trained by
+plain distillation. Activation PCA and an AIR-style influence-weighted PCA tied (74.96 and
+75.00), and substill reached 71.25, 5% lower, with all six of its runs better than all six
+runs of either. That comparison also differs in substill's extra consistency loss and
+optimizer, so the controlled run above is the one that isolates learning the subspace.
 
 ### Beyond LLMs: a robot policy 39% smaller
 
@@ -140,9 +146,10 @@ further from the original's.
 Llama-160M shrunk 3.07× and measured on WikiText-2. Within each comparison, every arm used the
 same student size and data, and either the same number of training steps or, in the equal-time
 table, the same seconds on one L4 (each method's own speed was measured first on the same
-machine, and prune-then-distill's pruning step was not counted against its time). The SVD-family rows use each method's rule for choosing the
-subspace, rebuilt inside substill's pipeline and distilled identically; they are not the
-authors' full released systems. The prune-then-distill rows rebuild the recipe Minitron uses,
+machine, and prune-then-distill's pruning step was not counted against its time). The fixed-subspace rows use two rules
+for choosing the residual subspace, activation PCA (the rule SliceGPT uses) and an AIR-style
+influence-weighted PCA, rebuilt inside substill's pipeline; they are not the authors' full
+released systems, and ASVD's and SVD-LLM's weight factorizations were not rebuilt. The prune-then-distill rows rebuild the recipe Minitron uses,
 not NVIDIA's released models. The descriptions of the other methods come from their papers
 and public code. The [benchmarks](benchmarks.md) page has every number with its controls and
 the commands to reproduce it.
