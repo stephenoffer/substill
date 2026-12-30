@@ -295,3 +295,61 @@ def test_svd_analyzer_rank_does_not_depend_on_scale(definition, scale):
     assert want > 1
     assert analyzer.compute_effective_rank(spectrum * scale) == want
     assert analyzer.compute_effective_rank(torch.zeros(6)) == 1
+
+
+def _tiny_decoder(family):
+    tf = pytest.importorskip("transformers")
+    Config, Model = {
+        "gemma": (tf.GemmaConfig, tf.GemmaForCausalLM),
+        "gemma2": (tf.Gemma2Config, tf.Gemma2ForCausalLM),
+        "llama": (tf.LlamaConfig, tf.LlamaForCausalLM),
+    }[family]
+    cfg = Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+    )
+    torch.manual_seed(0)
+    model = Model(cfg).eval()
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "norm" in name:
+                p.copy_(0.3 * torch.randn_like(p))
+    return model
+
+
+@pytest.mark.parametrize("family", ["gemma", "gemma2"])
+def test_fold_llama_refuses_gemma_norms_and_leaves_the_model_alone(family):
+    """Gemma's RMSNorm scales by (1 + weight), and Gemma2's post_attention_layernorm does not
+    feed the MLP: the fold changed logits by 0.06 and 0.56."""
+    from substill.profiling.gamma_fold import fold_llama
+
+    model = _tiny_decoder(family)
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    with pytest.raises(NotImplementedError):
+        fold_llama(model)
+    assert all(torch.equal(before[k], v) for k, v in model.state_dict().items())
+
+
+def test_fold_llama_refuses_a_sandwich_norm_layer():
+    """With a pre_feedforward_layernorm, post_attention_layernorm normalizes the attention
+    output, not the MLP input, whatever its norm class."""
+    from substill.profiling.gamma_fold import fold_llama
+
+    model = _tiny_decoder("llama")
+    layer = model.model.layers[0]
+    layer.pre_feedforward_layernorm = type(layer.post_attention_layernorm)(32)
+    with pytest.raises(NotImplementedError, match="pre_feedforward_layernorm"):
+        fold_llama(model)
+
+
+def test_fold_pair_refuses_a_one_plus_weight_norm():
+    from substill.profiling.gamma_fold import fold_pair
+
+    norm = _tiny_decoder("gemma").model.layers[0].input_layernorm
+    with pytest.raises(NotImplementedError, match="weight"):
+        fold_pair(norm, nn.Linear(32, 8))

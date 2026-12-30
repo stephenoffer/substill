@@ -60,6 +60,7 @@ def fold_pair(norm: nn.Module, linear: nn.Module) -> None:
     beta = getattr(norm, "bias", None)
     if gamma is None:
         return  # nothing to fold
+    _require_weight_scaled(norm, type(norm).__name__)
 
     W = linear.weight  # shape depends on layout
     layout = _infer_linear_layout(linear)
@@ -98,6 +99,32 @@ def fold_pair(norm: nn.Module, linear: nn.Module) -> None:
     gamma.data.fill_(1.0)
     if beta is not None:
         beta.data.zero_()
+
+
+@torch.no_grad()
+def _require_weight_scaled(norm: nn.Module, where: str) -> None:
+    """Raise unless ``norm`` computes ``weight * norm0(x) (+ bias)``, the form a fold assumes.
+
+    The probe: with the weight set to zero, such a norm outputs its bias (or zeros) for any
+    input. Gemma's RMSNorm, and others like it (Qwen3-Next's, for one), scale by
+    ``(1 + weight)`` instead and output ``norm0(x)``. The weight is restored either way.
+    """
+    w = norm.weight
+    saved = w.detach().clone()
+    x = torch.linspace(-1.0, 2.0, w.numel(), device=w.device, dtype=w.dtype).view(1, -1)
+    try:
+        w.zero_()
+        out = norm(x)
+    finally:
+        w.copy_(saved)
+    beta = getattr(norm, "bias", None)
+    expected = torch.zeros_like(out) if beta is None else beta.detach().to(out).expand_as(out)
+    if not torch.equal(out, expected):
+        raise NotImplementedError(
+            f"{where}: {type(norm).__name__} does not compute weight * norm(x) (Gemma's "
+            f"RMSNorm, for one, scales by 1 + weight), so folding its weight would change the "
+            f"model; this norm is not supported"
+        )
 
 
 def _infer_linear_layout(linear: nn.Module) -> str:
@@ -139,6 +166,7 @@ def fold_shared_norm(model: nn.Module, norm_path: str, linear_paths: list[str]) 
     beta = getattr(norm, "bias", None)
     if gamma is None:
         return
+    _require_weight_scaled(norm, norm_path)
     g_snapshot = gamma.detach().clone()
     b_snapshot = beta.detach().clone() if beta is not None else None
 
@@ -180,9 +208,26 @@ def fold_shared_norm(model: nn.Module, norm_path: str, linear_paths: list[str]) 
 def fold_llama(model: nn.Module) -> None:
     """Fold all RMSNorm γ values in a Llama-style model into their downstream linears.
 
+    Llama-style here means each layer's ``input_layernorm`` feeds ``q_proj``/``k_proj``/
+    ``v_proj`` and its ``post_attention_layernorm`` feeds ``gate_proj``/``up_proj``, and both
+    norms compute ``weight * norm0(x)``. Gemma-family models fail both conditions and raise
+    ``NotImplementedError``: their RMSNorm scales by ``(1 + weight)``, and from Gemma2 on,
+    a ``pre_feedforward_layernorm`` feeds the MLP while ``post_attention_layernorm`` normalizes
+    the attention output. Any model whose norms or layers fail these checks raises too, before
+    anything is changed.
+
     Operates in-place; deep-copy the model first if you need to keep the original.
     """
     layers = model.model.layers
+    for i, layer in enumerate(layers):
+        if hasattr(layer, "pre_feedforward_layernorm"):
+            raise NotImplementedError(
+                f"model.layers.{i} has a pre_feedforward_layernorm, so its "
+                f"post_attention_layernorm normalizes the attention output rather than feeding "
+                f"the MLP; fold_llama does not support this layout"
+            )
+        for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+            _require_weight_scaled(norm, f"model.layers.{i}")
     for i in range(len(layers)):
         prefix = f"model.layers.{i}"
         fold_shared_norm(
