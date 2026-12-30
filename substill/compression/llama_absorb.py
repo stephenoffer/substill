@@ -29,10 +29,14 @@ That is why this module exists: to make the GPT-2 results falsifiable. What it f
     (129.84 +/- 1.54 vs 80.44 +/- 0.40) at equal wall-clock. Same direction as GPT-2.
 
 The two together isolate the mechanism. Changing the basis *restricts* the teacher's
-operator -- ``V_out^T W V_in`` is still the teacher's weight, seen through a subspace, so
-its layers compose as before. Refitting *replaces* the operator with a regression solution
-that merely reproduces the teacher's activations on a calibration set. Restriction
-transfers through distillation; replacement does not, on either architecture.
+operator -- ``V_out^T W V_in`` is still the teacher's weight, seen through a subspace.
+Two restricted layers compose to ``V^T W_2 (V V^T) W_1 V``, which is the teacher's
+``W_2 W_1`` seen through the subspace only at ``k = d`` (``V V^T = I``); below that the
+projector ``V V^T`` sits between them and the composition is approximate (norms and
+nonlinearities between the layers aside). Refitting *replaces* the operator with a
+regression solution that merely reproduces the teacher's activations on a calibration
+set. Restriction transfers through distillation; replacement does not, on either
+architecture.
 """
 
 from __future__ import annotations

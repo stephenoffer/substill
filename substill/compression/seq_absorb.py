@@ -292,8 +292,9 @@ def grassmann_logit_basis(
 
     is quadratic in ``P``, not linear -- so ``argmin f`` is a genuine Grassmann-manifold
     problem rather than a top-k eigenproblem. Solve it directly: Adam on ``V`` with a QR
-    retraction onto the Stiefel manifold each step, started from PCA (so it can only
-    improve on it). Cheap: the iterates are ``d x k``.
+    retraction onto the Stiefel manifold each step, started from PCA (or ``init``). Adam's
+    iterates need not descend, so it returns the best iterate seen, which is never worse
+    than an orthonormal start such as PCA's. Cheap: the iterates are ``d x k``.
 
     Measured (llama-160m, k=384 of 768): PCA gives 0.0192 relative logit error, this gives
     **0.0130** -- 32% less -- while retaining slightly *less* variance (0.9756 vs 0.9773).
@@ -308,16 +309,25 @@ def grassmann_logit_basis(
     V0 = init if init is not None else residual_basis(S, k, method="pca")
     V = V0.to(dev).double().clone().requires_grad_(True)
     opt = torch.optim.Adam([V], lr=lr)
-    for _ in range(steps):
+
+    def logit_error(V):
         P = eye - V @ V.T
-        loss = torch.trace(M64 @ P @ S64 @ P) / den
+        return torch.trace(M64 @ P @ S64 @ P) / den
+
+    best_loss, best_V = float("inf"), V.detach().clone()
+    for step in range(steps + 1):
+        loss = logit_error(V)
+        if loss.item() < best_loss:
+            best_loss, best_V = loss.item(), V.detach().clone()
+        if step == steps:
+            break
         opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
         with torch.no_grad():
             Q, _ = torch.linalg.qr(V)
             V.copy_(Q)
-    return V.detach().float().contiguous()
+    return best_V.float().contiguous()
 
 
 def relative_logit_error(S: Tensor, M: Tensor, V: Tensor) -> float:
@@ -897,7 +907,12 @@ def _fit_ln_f(student, teacher, h_last_t: Tensor, X: Tensor, fit_idx, cfg, devic
 # ---------------------------------------------------------------------------
 @torch.no_grad()
 def _ridge(X: Tensor, Y: Tensor, lam: float) -> tuple[Tensor, Tensor]:
-    """Solve ``min_W,b ||[X 1] [W; b] - Y||^2 + lam ||W||^2``. Returns ``(W, b)``."""
+    """Solve ``min_W,b ||[X 1] [W; b] - Y||^2 + lam * mean(diag(X^T X)) * ||W||^2``.
+
+    The penalty is scaled by the mean diagonal of the Gram matrix, so ``lam`` is relative
+    and the same value suits inputs of any scale; the bias is not penalized. Returns
+    ``(W, b)``.
+    """
     N, din = X.shape
     Xb = torch.cat([X, X.new_ones(N, 1)], 1).double()
     A = Xb.T @ Xb

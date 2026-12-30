@@ -227,6 +227,38 @@ def test_a_rank_map_keyed_by_module_name_is_refused():
         )
 
 
+# -- seq_absorb: the Grassmann basis is never worse than its PCA start -------------------------
+
+
+def test_grassmann_logit_basis_is_never_worse_than_pca():
+    from substill.compression.seq_absorb import (
+        grassmann_logit_basis,
+        relative_logit_error,
+        residual_basis,
+    )
+
+    torch.manual_seed(0)
+    A, B = torch.randn(16, 16), torch.randn(16, 16)
+    S, M = A @ A.T, B @ B.T
+    pca = relative_logit_error(S, M, residual_basis(S, 4, method="pca"))
+    for lr in (2e-3, 0.5):  # a large step overshoots, and the last iterate is then worse
+        V = grassmann_logit_basis(S, M, 4, steps=5, lr=lr)
+        assert relative_logit_error(S, M, V) <= pca + 1e-6, lr
+
+
+# -- sparse_block's warm start -----------------------------------------------------------------
+
+
+def test_sparse_warm_start_refuses_weights_it_cannot_use():
+    from substill.compression.sparse_block import BlockDiagonalCorrection
+
+    corr = BlockDiagonalCorrection(num_heads=2, d_head=3, init="random")
+    with pytest.raises(ValueError, match="expected two"):
+        corr.warm_init_from_residual(torch.randn(6, 6), torch.randn(4, 4))
+    with pytest.raises(ValueError, match="layout"):
+        corr.warm_init_from_residual(torch.randn(6, 6), torch.randn(6, 6), layout="conv1d_gpt2")
+
+
 # -- 5. GQA group size ------------------------------------------------------------------------
 
 
