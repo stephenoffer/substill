@@ -169,7 +169,8 @@ def prune_refit(
     so the shares
     add up to exactly that count for any block size. An input that never fired in calibration
     (``A_jj = 0``) writes nothing, so its weights are cut first; beyond the budget they are left
-    as they are. ``damp`` adds that fraction of the mean diagonal to ``A`` before inverting. A
+    as they are. ``damp`` adds that fraction of the mean of ``A``'s diagonal over the inputs that
+    fired to ``A`` before inverting, so the cut does not depend on ``A``'s overall scale. A
     stack ``(..., out, in)`` with Gram matrices ``(..., in, in)`` is pruned matrix by matrix, in
     one batched pass.
 
@@ -177,8 +178,9 @@ def prune_refit(
     nearly so (a LayerNorm whose bias is zero centres its output, so each input vector sums to
     zero), the first update can move the later weights so far that the mask no longer fits
     them. So each row ends as whichever does better on the damped objective the refit
-    minimizes, ``(w - W) (A + damp * mean(diag) I) (w - W)^T``: the refitted row, or the row
-    with its lowest ``W_ij^2 A_jj`` cut and nothing refitted. On layers a few hundred inputs
+    minimizes, ``(w - W) (A + damp * mean(diag) I) (w - W)^T`` with the same mean: the
+    refitted row, or the row with its lowest ``W_ij^2 A_jj`` cut and nothing refitted. On
+    layers a few hundred inputs
     wide or more, the refitted row wins.
     """
     if block < 1:
@@ -200,8 +202,12 @@ def prune_refit(
     energy = H.diagonal(dim1=-2, dim2=-1).clone()
     # Inputs that never fire: their weights write nothing, and once H has no off-diagonal
     # entries for them their removal moves no other weight.
-    dead = H.diagonal(dim1=-2, dim2=-1) == 0
-    H.diagonal(dim1=-2, dim2=-1)[dead] = 1
+    dead = energy == 0
+    # The damping is a share of the mean energy of the inputs that fired. A dead input's diagonal
+    # stands in at that mean, so it neither moves the mean nor ties the cut to the Gram's scale.
+    live = (~dead).sum(-1, keepdim=True)
+    mean = torch.where(live > 0, energy.mean(-1, keepdim=True) * (cols / live.clamp(min=1)), 1.0)
+    H.diagonal(dim1=-2, dim2=-1).copy_(torch.where(dead, mean, energy))
     Hinv = _inverse_cholesky(H, damp)
     with _full_precision(dev):  # float32 products in float32, under autocast or TF32 too
         for i1 in range(0, cols, block):
@@ -227,7 +233,7 @@ def prune_refit(
             W[..., i1:i2] = W1
             W[..., i2:] -= err @ Hinv[:, i1:i2, i2:]
         plain = W0.masked_fill(_mask_rows(W0.square() * energy[:, None, :], cuts, n, m), 0)
-        H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * energy.mean(-1, keepdim=True))
+        H.diagonal(dim1=-2, dim2=-1).copy_(energy + damp * mean)  # the damping the solve used
         worse = _cost(W - W0, H) > _cost(plain - W0, H)
     W = torch.where(worse[..., None], plain, W)
     return W.reshape(weight.shape).to(weight.dtype)
