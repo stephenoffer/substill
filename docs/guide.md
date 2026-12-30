@@ -244,12 +244,15 @@ a pruned copy, trained to match the original while the last weights are cut. Bot
 model and a list (or `DataLoader`) of calibration batches, and run the same three steps:
 
 1. **A share per layer.** With a `loss`, one backward pass through the original per calibration
-   batch (every batch, unless `budget_batches` sets how many) estimates what zeroing each weight
-   would cost, and one threshold over the whole model gives each layer its
-   share, within `spread` (0.1) of the target. Without one, every layer gets the same share.
+   batch (every batch, unless `budget_batches` sets how many) ranks the weights by an estimate
+   of what zeroing each would cost, and one threshold over the whole model gives each layer its
+   share, within `spread` (0.1) of the target. Only the ranking is used: the estimate is scaled
+   by the batch's length. Without a loss, every layer gets the same share.
 2. **A refitted cut.** Layers are pruned in the order the forward pass reaches them, each on
-   inputs that have come through the layers already pruned. Each row keeps the weights that
-   write the most signal, and the rest are refitted to keep its output.
+   inputs that have come through the layers already pruned; when blocks nest (a Swin stage),
+   each innermost block counts on its own. Each row keeps the weights that write the most
+   signal, and the rest are corrected to keep its output, with SparseGPT's block-by-block
+   approximation of the least-squares refit.
 3. **The rest during training** (`prune_while_distilling` only). The copy is cut to
    `start_gap` below each layer's target, then trained to match the original while
    `GradualPruner` removes the rest over the first `ramp` (60%) of the steps.
@@ -257,8 +260,11 @@ model and a list (or `DataLoader`) of calibration batches, and run the same thre
 The copy trains every parameter, including any frozen in the original, which is left as it
 was. A model held in bfloat16 or float16 is copied to float32, since AdamW's small steps round
 away in half precision, so the student comes back in float32; a bfloat16 model's copy runs
-under bfloat16 autocast, as in the measured runs. The default distillation loss leaves out
-positions the batch's `attention_mask` marks as padding.
+under bfloat16 autocast, as in the measured runs. Positions the batch's `attention_mask` marks
+as padding are left out of the default distillation loss, and of the statistics behind the
+budget, the refit and the cuts made during training, for every layer whose rows line up with
+the mask's positions (recurrent layers, `nn.MultiheadAttention` projections and routed experts
+still count them).
 
 ```python
 import torch.nn.functional as F

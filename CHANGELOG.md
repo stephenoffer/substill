@@ -67,6 +67,12 @@
 - The result types `RestrictedGeometry`, `BranchHiddenCapture` and `QuantizationReport` can be imported from `substill`.
 - A `vision` extra for torchvision, and a `py.typed` marker.
 - Learned Restriction Distillation (LRD) honours `attention_mask` in calibration and training.
+- `profile(accumulator_device=...)`: where the float64 sums live while the loader runs. Every
+  branch keeps a C×C sum at once (about 84 GB for Llama-2-7B in branch mode); `"cpu"` keeps
+  them in host memory.
+- `distill(scheduler=...)`, a `LambdaLR` stepped after every optimizer step, and
+  `distill(rollout_prompt_mask=...)` for left-padded rollout prompts.
+- `StudentConfig.head_dim`, for teachers that set it apart from `hidden_size / heads`.
 
 ### Changed
 
@@ -139,6 +145,38 @@
   `absorbed_init=False`. It used to keep the teacher's first layers, as `"contiguous_tail"` does.
 - Requires PyTorch 2.2+ and, for LLMs, transformers 4.46+. The lower versions declared before
   did not work.
+- `profile()` builds each branch's basis from the second moment `E[x xᵀ]` instead of the
+  covariance, so the mean sits in the leading directions that the rank search and the student
+  keep, and decomposes it in float64. `eigenvalues` are the second moment's; `variance_rank`
+  still comes from the covariance. Behavioral ranks drop for branches with a mean, and
+  re-absorption refreshes the basis the same way.
+- `profile()` weighs tokens by entropy across all batches rather than within each, and its
+  rank search computes KL in float32 or wider (bf16 models had a ~1e-3 floor).
+  `search="linear"` returns the smallest passing rank, as `"bisect"` does, and a branch that
+  misses the tolerance even at `max_rank` warns.
+- Default student sizing keeps the teacher's GQA group size and scales the K/V ranks by
+  `arch_multiplier`; query heads are a multiple of kv heads. A `rank_map` that gives one kind
+  different ranks warns (only the largest is built), and an unknown `rank_map` key raises.
+- Whitened Procrustes shrinks each side's second moment toward a scaled identity by
+  `min(1, k/N)`, so it no longer collapses to zero when a batch has no more real tokens than
+  the rank. `F_ASDLoss` and `distill` results change at small batches.
+- `distill`'s on-policy batches train only the KD, at generated positions; they used to train
+  cross-entropy on the student's own samples, prompt included. Failed rollouts are recorded in
+  `history` (`rollout_failed`), with a warning if none succeeds, and `result.profile` is the
+  basis the student's weights are in.
+- `distill` and `correct_teacher` give both models back in the mode they came in, and
+  `distill_classifier` and `reabsorb_gpt2` no longer move the teacher: the student runs where
+  the teacher is.
+- `quantize_student`'s default scheme is `"absmax"`, the same numbers under the right name;
+  `"minmax"` is deprecated. The head and embeddings are found through the model's own
+  accessors, so heads named `head`, `classifier` or `score` are no longer quantized.
+- `prune` and `prune_while_distilling` leave padding (a `(batch, seq)` `attention_mask`) out of
+  the refit Grams, the budget and the gradual cuts, as `shrink_mlps` already did, and measure
+  each innermost block on its own when blocks nest (HF Swin). `GradualPruner` has a `mask`.
+- `prune_refit` damps by the mean energy of the inputs that fired, so a Gram given as a mean
+  cuts like one given as a sum; the row guard uses the same damping.
+- LRD's `prepare()` runs two calibration passes instead of four by default, with identical
+  results.
 
 ### Removed
 
@@ -149,9 +187,54 @@
   `profile(branches=[...])` or call `register_detector`.
 - The `omegaconf` and `tqdm` dependencies. A plain install needs only PyTorch.
 - The `fasd` import alias, deprecated since the rename in 0.4. Import `substill` instead.
+- `quantize_student`'s `profile` and `protect_fraction` options and `QuantizedLinear`'s
+  `protected_idx`, none of which had any effect. Old `QuantizedLinear` state dicts need
+  `strict=False`.
 
 ### Fixed
 
+- Fixes from a full review of the library before outside review, each with a test that fails
+  on the old code:
+  - LRD refuses teachers its restriction map mishandles (Granite with `logits_scaling ≠ 1`,
+    StableLM, Cohere, Olmo, Olmo2/3, Exaone4, BitNet, HunYuan) with `NotImplementedError`,
+    instead of training a module whose logits were off or crashing later.
+  - `build_student` builds teachers whose `head_dim` is set apart from the hidden size
+    (Qwen3-0.6B, Mistral-Nemo), copies Qwen3's `q_norm`/`k_norm`, keeps a tied teacher's
+    tied head, and no longer crashes when a GQA teacher's student has as many kv heads as
+    query heads. A residual-only profile gets a clear error.
+  - `sequential_absorb_gpt2`, `closed_form_absorb_gpt2` and the graft replayed GPT-2 blocks
+    without a causal mask, which eager attention on transformers 5 reads as non-causal.
+  - CPI's V/O basis is the PCA of the values, as documented; it was the joint q/k/v moment.
+    CPI together with factored conversion is refused, since the conversion discarded the CPI
+    init. The factored pipeline honours `lr` and gets the same schedule as the unfactored one.
+  - The Stiefel optimizer's Cayley step moved the vertical part of the tangent twice as far as
+    documented (all of RRNorm's square `Q`).
+  - KL losses, token weights and `distill`'s KL report return finite values for `-inf` logits
+    instead of NaN, gradients included. `adaptive_skew_kl` computes its mixing weight without
+    gradient.
+  - `distill` works with a bf16 teacher (the feature loss and projectors run in float32), and
+    `correct_teacher` trains a bf16 teacher through float32 master weights instead of rounding
+    its updates away; both keep zero embedding rows at zero. `distill` leaves no gradient hook
+    on the student and refuses a one-shot iterator up front.
+  - Re-absorption is all-or-nothing and rotates from the basis the student is in.
+  - Rollouts work with a list `eos_token_id` and no pad token (Llama-3-Instruct style).
+  - Streaming PCA: Oja steps are normalized, so large variances no longer diverge to NaN, and
+    the randomized backend centers in float64. `bootstrap_principal_angles` compares every pair
+    at one common rank, so it no longer hides a pair's worst angles.
+  - The GPT-2 branch detector no longer claims BLOOM, GPT-J, GPT-Neo, Falcon or CodeGen, and
+    detectors added with `register_detector` run before the built-in ones.
+  - `fold_llama`, `fold_pair`, `fold_shared_norm` and `gamma_fold_llama` refuse `(1 + weight)`
+    norms (Gemma, Qwen3-Next) and Gemma2's sandwich norms instead of folding them wrongly.
+  - `profile()` raises a clear error for 4-D convolutional branches, `TeacherProfile.save`
+    refuses values its loader can't read (numpy scalars, str enums), and
+    `ActivationCaptureEngine` leaves no hook behind after a bad layer name.
+  - `profile()`, the MLP refits, the paired refit, unit exchange, LRD's statistics and the
+    projector fold run on an Apple GPU: they cast MPS tensors to float64 before moving them,
+    which MPS refuses.
+  - Grams and refits stay in full float32 precision under autocast or TF32, and RMSNorm
+    variants normalize in float32, so float16 no longer overflows to zeros.
+  - `score_directions` leaves the teacher's `requires_grad` flags and gradients alone.
+  - `SVDAnalyzer` ranks no longer depend on the spectrum's scale.
 - `capture()` works again with a profile built from your own sliced `BranchSpec`s; this week's
   change for narrower students had broken `distill` on unrecognised models and custom slices.
 - `absorb_llama` reproduces Qwen2 and Qwen3 teachers (q/k/v biases, `q_norm`/`k_norm`) and Llama
