@@ -101,6 +101,11 @@ def _project(x: Tensor, spec: BranchSpec, V_k: Tensor) -> Tensor:
     rounded to bfloat16 is not orthonormal, so ``V V^T`` would not be the identity at full
     rank.
     """
+    if x.dim() == 4:
+        raise ValueError(
+            f"branch {spec.name!r} gave a 4-D activation {tuple(x.shape)}; the patch projects the "
+            f"last axis, which for a convolution's (B, C, H, W) is the width, not the channels"
+        )
     dtype = torch.promote_types(x.dtype, torch.float32)
     V = V_k.to(device=x.device, dtype=dtype)
 

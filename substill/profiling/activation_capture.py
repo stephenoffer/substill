@@ -361,6 +361,13 @@ class BranchCaptureEngine:
                         continue
                 else:
                     x = _as_output_tensor(output)
+                if x.dim() == 4:
+                    raise ValueError(
+                        f"branch {spec.name!r} gave a 4-D activation {tuple(x.shape)}. Branches "
+                        f"carry channels on the last axis of (B, C) or (B, T, C); a convolution's "
+                        f"(B, C, H, W) has them on axis 1. ActivationCaptureEngine profiles "
+                        f"convolutional layers."
+                    )
                 sliced = _slice_last(_real_tokens(x, self._mask), spec.slice)
                 acc = self._accumulators.get(spec.name)
                 if acc is None:

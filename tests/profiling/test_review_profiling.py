@@ -248,3 +248,36 @@ def test_full_rank_patch_leaves_a_bfloat16_model_unchanged():
     spec = next(s for s in autodetect_branches(model) if s.kind == "attn.o")
     _, curve = choose_behavioral_rank(model, spec, orthonormal(32, 32), lm_batches(n=2), tol=1.0)
     assert curve[0][0] == 32 and abs(curve[0][1]) < 1e-6
+
+
+class _ConvNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv = nn.Conv2d(3, 8, 3, padding=1)
+        self.head = nn.Linear(8, 10)
+
+    def forward(self, x):
+        return self.head(self.conv(x).relu().mean(dim=(2, 3)))
+
+
+@pytest.mark.parametrize("width", [6, 8], ids=["W!=C", "W==C"])
+def test_profile_refuses_a_convolutional_branch(width):
+    """Channels were read from the last axis, the width of (B, C, H, W): a shape error when
+    W != C, and when W == C a profile of the wrong axis."""
+    import substill
+    from substill.autodetect import BranchSpec
+
+    torch.manual_seed(0)
+    images = [torch.randn(2, 3, width, width) for _ in range(2)]
+    spec = BranchSpec("conv", "conv", "ffn.up")
+    with pytest.raises(ValueError, match="4-D"):
+        substill.profile(_ConvNet().eval(), images, branches=[spec])
+
+
+def test_rank_search_refuses_a_convolutional_branch():
+    from substill.autodetect import BranchSpec
+    from substill.profiling.behavioral_rank import choose_behavioral_rank
+
+    spec = BranchSpec("conv", "conv", "ffn.up")
+    with pytest.raises(ValueError, match="4-D"):
+        choose_behavioral_rank(_ConvNet().eval(), spec, torch.eye(8), [torch.randn(2, 3, 8, 8)])
