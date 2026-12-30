@@ -229,13 +229,23 @@ def profile_to_student_config(
         ``UserWarning`` says when they don't.
 
     Raises:
-        ValueError: If the teacher's query heads do not split evenly over its kv heads.
+        ValueError: If the teacher's query heads do not split evenly over its kv heads, or a
+            ``rank_map`` key names no branch of the profile.
     """
     check_choice("depth_policy", depth_policy, DepthPolicy)
     branches = list(profile.branches if hasattr(profile, "branches") else profile)
     if arch_multiplier <= 0:
         raise ValueError(f"arch_multiplier must be > 0, got {arch_multiplier}")
     if rank_map is not None:
+        unknown = sorted(set(rank_map) - {b.name for b in branches})
+        if unknown:
+            raise ValueError(
+                f"rank_map names no profile branch: {', '.join(unknown[:3])}"
+                f"{' ...' if len(unknown) > 3 else ''}. Its keys are branch names such as "
+                "'model.layers.0.attn.q'. "
+                "FSDPipeline.fold_for_inference's map is keyed by module name and counts the "
+                "input columns each gate kept, which are not branch ranks."
+            )
         # The map's ranks are used as they are, not re-scaled.
         arch_multiplier = 1.0
         # It also encodes the head geometry the caller wants -- `cpi_rank_map`, for

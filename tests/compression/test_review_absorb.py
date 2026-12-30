@@ -198,6 +198,24 @@ def test_a_rank_map_with_uneven_ranks_per_kind_warns():
         )
 
 
+# -- 11. a rank map keyed by something other than branch names -------------------------------
+
+
+def test_a_rank_map_keyed_by_module_name_is_refused():
+    """``FSDPipeline.fold_for_inference`` keys its map by module; build_student reads branches."""
+    branches = _fake_branches(
+        [("model.layers.0.attn.q", "attn.q", 64), ("model.layers.0.ffn.up", "ffn.up", 128)]
+    )
+    teacher = SimpleNamespace(
+        hidden_size=64, intermediate_size=128, num_attention_heads=4, num_key_value_heads=4,
+        num_hidden_layers=1,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="names no profile branch"):
+        profile_to_student_config(
+            branches, teacher_config=teacher, rank_map={"model.layers.0.self_attn.q_proj": 16}
+        )
+
+
 # -- 5. GQA group size ------------------------------------------------------------------------
 
 

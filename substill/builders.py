@@ -582,12 +582,17 @@ def build_student(
 ) -> nn.Module:
     """Construct a compressed student from a teacher profile.
 
-    ``rank_map`` (optional): per-branch rank dict produced by
+    ``rank_map`` (optional): per-branch rank dict keyed by branch name, as produced by
     :func:`substill.compression.rank_allocator.allocate_ranks` (not
-    ``substill.experimental.allocate_ranks``, which allocates attention-route ranks). When provided,
-    overrides each branch's stored ``behavioral_rank`` and disables
-    ``arch_multiplier`` scaling — the rank-map already encodes the budget (and its
-    head geometry, so ``preserve_head_dim`` is ignored).
+    ``substill.experimental.allocate_ranks``, which allocates attention-route ranks) or
+    :func:`substill.compression.cpi.cpi_rank_map`. When provided, it overrides each branch's
+    stored ``behavioral_rank``, disables ``arch_multiplier`` scaling and ignores
+    ``preserve_head_dim`` (the map encodes its own head geometry). The student has one
+    width per branch kind, the largest rank the map gives that kind, so the map encodes the
+    budget only when its ranks agree within each kind; a warning says when they don't. A
+    key that names no branch raises ``ValueError``; the map
+    :meth:`substill.FSDPipeline.fold_for_inference` returns is keyed by module name and is
+    not a rank map for this function.
 
     ``preserve_head_dim`` (default ``True``): size the student's ``hidden_size`` to a
     multiple of the teacher's head_dim and drop whole heads, rather than keeping the
