@@ -1,9 +1,10 @@
 """Stability diagnostics: is a retained subspace stable under resampling?
 
-:func:`bootstrap_principal_angles` re-runs the capture/SVD pipeline on random halves of a
-calibration set and reports principal angles between the retained subspaces (median, P90 and
-max per layer). :func:`stability_adjusted_rank` caps a behavioral rank at the largest ``k``
-whose subspace stays stable across bootstrap splits.
+:func:`bootstrap_principal_angles` re-runs the capture/SVD pipeline on overlapping random
+subsamples of a calibration set (half of it each by default, drawn without replacement) and
+reports principal angles between the retained subspaces (median, P90 and max per layer).
+:func:`stability_adjusted_rank` caps a behavioral rank at the largest ``k`` whose subspace
+stays stable across bootstrap splits.
 """
 
 from __future__ import annotations
@@ -63,14 +64,17 @@ def bootstrap_principal_angles(
 ) -> dict[str, StabilityStats]:
     """Bootstrap principal angles between top-k subspaces per layer.
 
-    Runs the capture+SVD pipeline ``n_boot`` times on independent
-    random subsets of ``calib_dataset`` (each of size
-    ``frac * len(dataset)``), then computes pairwise principal angles
-    between the retained subspaces.
+    Runs the capture+SVD pipeline ``n_boot`` times, each on a random subset of
+    ``calib_dataset`` of ``frac * len(dataset)`` items drawn without replacement. The subsets
+    are drawn independently of each other, so they overlap: two of them share about
+    ``frac**2 * len(dataset)`` items on average (a quarter of the data at ``frac=0.5``). Shared
+    items pull the subspaces together, so the angles are biased low compared with
+    disjoint samples.
 
-    Returns one :class:`StabilityStats` per layer, with the
-    median / P90 / max angle across all ``C(n_boot, 2)`` pair
-    comparisons and the number of contributing pairs.
+    Each split keeps its own effective rank; every pair is compared on its top
+    ``k = min(effective ranks)`` directions. Returns one :class:`StabilityStats` per layer,
+    with that ``k``, the median / P90 / max angle across all ``C(n_boot, 2)`` pair
+    comparisons and the number of pairs.
     """
     if n_boot < 2:
         raise ValueError(f"n_boot must be >= 2 to form pairs, got {n_boot}")
@@ -117,20 +121,22 @@ def bootstrap_principal_angles(
     out: dict[str, StabilityStats] = {}
     for name in layer_names:
         subspaces = per_layer_subspaces[name]
-        angles_deg_all: list[Tensor] = []
-        for a in range(len(subspaces)):
-            for b in range(a + 1, len(subspaces)):
-                angles_deg_all.append(_principal_angles_deg(subspaces[a], subspaces[b]))
-        if not angles_deg_all:
+        # One rank for every pair: each split picks its own effective rank, and comparing a
+        # pair at its own larger rank, then keeping the smallest angles, drops its worst ones.
+        k = min(V.shape[1] for V in subspaces)
+        if k == 0:
             continue
-        min_k = min(v.shape[0] for v in angles_deg_all)
-        if min_k == 0:
-            continue
-        stacked = torch.stack([v[:min_k] for v in angles_deg_all])
+        stacked = torch.stack(
+            [
+                _principal_angles_deg(subspaces[a][:, :k], subspaces[b][:, :k])
+                for a in range(len(subspaces))
+                for b in range(a + 1, len(subspaces))
+            ]
+        )
         flat = stacked.flatten()
         out[name] = StabilityStats(
             name=name,
-            k=int(min_k),
+            k=int(k),
             median_angle_deg=float(flat.median().item()),
             p90_angle_deg=float(torch.quantile(flat, 0.9).item()),
             max_angle_deg=float(flat.max().item()),

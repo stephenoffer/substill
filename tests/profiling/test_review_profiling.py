@@ -85,3 +85,36 @@ def test_a_registered_detector_runs_before_the_built_ins():
         assert autodetect_branches(_tiny("bloom")) == mine
     finally:
         autodetect._DETECTORS[:] = before
+
+
+def test_bootstrap_angles_compare_every_pair_at_one_common_rank(monkeypatch):
+    """With split ranks 10, 10 and 5, the 10-vs-10 pair was compared at rank 10 and cut to its
+    five smallest angles. Its top-10 spans match, so that read 0 degrees, though its top-5
+    subspaces differ by a 90 degree direction; the reported max was the 45 degrees each makes
+    with the third split."""
+    from types import SimpleNamespace
+
+    from substill.profiling import stability
+
+    eye = torch.eye(32)
+    halfway = (eye[:, 4:5] + eye[:, 5:6]) / 2**0.5
+    bases = [
+        eye[:, :10],
+        eye[:, [0, 1, 2, 3, 5, 4, 6, 7, 8, 9]],  # e4 and e5 swap places across the top-5 edge
+        torch.cat([eye[:, :4], halfway], dim=1),
+    ]
+
+    class _Analyzer:
+        def __init__(self, **kw):
+            pass
+
+        def analyze(self, name, cov, source):
+            return SimpleNamespace(principal_components=bases.pop(0))
+
+    monkeypatch.setattr(stability, "SVDAnalyzer", _Analyzer)
+    data = [(torch.randn(4), torch.zeros(1)) for _ in range(8)]
+    out = stability.bootstrap_principal_angles(
+        nn.Sequential(nn.Linear(4, 4)), data, ["0"], n_boot=3, batch_size=4, num_workers=0
+    )["0"]
+    assert out.k == 5
+    assert out.max_angle_deg == pytest.approx(90.0, abs=1e-3)
