@@ -282,14 +282,44 @@ def test_a_student_config_needs_heads_divisible_by_kv_heads():
 # -- 7. GPT-2 blocks run on their own stay causal ----------------------------------------------
 
 
-def _gpt2(attn):
+def _gpt2(attn, n_embd=32):
     torch.manual_seed(0)
     cfg = transformers.GPT2Config(
-        vocab_size=64, n_positions=16, n_embd=32, n_layer=3, n_head=4, attn_implementation=attn
+        vocab_size=64, n_positions=16, n_embd=n_embd, n_layer=3, n_head=4, attn_implementation=attn
     )
     t = transformers.GPT2LMHeadModel(cfg).eval()
     assert t.config._attn_implementation == attn
     return t
+
+
+# -- 9. residual-mode profiles ----------------------------------------------------------------
+
+
+def test_a_residual_only_profile_fails_with_a_clear_error():
+    t = _gpt2("sdpa")
+    prof = profile(t, _batches(vocab=64), mode="residual", rank_tol=0.5, n_calib_batches=2)
+    with pytest.raises(ValueError, match="mode='branch'"):
+        build_student(t, prof)
+
+
+def test_gpt2_attention_keeps_whole_heads_under_a_variance_ranked_residual():
+    from substill.api import TeacherProfile
+    from substill.builders import gpt2_residual_basis
+
+    t = _gpt2("sdpa", n_embd=128)  # 4 heads of 32
+    calib = _batches(vocab=64)
+    branch = profile(t, calib, rank_tol=0.5, n_calib_batches=2)
+    resid = profile(t, calib, mode="residual", rank_tol=0.5, n_calib_batches=2)
+    prof = TeacherProfile(branches=branch.branches + resid.branches)
+    for b in resid.branches:
+        b.behavioral_rank = 64
+    s = build_student(t, prof)
+    assert (s.config.n_embd, s.config.n_head) == (64, 2)
+    V_r = gpt2_residual_basis(t, s, prof)
+    assert not torch.equal(V_r, torch.eye(128)[:, :64])  # channels ranked by variance
+    W = t.transformer.h[0].attn.c_attn.weight  # Conv1D: (in 128, out q|k|v)
+    q = s.transformer.h[0].attn.c_attn.weight[:, :64]
+    torch.testing.assert_close(q, V_r.T @ W[:, :64])  # teacher heads 0 and 1, whole
 
 
 @pytest.mark.parametrize("attn", ["eager", "sdpa"])

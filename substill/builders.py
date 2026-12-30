@@ -61,9 +61,11 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     For true residual compression (``s_hidden < t_hidden``) we still need
     a basis. We use channel-selection by per-channel residual variance
     (``diag(cov)``, reconstructed from PCA components and eigenvalues)
-    instead of PCA rotation. Channel-selection commutes with LayerNorm's
-    centering/scaling — gamma_s and beta_s can be sliced from gamma_t /
-    beta_t, preserving per-channel structure.
+    instead of PCA rotation. Channel-selection does *not* commute with
+    LayerNorm's normalization: the mean and variance (or RMS) over the ``k``
+    kept channels differ from those over all ``d``. What it does preserve is the
+    per-channel affine: gamma_s and beta_s are exact slices of gamma_t / beta_t,
+    which a rotation's ``V^T diag(gamma) V`` is not.
 
     There is deliberately no ``attn.o``/``ffn.down`` averaged-then-QR
     fallback: it has no theoretical justification and makes things worse.
@@ -119,9 +121,11 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
     warnings.warn(
         "_residual_basis: no 'block.residual' branch in the profile, so the "
         "residual stream is being truncated to its first "
-        f"{s_hidden} of {t_hidden} coordinates. The profile's residual statistics "
-        "are NOT being used. profile(mode='residual') captures them, but the "
-        "statistics-driven bases measured worse than this fallback.",
+        f"{s_hidden} of {t_hidden} coordinates. To rank residual channels by variance "
+        "instead, add the branches of a profile(mode='residual') profile to this one "
+        "(TeacherProfile(branches=branch_profile.branches + residual_profile.branches)); "
+        "a residual-only profile has no FFN statistics to build from. The "
+        "variance-ranked selection measured worse than this truncation.",
         stacklevel=2,
     )
     return torch.eye(t_hidden, s_hidden)
@@ -149,7 +153,11 @@ def _channel_select_basis(profile, branch_name: str | list[str], k: int) -> Tens
     for name in [branch_name] if isinstance(branch_name, str) else branch_name:
         b = next((b for b in profile.branches if b.name == name), None)
         if b is None:
-            raise KeyError(f"branch {name!r} not in profile")
+            raise ValueError(
+                f"branch {name!r} not in profile: absorbed init selects FFN units from the "
+                "profile's ffn branches, which profile(mode='branch') (the default) records "
+                "and profile(mode='residual') does not"
+            )
         V = b.principal_components.float()
         eigvals = getattr(b, "eigenvalues", None)
         eigvals = torch.ones(V.shape[1], dtype=V.dtype) if eigvals is None else eigvals.float()
@@ -239,6 +247,13 @@ def gpt2_absorb_targets(teacher, student, profile):
     purely from ``profile`` and the *fixed* teacher/student hidden dims —
     re-running this with a refreshed profile gives a new set of bases on
     the same module structure, which is exactly what PRA needs.
+
+    The attention coordinates (``c_attn``'s q/k/v outputs, ``attn.c_proj``'s input) get their
+    own basis, the leading ``n_embd`` coordinates: the student's leading heads, whole when
+    ``n_embd`` is a multiple of the teacher's head width. They share the residual stream's
+    dimension but not its coordinates, so a variance-ranked residual selection would mix
+    parts of different heads (``absorb_gpt2``'s ``head_bases`` makes the same separation).
+    With the default profile the residual basis is that same truncation.
     """
     t_h = teacher.transformer.h
     s_h = student.transformer.h
@@ -254,7 +269,8 @@ def gpt2_absorb_targets(teacher, student, profile):
 
     V_r = _residual_basis(profile, t_hidden, s_hidden)
     V_r_full = _pad_rows_to(V_r, t_hidden)
-    V_qkv = torch.block_diag(V_r_full, V_r_full, V_r_full)
+    V_head = torch.eye(t_hidden)[:, :s_hidden]
+    V_qkv = torch.block_diag(V_head, V_head, V_head)
 
     for i, s_block in enumerate(s_h):
         t_block = t_h[i]
@@ -265,7 +281,7 @@ def gpt2_absorb_targets(teacher, student, profile):
             f"{prefix}.attn.c_proj",
             t_block.attn.c_proj,
             s_block.attn.c_proj,
-            V_r_full,
+            V_head,
             V_r_full,
         )
         yield (f"{prefix}.mlp.c_fc", t_block.mlp.c_fc, s_block.mlp.c_fc, V_r_full, V_up)
@@ -488,11 +504,11 @@ def llama_absorb_targets(teacher, student, profile):
     teacher's, so the residual basis is the identity), every FFN unit is kept
     (``intermediate_size`` equal to the teacher's) and every head is kept; `_build_llama`
     also copies Qwen3's per-head ``q_norm``/``k_norm`` then. Otherwise heads are shattered
-    and the attention bases are the legacy approximation: the residual basis on q's output
-    and o's input when the teacher's attention is as wide as its residual stream and the
-    student's as wide as its own, else their leading coordinates; and the per-branch PCA
-    bases on k and v unless the same holds for their width. Gate, up and down keep one unit
-    selection between them.
+    and the attention bases are the legacy approximation: q's output and o's input keep
+    their leading coordinates, and so do k's and v's when both models' kv width equals
+    their residual width; otherwise k and v take their profiled PCA bases. The attention
+    bases never reuse the residual basis, whose coordinates are not head coordinates.
+    Gate, up and down keep one unit selection between them.
     """
     t_cfg, s_cfg = teacher.config, student.config
     t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
@@ -507,27 +523,19 @@ def llama_absorb_targets(teacher, student, profile):
     t_kv, s_kv_out = t_kv_heads * t_hd, s_kv_heads * s_hd
 
     V_r_full = _pad_rows_to(_residual_basis(profile, t_hidden, s_hidden), t_hidden)
-    if whole_heads:
-        E_q = torch.eye(t_q)[:, :s_q]
-        E_kv = torch.eye(t_kv)[:, :s_kv_out]
-    elif t_q == t_hidden and s_q == s_hidden:
-        E_q = V_r_full  # attention coordinates read as residual coordinates (legacy)
-    else:
-        E_q = torch.eye(t_q)[:, :s_q]
+    # Attention coordinates are not residual coordinates: q/o keep their leading ones.
+    E_q, E_kv = torch.eye(t_q)[:, :s_q], torch.eye(t_kv)[:, :s_kv_out]
     t_layers, s_layers = teacher.model.layers, student.model.layers
     for i, s_block in enumerate(s_layers):
         t_block = t_layers[i]
         prefix = f"model.layers.{i}"
         attn, s_attn = t_block.self_attn, s_block.self_attn
         mlp, s_mlp = t_block.mlp, s_block.mlp
-        if whole_heads:
-            q, k, v, o = (V_r_full, E_q), (V_r_full, E_kv), (V_r_full, E_kv), (E_q, V_r_full)
-        else:
-            kv_k = kv_v = V_r_full
-            if t_kv != t_hidden or s_kv_out != s_hidden:  # V_r_full does not fit k/v's width
-                kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
-                kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
-            q, k, v, o = (V_r_full, E_q), (V_r_full, kv_k), (V_r_full, kv_v), (E_q, V_r_full)
+        kv_k = kv_v = E_kv
+        if not whole_heads and (t_kv != t_hidden or s_kv_out != s_hidden):  # GQA, shattered
+            kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
+            kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
+        q, k, v, o = (V_r_full, E_q), (V_r_full, kv_k), (V_r_full, kv_v), (E_q, V_r_full)
         E = _pad_rows_to(
             _channel_select_basis(profile, [f"{prefix}.ffn.gate", f"{prefix}.ffn.up"], s_interm),
             t_interm,
