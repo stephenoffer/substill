@@ -189,6 +189,12 @@ def test_the_factored_pipeline_trains_at_the_given_lr_on_the_unfactored_schedule
     assert plain[-1][0][1] < 1e-4  # cosine decay
 
 
+def test_cpi_and_factored_conversion_are_refused_together():
+    """Conversion rebuilt q/k/v/o from the absorb targets' bases, discarding the CPI init."""
+    with pytest.raises(ValueError, match="use_cpi"):
+        substill.FSDConfig(use_cpi=True, use_cpsd_factored=True)
+
+
 def test_distill_takes_a_lambda_scheduler_for_the_optimizer_it_is_given():
     teacher, student, profile = teacher_and_student()
     opt = torch.optim.SGD(student.parameters(), lr=0.1)

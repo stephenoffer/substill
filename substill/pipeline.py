@@ -13,8 +13,9 @@ the CPSD options through them:
 
 CPSD post-build conversions (all optional, off by default):
   - ``use_cpsd_factored``: replace absorbed linears with :class:`TeacherFactoredLinear`
-    so the bases ``V_in/V_out`` train on the Stiefel manifold against the KD loss
-    (the manifold-training novelty). Use :func:`substill.training.stiefel_optim.StiefelAdam`.
+    so the bases ``V_in/V_out`` train on the Stiefel manifold against the KD loss;
+    :meth:`FSDPipeline.train` builds a :class:`~substill.training.stiefel_optim.StiefelAdam`
+    for them.
   - ``use_rr_norm``: replace norms with rotation-equivariant ``RRNorm``.
 """
 
@@ -76,9 +77,11 @@ def convert_gpt2_to_factored(
     Uses :func:`substill.builders.gpt2_absorb_targets` to recover the exact
     ``(V_in, V_out)`` bases each student linear was absorbed with, then swaps in a
     factored module carrying the frozen teacher weight + those bases as Stiefel
-    parameters. The effective weight is unchanged, so the student forward is
-    preserved bit-for-bit at conversion (``B_free`` is zero-initialized); training
-    then adapts both the Stiefel bases and the free core.
+    parameters (``B_free`` is zero-initialized); training then adapts both the Stiefel
+    bases and the free core. Each effective weight is rebuilt from the teacher, so the
+    student's forward is preserved at conversion only while its linears still hold that
+    absorbed init (``absorbed_init=True``, nothing re-initialized or trained since
+    :func:`substill.build_student`); otherwise conversion replaces them.
 
     ``free_core=True`` (default, matching the Llama path) gives each factored edge a
     full-rank Euclidean core ``B_free`` in the compressed space — without it the edge
@@ -128,7 +131,10 @@ def convert_llama_to_factored(
 
     Llama linears are plain ``nn.Linear`` (layout="linear"), so the factored module
     drops in directly. Uses :func:`substill.builders.llama_absorb_targets` to recover each
-    linear's ``(V_in, V_out)`` bases; the effective weight is unchanged at conversion.
+    linear's ``(V_in, V_out)`` bases and rebuilds its effective weight from the teacher. That
+    weight equals the student's only while the student still holds the absorbed init from
+    those bases; after the CPI attention init (which uses other bases) or any training, the
+    conversion replaces the student's weights.
     """
     n = 0
     for name, t_mod, _s_mod, V_in, V_out in llama_absorb_targets(teacher, student, profile):
@@ -211,13 +217,15 @@ class FSDConfig:
     diff_rank_target_ratio: float = 0.85  # keep this fraction of factored-edge params
     diff_rank_lambda: float = 1.0  # budget-penalty weight
     diff_rank_anneal: float = 0.97  # per-event temperature decay (sharpens gate)
-    # When factored, build a StiefelAdam optimizer automatically so V_in/V_out train on
-    # the manifold (the MT novelty). stiefel_lr_ratio/reorth_every tune MT variance.
+    # When factored, train() builds a StiefelAdam so V_in/V_out train on the Stiefel
+    # manifold: their group runs at stiefel_lr_ratio * lr, re-orthogonalized every
+    # stiefel_reorth_every steps.
     stiefel_lr_ratio: float = 0.1
     stiefel_reorth_every: int = 50
     # CPI: shared-per-group circuit-preserving attention init (Llama-family, GQA+RoPE).
     # When set, pins a CPI-compatible config (keep H, G; compress head-dim) and
     # re-initializes attention with the shared-per-group basis, fixing the disjoint bug.
+    # Not combinable with use_cpsd_factored, whose conversion would discard this init.
     use_cpi: bool = False
     cpi_head_dim_ratio: float = 0.5
     cpi_rope_aware: bool = True
@@ -238,6 +246,12 @@ class FSDConfig:
             raise ValueError(
                 "use_diff_rank requires use_cpsd_factored (it gates the "
                 "TeacherFactoredLinear edges)."
+            )
+        if self.use_cpi and self.use_cpsd_factored:
+            raise ValueError(
+                "use_cpi cannot be combined with use_cpsd_factored: the factored conversion "
+                "rebuilds q/k/v/o from the absorbed-init bases, which discards the CPI "
+                "attention init. Use one or the other."
             )
 
 
@@ -306,12 +320,7 @@ class FSDPipeline:
         if c.use_cpsd_factored:
             convert = convert_gpt2_to_factored if template == "gpt2" else convert_llama_to_factored
             convert(self.student, self.teacher, self.profile)
-        if c.use_diff_rank:
-            if not c.use_cpsd_factored:
-                raise ValueError(
-                    "use_diff_rank requires use_cpsd_factored (it gates the "
-                    "TeacherFactoredLinear edges)."
-                )
+        if c.use_diff_rank:  # FSDConfig checked that use_cpsd_factored is set
             self.rank_controller = attach_diff_rank_gates(
                 self.student,
                 target_ratio=c.diff_rank_target_ratio,
