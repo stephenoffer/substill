@@ -66,7 +66,9 @@ class OutputSensitivity:
     a module hook reads (a linear layer, GPT-2's ``Conv1D``, a convolution) that sees exactly as
     many rows as the mask has entries. Every row of any other layer counts, padding included:
     an attention module's projections, a recurrent layer, a stack of experts, and a layer that
-    sees another number of rows (a pooled classifier head).
+    sees another number of rows (a pooled classifier head). Rows are matched by count alone, so
+    in an encoder-decoder model whose decoder sequence is as long as the encoder's, the
+    encoder's mask applies to the decoder's layers too.
 
     Any layer :mod:`~substill.compression.matrices` describes can be measured: pass modules
     (each stands for the matrices :func:`~substill.compression.matrices.find` gives it, one
