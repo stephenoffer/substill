@@ -2,7 +2,7 @@
 
 One call trains a student against its teacher for ``total_steps`` steps:
 
-1. Teacher correction, if ``teacher_correction_steps > 0``.
+1. Teacher correction of the caller's teacher, in place, if ``teacher_correction_steps > 0``.
 2. A profile of the teacher, unless one is passed.
 3. Training on three losses: next-token cross-entropy (weight ``alpha``), the subspace
    feature loss (``beta``) and logit KD (``delta``). The feature objective follows
@@ -115,7 +115,12 @@ def distill(
     alpha, beta, delta
         Weights on the next-token task loss, the feature loss and the KD loss.
     teacher_correction_steps
-        Steps of teacher correction on ``train_loader`` before training (0 skips it).
+        Steps of :func:`~substill.correct_teacher` on ``train_loader`` before training (0
+        skips it). It fine-tunes the caller's ``teacher`` in place, and runs after the student
+        was built, so it cannot improve the student's initialization: for that, call
+        :func:`~substill.correct_teacher` first, then :func:`~substill.profile` and
+        :func:`~substill.build_student`. With ``profile=None`` the profile is taken from the
+        corrected teacher, so its bases are not the ones the student was built in.
     on_policy_start, on_policy_ratio, on_policy_batch_size, rollout_prompts
         From step fraction ``on_policy_start`` on, the student generates continuations of
         ``rollout_prompts`` (at that step, then every ``2 * on_policy_batch_size`` steps) and,

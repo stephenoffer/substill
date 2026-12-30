@@ -5,8 +5,10 @@ distribution, recalibrating the teacher by a few hundred LM-loss steps
 on the distillation corpus improves downstream profile quality. This
 is the Minitron "teacher correction" step.
 
-Not called by default. The driver enables it when
-``teacher_correction_steps > 0``.
+Not called by default. To give the student a better initialization, run it before
+:func:`substill.profile` and :func:`substill.build_student`. ``distill``'s
+``teacher_correction_steps`` runs it too, but after the student was built, so there it only
+changes the teacher the student is distilled from.
 """
 
 from __future__ import annotations
