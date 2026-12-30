@@ -227,8 +227,11 @@ def adaptive_skew_kl(
 
         alpha_t = clamp(sigmoid(tau * (H(p_t) - H(p_s))), alpha_min, alpha_max)
 
-    High teacher entropy (uncertain teacher) → alpha → 1: lean teacher.
-    Low teacher entropy with confident student disagreement → alpha → 0: lean student.
+    alpha moves toward 1 (the target leans to the teacher) when the teacher is much less
+    certain than the student, ``H(p_t) >> H(p_s)``, and toward 0 (it leans to the student) when
+    the student is much less certain than the teacher, ``H(p_s) >> H(p_t)``; equal entropies
+    give 0.5. alpha is computed without gradient: it chooses the target, and the student is
+    not trained through it.
 
     The skewed target is ``alpha * p_t + (1 - alpha) * p_s`` (per token).
     The KL direction follows :func:`skew_kl`.
@@ -247,11 +250,13 @@ def adaptive_skew_kl(
     t_logp = _log_probs(teacher_logits, temperature)
     s_logp = _log_probs(student_logits, temperature)
 
-    # Per-token entropies in nats.
-    H_t = -_p_times(t_logp, t_logp)
-    H_s = -_p_times(s_logp, s_logp)
-    raw_alpha = torch.sigmoid(tau * (H_t - H_s))
-    alpha_t = raw_alpha.clamp(alpha_min, alpha_max).unsqueeze(-1)  # (..., 1)
+    # Per-token entropies in nats. alpha weights the target and is not trained: with its gradient,
+    # the student could lower the loss by raising its own entropy instead of matching the teacher.
+    with torch.no_grad():
+        H_t = -_p_times(t_logp, t_logp)
+        H_s = -_p_times(s_logp, s_logp)
+        raw_alpha = torch.sigmoid(tau * (H_t - H_s))
+        alpha_t = raw_alpha.clamp(alpha_min, alpha_max).unsqueeze(-1)  # (..., 1)
 
     log_mix = _log_mix(t_logp + alpha_t.log(), s_logp + (-alpha_t).log1p())
 

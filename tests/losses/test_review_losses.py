@@ -57,6 +57,27 @@ def test_kl_losses_are_finite_with_a_masked_vocabulary_column(name, side):
         assert float(loss) == pytest.approx(float(ref), rel=1e-5, abs=1e-7)
 
 
+@pytest.mark.parametrize("direction", ["student_to_mix", "teacher_to_mix"])
+def test_adaptive_skew_kl_alpha_carries_no_gradient(direction):
+    """alpha depends on the student's entropy; with its gradient kept, the student could lower
+    the loss by raising its own entropy instead of matching the teacher."""
+    g = torch.Generator().manual_seed(0)
+    s = torch.randn(2, 5, 11, generator=g).requires_grad_()
+    t = torch.randn(2, 5, 11, generator=g)
+    loss, alpha = adaptive_skew_kl(s, t, direction=direction, return_alpha=True)
+    assert not alpha.requires_grad
+    assert ((alpha > 0.1) & (alpha < 0.9)).all()  # unclamped, so the clamp hides nothing
+    (grad,) = torch.autograd.grad(loss, s)
+
+    a = alpha.unsqueeze(-1)  # the same skew KL with the per-token alpha held fixed
+    t_logp, s_logp = t.log_softmax(-1), s.log_softmax(-1)
+    log_mix = torch.logaddexp(t_logp + a.log(), s_logp + (-a).log1p())
+    p_logp = s_logp if direction == "student_to_mix" else t_logp
+    ref = (p_logp.exp() * (p_logp - log_mix)).sum(-1).mean()
+    (want,) = torch.autograd.grad(ref, s)
+    assert torch.allclose(grad, want, atol=1e-7, rtol=1e-5), (grad - want).abs().max()
+
+
 def _unit_rows(N, k, seed):
     g = torch.Generator().manual_seed(seed)
     return F.normalize(torch.randn(N, k, generator=g), dim=-1)
