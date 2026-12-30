@@ -28,10 +28,10 @@ from .paired import check_replay, narrow_blocks
 
 Select = Literal["energy", "obs", "swaps"]
 Refit = Literal["independent", "paired"]
-# From experiments/exchange (every MLP halved, no training): choosing units by the error after
-# the refit, dropped a block at a time and then exchanged, beat the energy ranking on five vision
-# models and SmolVLA, and lost on language models. Kinds not listed, and models of no known
-# kind, get "energy".
+# From experiments/exchange (no training): choosing units by the error after the refit,
+# dropped a block at a time and then exchanged, beat the energy ranking in 9 of 10 vision pairs
+# (five models, keeping 75% and 50% of every MLP) and on SmolVLA (every MLP halved), and lost
+# on language models. Kinds not listed, and models of no known kind, get "energy".
 SELECT: dict[Kind, Select] = {"language": "energy", "vision": "swaps", "policy": "swaps"}
 LAYOUTS = (("gate_proj", "up_proj", "down_proj"), ("gate_up_proj", "down_proj"), ("fc1", "fc2"))
 ROUND = 32  # kept widths are multiples of this, as fast kernels want

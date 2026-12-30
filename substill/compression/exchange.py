@@ -135,11 +135,22 @@ def exchange_units(
 ) -> NeuronSelection:
     """Choose ``keep`` units of an MLP by the error left after refitting its writer.
 
+    The initial selection (``initial``) is refitted jointly. Each of up to ``rounds`` rounds
+    then proposes up to ``batch`` disjoint drop/add exchanges, each predicted by a Schur
+    complement to lower the objective on its own, applies them all at once and refits. If the
+    joint objective does not fall, the batch is halved, keeping the exchanges with the largest
+    predicted gains, and tried again. A round in which no batch lowers it, down to the single
+    best exchange, or in which no exchange is predicted to help, ends the search. The
+    exchanges in an accepted batch are judged together, never one by one.
+
     The defaults (``initial="greedy"``, ``damping="shrinkage"``, ``ridge=0.01``, ``rounds=3``)
     are the setting measured in ``experiments/exchange``: halving every MLP with no training,
     SmolVLA's actions end 32-45% closer to the full policy's than with :func:`energy_units`
-    and :func:`refit_writer`, and five vision models keep 0.8 points more ImageNet top-1 on
-    average. For language models, use :func:`energy_units` and :func:`refit_writer`.
+    and :func:`refit_writer`, and five vision models keep 0.8 points more ImageNetV2 top-1 on
+    average. As far as measured the gain is in the start only: after the same distillation,
+    the start from the earlier default (``initial="obs"`` with the same exchanges) ended level
+    with the energy start on SmolVLA, and the start from these defaults was not trained. For
+    language models, use :func:`energy_units` and :func:`refit_writer`.
 
     Args:
         gram: Finite, symmetric positive semidefinite Gram of the writer inputs.

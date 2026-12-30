@@ -4,11 +4,12 @@
 so every layer loses the same share. But layers differ in how much the model's loss depends
 on them. Measure that with backward passes of the original model (:class:`OutputSensitivity`
 records ``E[(dL/dy_i)^2]`` for every output ``i`` of every layer, and the input energy
-``E[x_j^2]``), estimate what zeroing each weight alone would cost (:func:`loss_saliency`,
-``s_i E[x_j^2] W_ij^2 / 2``), and set one threshold on that estimate for the whole model
-(:func:`layer_sparsities`). Each layer's sparsity is the share of its weights below the
-threshold, kept within ``spread`` of the overall target; ``prune_weights`` then prunes each
-layer to its own sparsity, with the same per-row refit as before.
+``E[x_j^2]``), score what zeroing each weight alone would cost (:func:`loss_saliency`,
+``s_i E[x_j^2] W_ij^2 / 2``, a score whose ranking is what counts), and set one threshold on
+that score for the whole model (:func:`layer_sparsities`). Each layer's sparsity is the share
+of its weights below the threshold, kept within ``spread`` of the overall target;
+``prune_weights`` then prunes each layer to its own sparsity, with the same per-row refit as
+before.
 
 Measured (no training, every decoder linear layer, against
 ``prune_weights`` at one sparsity everywhere, ``spread=0.1``): quality kept rose at 50%, 60%
@@ -151,12 +152,16 @@ class OutputSensitivity:
 
 
 def loss_saliency(weight: Tensor, sensitivity: Tensor, energy: Tensor) -> Tensor:
-    """Estimated loss increase from zeroing each weight alone, ``s_i E[x_j^2] W_ij^2 / 2``.
+    """Score what zeroing each weight alone would cost the loss: ``s_i E[x_j^2] W_ij^2 / 2``.
 
-    The diagonal (Fisher) estimate: the loss gradient at output ``i`` times what weight ``ij``
-    wrote there, squared, with the two treated as independent. Shaped like ``weight``, which
-    may be a stack of blocks ``(..., rows, cols)`` with statistics ``(..., rows)`` and
-    ``(..., cols)``.
+    The diagonal (Fisher) form: the loss gradient at output ``i`` times what weight ``ij``
+    wrote there, squared, with the two treated as independent. Only its ranking means
+    anything. With ``s`` from :class:`OutputSensitivity` and a loss averaged over the ``N``
+    positions of each backward pass, each position's gradient carries a factor ``1/N``, so the
+    value is the Fisher estimate of the loss increase divided by ``N^2``, and backward passes
+    over fewer positions weigh more per position. ``N`` is not known here (a loss may leave
+    positions out), so nothing is rescaled. Shaped like ``weight``, which may be a stack of
+    blocks ``(..., rows, cols)`` with statistics ``(..., rows)`` and ``(..., cols)``.
     """
     dev = weight.device
     s, e = sensitivity.to(dev, torch.float32), energy.to(dev, torch.float32)
@@ -177,10 +182,13 @@ def layer_sparsities(
     Each layer's sparsity is the share of its saliencies below the threshold, clipped to
     ``target +- spread`` and to ``1 - 1/columns`` (every row keeps a weight, as
     :class:`~substill.compression.gradual.GradualPruner` requires); the threshold is set so
-    that the weights removed over all layers are exactly ``target`` of the total. Where many
+    that the planned shares, weighted by layer size, come to exactly ``target``. Where many
     saliencies tie at the threshold (a constant or all-zero layer), the layers share out
     only the part of the tie the target still needs. Large layers are estimated from a random
-    sample of ``sample`` saliencies.
+    sample of ``sample`` saliencies, so a layer's share is an estimate of the share below the
+    threshold. What a pruner then removes can differ from the plan: it rounds each row's
+    count with :func:`~substill.compression.weight_prune.kept_per_row` (a 9-input row at 0.5
+    keeps 5, so 44% is removed).
 
     Args:
         saliencies: One tensor per layer, for example from :func:`loss_saliency`, read once:

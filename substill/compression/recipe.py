@@ -3,13 +3,16 @@
 The recipe measured on language models, in one call each, for any network whose weight
 matrices :mod:`.matrices` describes (linear layers, convolutions, attention, recurrent layers):
 
-1. **Budget.** With a ``loss``, backward passes of the original model estimate what removing
-   each weight would cost, and one threshold on that estimate gives each matrix its share of
-   the cut (:mod:`.allocation`). Without one, every matrix gets the same share.
+1. **Budget.** With a ``loss``, backward passes of the original model score each weight by a
+   diagonal Fisher estimate of what removing it would cost, a score whose ranking is what
+   counts, and one threshold on that score gives each matrix its share of the cut
+   (:mod:`.allocation`). Without one, every matrix gets the same share.
 2. **Cut and refit.** Matrices are pruned in the order the forward pass reaches them, each
-   measured on inputs that come through the matrices already pruned: each row keeps the
-   weights that write the most signal and the rest are refitted by least squares to keep its
-   output (:func:`~.weight_prune.prune_weights`). This is :func:`prune`.
+   measured on inputs that come through the matrices already pruned. Each row keeps the
+   weights SparseGPT's sequential score ranks highest, and the kept weights absorb the error
+   of those cut, column by column: SparseGPT's approximation to a least-squares refit, not
+   its solution. A row the refit leaves worse off than cutting alone is cut with nothing
+   refitted (:func:`~.weight_prune.prune_refit`). This is :func:`prune`.
 3. **Prune while distilling.** :func:`prune_while_distilling` cuts a copy part of the way, then
    trains it to match the original while :class:`~.gradual.GradualPruner` removes the rest on a
    cubic schedule, so the last cuts land on a model that has already adapted.
@@ -135,7 +138,8 @@ class Distilled:
 # prune_while_distilling's defaults by kind; a kind not listed gets START_GAP and must pass lr.
 # The rates are those of the measured runs (experiments/refine and experiments/anynet). A
 # vision model starts at its target: cutting during training lost there to a one-shot start
-# with the same distillation (ViT-B/16 and ResNet-50, 70% removed in 3,000 steps).
+# with the same distillation (ViT-B/16 and ResNet-50, 70% removed in 3,000 steps). That rests
+# on one run per model, lost by 0.7 points (ViT-B/16) and 1.2 points (ResNet-50).
 LEARNING_RATES: dict[str, float] = {"language": 1e-5, "vision": 1e-4}
 START_GAPS: dict[str, float] = {"vision": 0.0}
 START_GAP = 0.2
@@ -196,7 +200,7 @@ def _named(model: nn.Module, layers: Iterable[nn.Module | Matrix]) -> list[Matri
 
 
 def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[float]:
-    """Each matrix's sparsity from one threshold on the estimated loss of zeroing each weight.
+    """Each matrix's sparsity from one threshold on every weight's loss saliency.
 
     A matrix, or a block of one (an expert no token went to), that no gradient reaches does not
     affect the loss, so its weights score zero.
@@ -367,8 +371,10 @@ def prune(
             other layers counts.
         sparsity: The share of the pruned matrices' weights to remove, over all of them.
         loss: ``loss(model, batch)``, a scalar to backpropagate (a language model's next-token
-            loss, a classifier's cross-entropy). With it, each matrix's share comes from the
-            loss each weight's removal would cost; without it, every matrix gets ``sparsity``.
+            loss, a classifier's cross-entropy). With it, each matrix's share comes from a
+            score that ranks what each weight's removal would cost the loss
+            (:func:`~substill.compression.allocation.loss_saliency`); without it, every matrix
+            gets ``sparsity``.
         spread: How far a matrix's share may move from ``sparsity`` (with ``loss``).
         layers: The modules or matrices to prune; a module's matrices are named as in
             ``model``. Default: every matrix the forward pass reaches but the output head and a
