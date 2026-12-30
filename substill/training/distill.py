@@ -32,7 +32,7 @@ from ..api import profile as profile_fn
 from ..autodetect import BranchSpec
 from ..compression.diff_rank import RankBudgetController
 from ..compression.quantization import check_bits, qad_finetune, quantize_student
-from ..losses.generative_kd import KDLoss, kd_loss
+from ..losses.generative_kd import KDLoss, _kl, kd_loss
 from ..losses.subspace import F_ASDLoss, Objective, Schedule, default_schedule
 from ..util.batches import (
     IGNORE_INDEX,
@@ -749,9 +749,9 @@ def _eval_kl(
             t_logp = F.log_softmax(t_logits.float(), dim=-1)
             s_logp = F.log_softmax(s_logits.float(), dim=-1)
             if direction == "forward":
-                kl = (t_logp.exp() * (t_logp - s_logp)).sum(-1)
+                kl = _kl(t_logp, s_logp)
             elif direction == "reverse":
-                kl = (s_logp.exp() * (s_logp - t_logp)).sum(-1)
+                kl = _kl(s_logp, t_logp)
             else:
                 raise ValueError(f"unknown direction: {direction!r}")
             if mask is not None:

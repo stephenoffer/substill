@@ -63,6 +63,7 @@ import torch
 import torch.nn as nn
 from torch import Tensor
 
+from ..compression.mlp_width import _full_precision
 from ..util.hf import head_dim_of
 
 
@@ -133,14 +134,17 @@ def joint_group_covariance(
     q_grouped = q_h.view(*leading, G, H_per_G, d_h)
 
     # Per group, stack queries / key / value into (token-count, d_h) rows.
-    cov = torch.zeros(G, d_h, d_h, dtype=q_act.dtype, device=q_act.device)
+    # Summed in at least float32 at full precision, whatever the activations' dtype.
+    dtype = torch.promote_types(q_act.dtype, torch.float32)
+    cov = torch.zeros(G, d_h, d_h, dtype=dtype, device=q_act.device)
     for g in range(G):
         # queries in this group: (..., H_per_G, d_h)
         qg = q_grouped[..., g, :, :].reshape(-1, d_h)
         kg = k_h[..., g, :].reshape(-1, d_h)
         vg = v_h[..., g, :].reshape(-1, d_h)
-        x = torch.cat([qg, kg, vg], dim=0)  # ((H_per_G + 2) · n_tokens, d_h)
-        cov[g] = x.T @ x  # (d_h, d_h)
+        x = torch.cat([qg, kg, vg], dim=0).to(dtype)  # ((H_per_G + 2) · n_tokens, d_h)
+        with _full_precision(x.device):
+            cov[g] = x.T @ x  # (d_h, d_h)
     return cov
 
 

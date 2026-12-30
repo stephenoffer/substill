@@ -40,6 +40,7 @@ from torch import Tensor
 
 from ..util.batches import attention_mask_of, run, to_device
 from ..util.hf import head_dim_of
+from .mlp_width import _full_precision
 
 
 def cpi_rank_map(
@@ -231,9 +232,10 @@ def apply_ov_align_init(
                 if v is None:
                     continue
                 vh = keep(v).float().reshape(-1, G, d_h)  # (N, G, d_h), real tokens only
-                for g in range(G):
-                    vg = vh[:, g, :]
-                    acc[i][g] += (vg.T @ vg).double()
+                with _full_precision(vh.device):
+                    for g in range(G):
+                        vg = vh[:, g, :]
+                        acc[i][g] += (vg.T @ vg).double()
     finally:
         for h in hooks:
             h.remove()

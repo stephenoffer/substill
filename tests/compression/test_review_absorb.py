@@ -409,3 +409,70 @@ def test_closed_form_absorb_is_the_same_for_an_eager_teacher():
     with torch.no_grad():
         a, b = s_eager(input_ids=ids).logits, s_sdpa(input_ids=ids).logits
     torch.testing.assert_close(a, b, rtol=1e-3, atol=1e-3)
+
+
+@pytest.mark.parametrize("family", ["gemma", "gemma2"])
+def test_gamma_fold_llama_refuses_norms_it_cannot_fold(family):
+    """Gemma's RMSNorm scales by 1 + weight, and Gemma2's post-attention norm doesn't feed the
+    MLP; folding either would change the teacher, so the fold refuses before copying."""
+    from substill.compression.llama_absorb import gamma_fold_llama
+
+    cls = {"gemma": "Gemma", "gemma2": "Gemma2"}[family]
+    if not hasattr(transformers, f"{cls}Config"):
+        pytest.skip(f"this transformers has no {cls}")
+    cfg = getattr(transformers, f"{cls}Config")(
+        vocab_size=61,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=1,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+    )
+    teacher = getattr(transformers, f"{cls}ForCausalLM")(cfg)
+    with pytest.raises(NotImplementedError):
+        gamma_fold_llama(teacher)
+
+
+def test_seq_absorb_rmsnorm_does_not_overflow_in_half_precision():
+    from substill.compression.seq_absorb import RMSNorm
+
+    norm = RMSNorm(8).half()
+    x = torch.full((2, 8), 300.0, dtype=torch.float16)
+    out = norm(x)
+    assert torch.isfinite(out).all() and torch.allclose(out.float(), torch.ones(2, 8), atol=1e-2)
+    y = torch.randn(3, 8)
+    ref = y * torch.rsqrt(y.pow(2).mean(-1, keepdim=True) + 1e-5)
+    assert torch.equal(RMSNorm(8)(y), ref)  # float32 is unchanged
+
+
+def test_hooked_grams_stay_full_precision_under_autocast():
+    """Calibration often runs under autocast; the second moments hooks record must not drop to
+    bfloat16 inside it."""
+    from substill.compression.llama_absorb import llama_norm_input_second_moments
+    from substill.profiling.gqa_basis import GQAConfig, joint_group_covariance
+
+    torch.manual_seed(0)
+    cfg_t = transformers.LlamaConfig(
+        vocab_size=50,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+    )
+    teacher = transformers.LlamaForCausalLM(cfg_t).eval()
+    batches = [{"input_ids": torch.randint(0, 50, (2, 16))} for _ in range(2)]
+    ref = llama_norm_input_second_moments(teacher, batches, device="cpu")
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        got = llama_norm_input_second_moments(teacher, batches, device="cpu")
+    # Autocast changes the activations after the first layer; the first norm reads the
+    # embedding output, which it doesn't, so only the product's precision can move it.
+    assert ((got[0] - ref[0]).abs().max() / ref[0].abs().max()) < 1e-5
+
+    cfg = GQAConfig(num_attention_heads=4, num_key_value_heads=2, head_dim=8)
+    q, k, v = torch.randn(3, 5, 32), torch.randn(3, 5, 16), torch.randn(3, 5, 16)
+    exact = joint_group_covariance(q.double(), k.double(), v.double(), cfg)
+    half = joint_group_covariance(q.bfloat16(), k.bfloat16(), v.bfloat16(), cfg)
+    assert half.dtype == torch.float32  # bfloat16 activations, float32 sums
+    assert ((half.double() - exact).abs().max() / exact.abs().max()) < 1e-2

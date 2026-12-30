@@ -51,6 +51,7 @@ from torch import Tensor
 from ..util.batches import attention_mask_of
 from ..util.device import accum_device, eval_mode, resolve_device, to_float64
 from ..util.hf import head_dim_of, student_like
+from .mlp_width import _full_precision
 
 __all__ = [
     "gamma_fold_llama",
@@ -174,7 +175,25 @@ def gamma_fold_llama(teacher: nn.Module) -> nn.Module:
     it corrupts the embedding. `untie_lm_head` is therefore run first, on the copy. (This is
     the same tied-embedding obstruction SliceGPT hits on GPT-2 -- there it blocks the
     mean-removal fold; here it would silently poison the gamma fold.)
+
+    Raises:
+        NotImplementedError: If a norm does not compute ``weight * norm0(x)`` (Gemma's
+            RMSNorm scales by ``1 + weight``) or a layer has a ``pre_feedforward_layernorm``
+            (Gemma2 on), where ``post_attention_layernorm`` does not feed the MLP. Checked
+            before anything is copied or changed.
     """
+    from ..profiling.gamma_fold import _require_weight_scaled
+
+    for i, layer in enumerate(teacher.model.layers):
+        if hasattr(layer, "pre_feedforward_layernorm"):
+            raise NotImplementedError(
+                f"model.layers.{i} has a pre_feedforward_layernorm, so its "
+                f"post_attention_layernorm does not feed the MLP; gamma_fold_llama does not "
+                f"support this layout"
+            )
+        for norm in (layer.input_layernorm, layer.post_attention_layernorm):
+            _require_weight_scaled(norm, f"model.layers.{i}")
+    _require_weight_scaled(teacher.model.norm, "model.norm")
     t = untie_lm_head(copy.deepcopy(teacher))
     for layer in t.model.layers:
         g = layer.input_layernorm.weight.detach().clone()
@@ -280,7 +299,8 @@ def llama_norm_input_second_moments(teacher, calib, *, device=None) -> Tensor:
             x = inp[0].detach().to(dev).float().reshape(-1, d)
             if keep:
                 x = x[keep[0]]
-            acc[i] += x.T @ x
+            with _full_precision(x.device):  # hooks run inside the caller's autocast
+                acc[i] += x.T @ x
             n[i] += x.shape[0]
 
         return pre

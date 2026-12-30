@@ -19,6 +19,8 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from ..losses.generative_kd import _kl, _p_times
+
 Method = Literal["uniform", "entropy", "disagreement", "completion"]
 
 
@@ -36,9 +38,8 @@ def entropy_weights(teacher_logits: Tensor, *, temperature: float = 1.0) -> Tens
     if teacher_logits.dim() < 2:
         raise ValueError(f"teacher_logits must be at least (T, V), got {teacher_logits.shape}")
     logp = F.log_softmax(teacher_logits / temperature, dim=-1)
-    p = logp.exp()
-    # entropy = -sum p log p  (nats)
-    return -(p * logp).sum(dim=-1)
+    # entropy = -sum p log p (nats), with 0 log 0 = 0 for a -inf logit
+    return -_p_times(logp, logp)
 
 
 def disagreement_weights(
@@ -59,8 +60,7 @@ def disagreement_weights(
         )
     t_logp = F.log_softmax(teacher_logits / temperature, dim=-1)
     s_logp = F.log_softmax(student_logits / temperature, dim=-1)
-    t_p = t_logp.exp()
-    return (t_p * (t_logp - s_logp)).sum(dim=-1)
+    return _kl(t_logp, s_logp)  # 0 log 0 = 0 for a -inf logit
 
 
 def completion_mask(

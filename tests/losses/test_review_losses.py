@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -187,3 +189,29 @@ def test_whitened_procrustes_stays_rotation_invariant():
     base = procrustes_distance(Zs, Zt)
     assert float(procrustes_distance(Zs @ R, Zt)) == pytest.approx(float(base), abs=1e-5)
     assert float(procrustes_distance(Zs, Zt @ R)) == pytest.approx(float(base), abs=1e-5)
+
+
+def test_token_weights_and_eval_kl_are_finite_with_a_masked_vocabulary_column():
+    """A -inf logit has p = 0; entropy, disagreement and distill's KL report must not go NaN."""
+    from substill.profiling.token_weighting import disagreement_weights, entropy_weights
+    from substill.training.distill import _eval_kl
+
+    torch.manual_seed(0)
+    t = torch.randn(2, 5, 7)
+    s = torch.randn(2, 5, 7)
+    t[..., 3] = float("-inf")
+    assert torch.isfinite(entropy_weights(t)).all()
+    assert torch.isfinite(disagreement_weights(t, s)).all()
+
+    class Fixed(torch.nn.Module):
+        def __init__(self, logits):
+            super().__init__()
+            self.logits = logits
+            self.w = torch.nn.Parameter(torch.zeros(()))
+
+        def forward(self, input_ids=None, **_):
+            return self.logits + self.w
+
+    batches = [{"input_ids": torch.zeros(2, 5, dtype=torch.long)}]
+    assert math.isfinite(_eval_kl(Fixed(t), Fixed(s), batches, "cpu"))
+    assert math.isfinite(_eval_kl(Fixed(s), Fixed(t), batches, "cpu", direction="reverse"))
