@@ -6,8 +6,9 @@ no such stream: a BN+ReLU sits between every pair of convs, and ReLU does not co
 dense basis rotation. So the residual-stream rotation LRD relies on is unavailable here.
 
 What *is* available is the same **principle** one level down. `substill/vision/resnet.py` keeps a
-bottleneck's inner channels by **variance** — a surrogate, exactly the kind
-`docs/init_findings.md` §2/§9 found never beats an arbitrary choice on transformers. The
+bottleneck's inner channels by activation energy (``E[a^2]``, which the code calls
+variance) — a surrogate, exactly the kind `docs/init_findings.md` §2/§9 found never beats an
+arbitrary choice on transformers. The
 un-surrogated move is to choose the channels **against the KD loss, through the whole
 network**: put a soft gate on every inner channel, train the gates (and the weights) against
 KD under a channel budget, then harden to the same width the variance baseline uses.

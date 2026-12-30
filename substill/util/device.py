@@ -2,11 +2,19 @@
 
 The rules:
 
-* ``device=None`` (the default everywhere) means "where the model already is". Nothing moves.
-* An explicit ``device`` moves the model there -- unless the model is dispatched over several
-  devices with ``device_map`` (accelerate), which cannot be moved as a whole and is left alone.
+* ``device=None`` (the default everywhere) means "where the model already is". A function given
+  one model leaves it there. A function that trains a student against a teacher
+  (:func:`~substill.distill`, :func:`~substill.qad_finetune`,
+  :func:`~substill.vision.distill_classifier`) leaves the teacher where it is and moves the
+  student to the teacher's input device. Re-absorption measures the teacher where it is and
+  edits the student where it is. A teacher is never moved to its student.
+* An explicit ``device`` moves the model there (both models, for a teacher and a student).
+* A model dispatched over several devices with ``device_map`` (accelerate) cannot be moved as
+  a whole and is never moved: it stays, its inputs go to its own input device, and asking for
+  another device warns.
 * Inputs go to the model's input-embedding device, which is right for dispatched models too.
-* Functions that only measure a model put it in eval mode and give it back in the mode it had.
+* Functions that only measure a model put it in eval mode and give it back in the mode it had;
+  :func:`~substill.distill` gives both models back in the mode they came in.
 * float64 statistics are kept on the CPU when the model is on an Apple GPU, which has no
   float64.
 """
@@ -57,7 +65,8 @@ def eval_mode(*models: nn.Module) -> Iterator[None]:
     """Put ``models`` in eval mode inside the block; restore every submodule's own mode after.
 
     Each submodule is restored to the mode it had, so a model in training with a frozen part
-    held in eval mode (a BatchNorm, a dropout) comes back exactly as it went in.
+    held in eval mode (a BatchNorm, a dropout) comes back exactly as it went in. A submodule
+    added inside the block (a quantized layer replacing a linear) takes its model's mode.
     """
     modes = {id(s): (s, s.training) for m in models for s in m.modules()}
     try:
@@ -65,6 +74,8 @@ def eval_mode(*models: nn.Module) -> Iterator[None]:
             m.eval()
         yield
     finally:
+        for m in models:
+            m.train(modes[id(m)][1])
         for s, was_training in modes.values():
             s.training = was_training
 

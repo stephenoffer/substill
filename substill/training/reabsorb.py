@@ -207,10 +207,12 @@ def reabsorb_gpt2(
 
     Returns the new profile, which the caller should also push into the
     loss function via ``loss_fn.refresh_from_profile(new_profile)``.
-    """
-    if device is None:
-        device = next(student.parameters()).device
 
+    All or nothing: every new weight is computed before any is written, so an error leaves the
+    student and the optimizer state as they were. ``device`` is where the teacher is measured,
+    and an explicit one moves it there; ``None`` measures it where it is, wherever the student
+    is. The student is not moved.
+    """
     profile_new = recompute_principal_components(teacher, profile_old, calib_batches, device=device)
 
     # Old / new V tuples per absorbed module.
@@ -218,6 +220,13 @@ def reabsorb_gpt2(
     new_targets = list(gpt2_absorb_targets(teacher, student, profile_new))
     if len(old_targets) != len(new_targets):
         raise RuntimeError("re-absorb target count changed between profiles")
+
+    updates: list[tuple[Tensor, Tensor]] = []  # (student parameter, its re-absorbed value)
+
+    def update(name: str, param: Tensor, value: Tensor) -> None:
+        if value.shape != param.shape:
+            raise RuntimeError(f"reabsorb {name}: shape mismatch {value.shape} vs {param.shape}")
+        updates.append((param, value.to(dtype=param.dtype, device=param.device)))
 
     # Per-weight rotation.
     for (name_o, t_mod, s_mod, V_in_old, V_out_old), (
@@ -234,61 +243,39 @@ def reabsorb_gpt2(
         W_T = t_mod.weight.detach()
         W_init_old = absorbed_weight(W_T, V_in_old.to(W_T), V_out_old.to(W_T), layout=layout)
         W_init_new = absorbed_weight(W_T, V_in_new.to(W_T), V_out_new.to(W_T), layout=layout)
-        W_s = s_mod.weight.data
-        Delta = W_s.to(W_init_old) - W_init_old
+        Delta = s_mod.weight.detach().to(W_init_old) - W_init_old
 
         R_in = _rotation_in(V_in_new, V_in_old)
         R_out = _rotation_out(V_out_new, V_out_old)
-        Delta_new = _rotate_2d(Delta, R_out, R_in, layout)
-        W_new = (W_init_new + Delta_new).to(W_s.dtype).to(W_s.device)
-        if W_new.shape != W_s.shape:
-            raise RuntimeError(f"reabsorb {name_o}: shape mismatch {W_new.shape} vs {W_s.shape}")
-        W_s.copy_(W_new)
+        update(name_o, s_mod.weight, W_init_new + _rotate_2d(Delta, R_out, R_in, layout))
 
-        # Bias.
         b_t = getattr(t_mod, "bias", None)
         b_s = getattr(s_mod, "bias", None)
         if b_s is not None and b_t is not None:  # in output space for Linear and Conv1D alike
             b_t_d = b_t.detach()
             b_init_old = absorbed_bias(b_t_d, V_out_old.to(b_t_d))
             b_init_new = absorbed_bias(b_t_d, V_out_new.to(b_t_d))
-            db = b_s.data.to(b_init_old) - b_init_old
-            db_new = _rotate_1d(db, R_out)
-            b_s.data.copy_((b_init_new + db_new).to(b_s.dtype).to(b_s.device))
-
-        # Optimizer state: reset both moments and the step, for the weight and the bias.
-        _reset_optim_state(optimizer, s_mod.weight)
-        if b_s is not None:
-            _reset_optim_state(optimizer, b_s)
+            db = b_s.detach().to(b_init_old) - b_init_old
+            update(f"{name_o}.bias", b_s, b_init_new + _rotate_1d(db, R_out))
 
     # Embedding tables: wte, wpe — output-side residual rotation only.
     V_r_old = gpt2_residual_basis(teacher, student, profile_old)
     V_r_new = gpt2_residual_basis(teacher, student, profile_new)
     R_r = _rotation_out(V_r_new, V_r_old)  # (s_h, s_h)
-    W_emb_t = teacher.transformer.wte.weight.detach()
-    W_pos_t = teacher.transformer.wpe.weight.detach()
-    Vr_old_e = V_r_old.to(W_emb_t)
-    Vr_new_e = V_r_new.to(W_emb_t)
-    R_r_e = R_r.to(W_emb_t)
+    for name in ("wte", "wpe"):
+        W_t = getattr(teacher.transformer, name).weight.detach()
+        emb = getattr(student.transformer, name).weight
+        init_old, init_new = W_t @ V_r_old.to(W_t), W_t @ V_r_new.to(W_t)
+        d = emb.detach().to(init_old) - init_old
+        update(f"transformer.{name}", emb, init_new + d @ R_r.to(W_t).T)
 
-    wte = student.transformer.wte.weight
-    wpe = student.transformer.wpe.weight
-    wte_init_old = W_emb_t @ Vr_old_e
-    wte_init_new = W_emb_t @ Vr_new_e
-    d_wte = wte.data.to(wte_init_old) - wte_init_old
-    wte.data.copy_((wte_init_new + d_wte @ R_r_e.T).to(wte.dtype).to(wte.device))
-
-    wpe_init_old = W_pos_t @ Vr_old_e
-    wpe_init_new = W_pos_t @ Vr_new_e
-    d_wpe = wpe.data.to(wpe_init_old) - wpe_init_old
-    wpe.data.copy_((wpe_init_new + d_wpe @ R_r_e.T).to(wpe.dtype).to(wpe.device))
-
-    # Embeddings: zero m, zero v, reset step — same policy as the linear path
-    # (_reset_optim_state). The previous rotate-m + zero-v + no-step-reset
-    # variant produced m/eps updates of ~10^8x effective LR after a re-absorb,
-    # which is the failure mode that made training diverge.
-    for p in (wte, wpe):
-        _reset_optim_state(optimizer, p)
+    for param, value in updates:
+        param.data.copy_(value)
+    # Optimizer state: reset both moments and the step of every re-projected parameter,
+    # embeddings included. Rotating m while zeroing v (with no step reset) produced m/eps
+    # updates of ~10^8x the effective LR after a re-absorb, and training diverged.
+    for param, _ in updates:
+        _reset_optim_state(optimizer, param)
 
     return profile_new
 

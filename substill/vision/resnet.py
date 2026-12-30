@@ -16,8 +16,9 @@ or the residual add, so blocks compress independently with no cross-block coupli
 
 **Why channel *selection* (not PCA rotation).** A BN+ReLU sits between the convs, and
 ReLU is element-wise — it does not commute with an arbitrary basis rotation. So we select
-the top-variance inner channels (one-hot bases) exactly as the transformer path does for
-the FFN intermediate dim. At full width the student reproduces the teacher bit-for-bit.
+the inner channels with the most activation energy (one-hot bases), as the transformer path
+does for the FFN intermediate dim. At full width the student reproduces the teacher
+bit-for-bit.
 """
 
 from __future__ import annotations
@@ -67,14 +68,16 @@ def channel_variance_scores(
 ) -> dict[str, dict[str, Tensor]]:
     """Per-channel activation energy for each Bottleneck's ``conv1``/``conv2`` channels.
 
-    A channel is scored where the next conv reads it, ``relu(bn(conv(x)))``: BatchNorm
-    renormalizes every channel, so the raw conv output's scale says nothing about what the
-    next layer receives (a channel scaled up by ``c`` with its BN statistics scaled to match
-    computes the same function but would score ``c^2`` higher before BN).
+    A channel's score is the uncentered second moment ``E[a^2]`` of its activation ``a`` over
+    batch and spatial positions, not its variance: a channel with a large constant output
+    scores high. A channel is scored where the next conv reads it, ``relu(bn(conv(x)))``:
+    BatchNorm renormalizes every channel, so the raw conv output's scale says nothing about
+    what the next layer receives (a channel scaled up by ``c`` with its BN statistics scaled to
+    match computes the same function but would score ``c^2`` higher before BN).
 
     Returns ``{block_name: {"conv1": scores(width,), "conv2": scores(width,)}}`` where a
-    higher score means the channel carries more activation variance (the importance signal
-    the builder selects on). Cheap: a single forward over ``n_batches`` calibration batches.
+    higher score means more activation energy (the importance signal the builder selects
+    on). Cheap: a single forward over ``n_batches`` calibration batches.
     """
     device = resolve_device(model, device)
     blocks = list(_bottlenecks(model))
@@ -155,7 +158,7 @@ def build_resnet_student(
     """Build a channel-narrowed ResNet student of ``teacher`` and absorb its weights.
 
     Each Bottleneck's inner width ``w`` is reduced to ``round(w * width_ratio)`` by keeping
-    the top-variance channels (per ``scores``); ``conv1/conv2/conv3`` and ``bn1/bn2`` are
+    the highest-scoring channels (per ``scores``); ``conv1/conv2/conv3`` and ``bn1/bn2`` are
     rebuilt at the narrowed width and initialized with the conv2d absorbed projection. The
     block input/output channels, downsample, and residual add are untouched. At
     ``width_ratio == 1.0`` the student equals the teacher exactly.
@@ -285,9 +288,12 @@ def distill_classifier(
     logits — the same losses the LLM path uses, no sequence dimension. An optional
     cross-entropy term on the labels (``ce_weight``) stabilizes early training. No
     on-policy/rollout stages (those are language-generation specific).
+
+    ``device=None`` trains where the teacher is and moves the student there, as
+    :func:`substill.distill` does; an explicit ``device`` moves both.
     """
-    device = resolve_device(student, device)  # None: where the student already is
-    resolve_device(teacher, device)
+    device = resolve_device(teacher, device)  # None: where the teacher already is
+    resolve_device(student, device)
     teacher.eval()
     student.train()
     kd_fn = kd_loss(generative_kd)
