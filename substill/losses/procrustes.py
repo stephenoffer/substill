@@ -9,17 +9,16 @@ inside the retained subspace does not change the loss), which
 addresses the "CKA is too permissive / coord_mse is too rigid"
 trade-off from the design brief.
 
-When ``whiten=True`` (default), each side is whitened to have
-covariance ``I_k`` before alignment — the pure rotational alignment
-then strips scale and within-subspace shape differences, leaving only
-the matching of principal directions.
+When ``whiten=True`` (default), each side is multiplied by the inverse square root of its
+uncentered second moment ``Z^T Z / (N - 1)``, shrunk toward a scaled identity by
+``min(1, k / N)`` (see `_whiten`), before alignment. With many tokens per retained dimension
+this strips scale and within-subspace shape differences, leaving the matching of principal
+directions; with ``N <= k`` tokens only the scale is removed, since ``N`` samples cannot
+estimate a ``k x k`` shape.
 
-Implementation note: every eigendecomposition is computed via
-``torch.linalg.eigh`` on a symmetric matrix, never via
-``torch.linalg.svd`` / ``svdvals``. PyTorch's cuSOLVER SVD path
-occasionally hangs on ill-conditioned covariances under certain CUDA
-driver versions — using eigh on ``M^T M`` (for nuclear norm) and on
-``Z^T Z + ridge`` (for whitening) sidesteps the issue entirely.
+Implementation note: the whitening uses ``torch.linalg.eigh`` on a ridged symmetric matrix.
+The optimal rotation tries ``torch.linalg.svd`` first and falls back to ``eigh`` on
+``M^T M`` only if the SVD raises ``LinAlgError``.
 """
 
 from __future__ import annotations
@@ -48,11 +47,20 @@ def _inv_sqrt_via_eigh(cov: Tensor, eps: float) -> Tensor:
 
 
 def _whiten(Z: Tensor, *, eps: float = 1e-5) -> Tensor:
-    """Return Z whitened so that (1/N) Z^T Z ≈ I_k.
+    """Return ``Z @ S^(-1/2)`` for ``S`` a shrunk second moment of ``Z``.
 
-    Z has shape ``(N, k)``. Always uses the eigh-based path (no SVD);
-    on CUDA this avoids the cuSOLVER SVD hang observed on some driver
-    versions.
+    Z has shape ``(N, k)``. ``S_hat = Z^T Z / (N - 1)`` is the uncentered second moment, and
+    the whitening uses ``S = (1 - rho) S_hat + rho (tr(S_hat) / k) I`` with
+    ``rho = min(1, k / N)``: shrinkage toward a scaled identity, after Ledoit and Wolf
+    (2004), with the weight set by the sample size. Fully whitening each side with its own
+    ``S_hat`` would make both sides' Grams ``(N - 1) I`` once ``N <= k``, and some rotation
+    then matches any two inputs exactly: the loss and its gradient vanish. For ``N`` a few
+    times ``k`` the full whitening still drives the loss down by fitting sampling noise. With
+    the shrinkage, ``N <= k`` whitens by the scalar ``sqrt(tr(S_hat) / k)`` alone (unwhitened
+    Procrustes, normalized for scale), and ``N >> k`` approaches full whitening. The shrinkage
+    lifts every eigenvalue by about ``rho`` times the mean one, so a direction whose variance is
+    below that is whitened less than fully: on a spectrum with condition number ``kappa`` the
+    loss reaches its fully whitened value only once ``N >> k * kappa``.
 
     The inverse-square-root factor is detached before the multiply, so
     gradients flow through ``Z`` but not back through the eigh — this
@@ -60,11 +68,14 @@ def _whiten(Z: Tensor, *, eps: float = 1e-5) -> Tensor:
     (``1 / (lambda_i - lambda_j)`` in eigh's vjp), and whitening stays
     semantically a data-dependent normalization.
     """
-    N = Z.shape[0]
+    N, k = Z.shape
     if N < 2:
         return Z
     with torch.no_grad():
-        cov = (Z.detach().T @ Z.detach()) / max(1, N - 1)
+        second = (Z.detach().T @ Z.detach()) / (N - 1)
+        rho = min(1.0, k / N)
+        target = second.diagonal().mean() * torch.eye(k, dtype=Z.dtype, device=Z.device)
+        cov = (1.0 - rho) * second + rho * target
         try:
             inv_sqrt = _inv_sqrt_via_eigh(cov, eps)
         except torch.linalg.LinAlgError:
@@ -156,7 +167,11 @@ def covariance_calibration(
     Z_s: Tensor,
     Z_t: Tensor,
 ) -> Tensor:
-    """``||Cov(Z_s) - Cov(Z_t)||_F^2 / k^2`` — second-moment calibration."""
+    """``||M(Z_s) - M(Z_t)||_F^2 / k^2`` — second-moment calibration.
+
+    ``M(Z) = Z^T Z / (N - 1)`` is the uncentered second moment, not a covariance: the mean is
+    not subtracted.
+    """
     if Z_s.shape != Z_t.shape:
         raise ValueError(f"covariance_calibration shapes differ: {Z_s.shape} vs {Z_t.shape}")
     k = Z_s.shape[-1]
