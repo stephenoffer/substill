@@ -118,3 +118,68 @@ def test_bootstrap_angles_compare_every_pair_at_one_common_rank(monkeypatch):
     )["0"]
     assert out.k == 5
     assert out.max_angle_deg == pytest.approx(90.0, abs=1e-3)
+
+
+def _top_k_batches(lam_top, mean, *, C=32, k=4, n=64, seed=0):
+    """Batches with top-k variances lam_top..lam_top/4, the rest 0.01, offset by `mean`."""
+    g = torch.Generator().manual_seed(seed)
+    Q = torch.linalg.qr(torch.randn(C, C, generator=g))[0]
+    var = torch.cat([torch.linspace(lam_top, lam_top / 4, k), 0.01 * torch.ones(C - k)])
+    mu = torch.randn(C, generator=g)
+    mu = mu / mu.norm() * mean
+    return Q[:, :k], [(torch.randn(256, C, generator=g) * var.sqrt()) @ Q.T + mu for _ in range(n)]
+
+
+def _max_angle_deg(A, B):
+    s = torch.linalg.svdvals(A.T.double() @ B.double()).clamp(-1, 1)
+    return float(torch.rad2deg(torch.arccos(s)).max())
+
+
+@pytest.mark.parametrize("lam_top", [100.0, 225.0, 1e4])
+def test_oja_converges_when_the_top_variance_is_large(lam_top):
+    """The unnormalized step went NaN once oja_lr * lambda_max passed about 2 (lambda 200 at
+    the default lr); residual streams often have larger variances than that."""
+    from substill.profiling.streaming_pca import StreamingPCA
+
+    truth, batches = _top_k_batches(lam_top, 3.0, n=200)
+    oja = StreamingPCA(32, k=4, backend="oja")
+    for b in batches:
+        oja.update(b)
+    assert _max_angle_deg(oja.top_k()[0], truth) < 2.0
+
+
+def test_randomized_pca_tracks_the_centered_subspace_under_a_large_mean():
+    """E[xx^T] Omega - mu mu^T Omega was formed in float32, which cancels to noise when the
+    mean is large next to the spread (74 degrees off at mean / top std = 1000)."""
+    from substill.profiling.streaming_pca import StreamingPCA
+
+    truth, batches = _top_k_batches(1.0, 1000.0)
+    rand = StreamingPCA(32, k=4, backend="randomized", seed=1)
+    for b in batches:
+        rand.update(b)
+    basis, eigenvalues = rand.top_k()
+    assert basis.dtype == eigenvalues.dtype == torch.float32
+    assert _max_angle_deg(basis, truth) < 2.0
+
+
+mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+
+
+@mps
+def test_covariance_of_apple_gpu_activations_is_summed_on_the_cpu():
+    """.to(cpu, float64) casts on the Apple GPU first, which has no float64, so profile()
+    raised on the first batch there."""
+    from substill.profiling.activation_capture import CovarianceAccumulator
+
+    acc = CovarianceAccumulator(16)
+    acc.update((torch.randn(4, 8, 16) + 3).to("mps"))
+    assert acc.sum_xx.device.type == "cpu" and acc.n == 32
+
+
+@mps
+def test_randomized_pca_takes_apple_gpu_activations():
+    from substill.profiling.streaming_pca import StreamingPCA
+
+    rand = StreamingPCA(16, k=2, backend="randomized", device="mps")
+    rand.update((torch.randn(4, 8, 16) + 3).to("mps"))
+    assert rand.top_k()[0].device.type == "mps"

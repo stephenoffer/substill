@@ -111,7 +111,8 @@ class CovarianceAccumulator:
             act = act.reshape(-1, act.shape[-1])
 
         self._ensure_buffers(act)
-        act = act.to(dtype=torch.float64, device=self.device)
+        # Move, then widen: a single .to(device, float64) casts on an Apple GPU, which can't.
+        act = act.to(self.device).double()
         batch_size = act.shape[0]
 
         self.n += batch_size

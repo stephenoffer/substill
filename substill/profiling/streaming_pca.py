@@ -14,11 +14,16 @@ Three backends:
     ``C x C``. One pass over the data, so no power iterations.
 
 ``"oja"``
-    Online k-PCA via normalized Oja updates on a rank-k projector
-    ``U in R^{C x k}`` with periodic QR re-orthogonalization.
+    Online k-PCA via normalized Oja updates on a rank-k basis
+    ``U in R^{C x k}`` with periodic QR re-orthogonalization: each step is divided by
+    ``1 + oja_lr * ||C_b U||`` (``C_b`` the batch covariance), which bounds it whatever the
+    variance scale.
 
-All three estimate the principal subspace of the **centered** covariance, so they agree on
-data with a non-zero mean. :func:`substill.profile` always uses the exact covariance.
+All three estimate the principal subspace of the **centered** covariance. The exact and
+randomized backends center with float64 sums, so a mean that is large next to the spread does
+not steer them; Oja centers each batch by the running mean of the batches seen so far, which
+is approximate over the first batches. :func:`substill.profile` always uses the exact
+covariance.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from typing import Literal
 import torch
 from torch import Tensor
 
+from ..util.device import accum_device
 from .activation_capture import CovarianceAccumulator
 
 Backend = Literal["exact", "randomized", "oja"]
@@ -81,17 +87,20 @@ class StreamingPCA:
         self._gen.manual_seed(seed)
         self._n_samples = 0
         self._step = 0
-        self._sum = torch.zeros(channels, device=self.device, dtype=dtype)  # for centering
+        # The sums are float64: centering subtracts mu mu^T from E[x x^T], which cancels to
+        # noise in float32 once the mean is large next to the spread. On the CPU for MPS.
+        self._acc_device = accum_device(self.device)
+        self._sum = torch.zeros(channels, device=self._acc_device, dtype=torch.float64)
 
         if backend == "exact":
             self._acc = CovarianceAccumulator(channels)
         elif backend == "randomized":
             sketch_dim = k + oversample
-            self._omega = torch.randn(channels, sketch_dim, generator=self._gen, dtype=dtype).to(
-                self.device
+            omega = torch.randn(channels, sketch_dim, generator=self._gen, dtype=dtype)
+            self._omega = omega.to(device=self._acc_device, dtype=torch.float64)
+            self._Y = torch.zeros(
+                channels, sketch_dim, device=self._acc_device, dtype=torch.float64
             )
-            self._Y = torch.zeros(channels, sketch_dim, device=self.device, dtype=dtype)
-            self._C_times_omega_buf: Tensor | None = None
         elif backend == "oja":
             u = torch.randn(channels, k, generator=self._gen, dtype=dtype).to(self.device)
             u, _ = torch.linalg.qr(u)
@@ -117,20 +126,23 @@ class StreamingPCA:
             self._acc.update(activation)
             return
 
-        x = x.to(device=self.device, dtype=self.dtype)
-        self._sum += x.sum(0)
+        x64 = x.to(self._acc_device).double()  # moved first: an Apple GPU has no float64
+        self._sum += x64.sum(0)
 
         if self.backend == "randomized":
             # Accumulate X^T X @ Omega without building C x C; centered at finalize.
-            self._Y += x.T @ (x @ self._omega)
+            self._Y += x64.T @ (x64 @ self._omega)
             return
 
         if self.backend == "oja":
-            # Oja: U <- U + lr * (I - U U^T) X^T X U / N, on data centered by the running mean.
-            x = x - self._sum / self._n_samples
-            xt_x_u = x.T @ (x @ self._U)
-            proj = self._U @ (self._U.T @ xt_x_u)
-            self._U = self._U + (self.oja_lr / max(1, n)) * (xt_x_u - proj)
+            # Oja on data centered by the running mean, with C_b = X^T X / N for this batch:
+            # U <- U + lr * (I - U U^T) C_b U / (1 + lr * ||C_b U||). The normalization keeps
+            # each step below 1 in norm, so a large variance cannot blow U up between QR steps.
+            mean = (self._sum / self._n_samples).to(device=self.device, dtype=self.dtype)
+            x = x.to(device=self.device, dtype=self.dtype) - mean
+            cu = x.T @ (x @ self._U) / max(1, n)
+            proj = self._U @ (self._U.T @ cu)
+            self._U = self._U + (self.oja_lr / (1 + self.oja_lr * cu.norm())) * (cu - proj)
             self._step += 1
             if self._step % self.oja_reortho_every == 0:
                 self._U, _ = torch.linalg.qr(self._U)
@@ -158,7 +170,7 @@ class StreamingPCA:
         if self.backend == "randomized":
             if self._n_samples == 0:
                 raise RuntimeError("StreamingPCA.update was never called")
-            # Centered sketch: (E[x x^T] - mu mu^T) @ Omega.
+            # Centered sketch: (E[x x^T] - mu mu^T) @ Omega, in float64 (see __init__).
             mu = self._sum / float(self._n_samples)
             Y = self._Y / float(self._n_samples) - mu.unsqueeze(1) * (mu @ self._omega)
             Q, _ = torch.linalg.qr(Y)
@@ -174,8 +186,9 @@ class StreamingPCA:
             eigvals = eigvals[order]
             eigvecs = eigvecs[:, order]
             basis = Q @ eigvecs
-            self._basis = basis[:, : self.k].contiguous()
-            self._eigenvalues = eigvals[: self.k].clamp_min(0.0).contiguous()
+            out = {"device": self.device, "dtype": self.dtype}
+            self._basis = basis[:, : self.k].to(**out).contiguous()
+            self._eigenvalues = eigvals[: self.k].clamp_min(0.0).to(**out).contiguous()
             return self._basis, self._eigenvalues
 
         if self.backend == "oja":
