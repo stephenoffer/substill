@@ -523,16 +523,16 @@ def _step_losses(
         t_logits = logits_of(run(teacher, batch))
     with capture(student, profile) as s_hiddens:
         s_logits = logits_of(run(student, batch))
-    if s_logits.shape != t_logits.shape:  # absorbed init keeps them equal; guard anyway
-        n = min(s_logits.shape[1], t_logits.shape[1])
-        s_logits, t_logits = s_logits[:, :n], t_logits[:, :n]
+    if s_logits.shape != t_logits.shape:  # a student of the teacher's own class matches it
+        raise ValueError(
+            f"student logits {tuple(s_logits.shape)} and teacher logits "
+            f"{tuple(t_logits.shape)} differ; distill needs the same vocabulary and positions"
+        )
 
     labels = labels_of(batch) if prompt_lens is None else None
     task = shift_ce(s_logits, labels) if labels is not None else torch.zeros((), device=device)
     # Tuple and mapping batches mask alike: score position t only when it and t+1 are real.
     mask = next_token_mask(batch)
-    if mask is not None:
-        mask = mask[..., : s_logits.shape[1] - 1]
     if prompt_lens is not None:
         target = torch.arange(1, s_logits.shape[1], device=s_logits.device)
         generated = target[None, :] >= prompt_lens[:, None]

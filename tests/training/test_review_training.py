@@ -139,6 +139,34 @@ def test_teacher_correction_keeps_a_zero_embedding_row_at_zero():
     assert not teacher.model.embed_tokens.weight._backward_hooks
 
 
+@pytest.mark.parametrize(("t_extra", "s_extra", "s_vocab"), [(1, 2, 5), (0, 0, 6)])
+def test_logits_of_different_shapes_raise_a_clear_error(t_extra, s_extra, s_vocab):
+    """The guard trimmed both logits to the shorter length but not the labels, and never fixed a
+    vocabulary mismatch, so the loss failed with an unrelated shape error."""
+    from substill.training.distill import _step_losses
+
+    class Logits(torch.nn.Module):
+        def __init__(self, extra, vocab):
+            super().__init__()
+            self.extra, self.vocab = extra, vocab
+
+        def forward(self, input_ids, **kwargs):
+            return torch.zeros(input_ids.shape[0], input_ids.shape[1] + self.extra, self.vocab)
+
+    with pytest.raises(ValueError, match="student logits"):
+        _step_losses(
+            Logits(t_extra, 5),
+            Logits(s_extra, s_vocab),
+            {"input_ids": torch.tensor([[1, 2, 3]])},
+            substill.TeacherProfile([]),
+            lambda *args, **kwargs: torch.tensor(0.0),
+            0.0,
+            "forward_kl",
+            1.0,
+            "cpu",
+        )
+
+
 def test_the_fold_entry_lists_the_branches_that_did_not_fold(monkeypatch):
     """History used to record a fold even when every branch was skipped."""
     from substill.losses.subspace import F_ASDLoss

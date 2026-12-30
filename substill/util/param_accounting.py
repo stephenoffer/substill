@@ -1,10 +1,8 @@
 """Parameter accounting for distillation runs.
 
-The matched-compression search in
-[scripts/archive/fsd/fasd_ablation.py](../../scripts/archive/fsd/fasd_ablation.py) counts
-via ``sum(p.numel())``. ``model.parameters()`` already yields a tied tensor once, so that
-total is right, but it gives no per-edge breakdown. The rank allocator needs per-edge cost
-to budget rank assignments, so we centralize accounting here.
+``sum(p.numel() for p in model.parameters())`` counts a tied tensor once, so its total is
+right, but it gives no per-edge breakdown; this module adds one. Nothing in the library uses
+it: the archived experiment scripts under ``scripts/archive/fsd/`` did.
 
 Usage::
 
