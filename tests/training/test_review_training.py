@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 import torch
+from torch.optim.optimizer import register_optimizer_step_pre_hook
 
 import substill
 
@@ -120,3 +121,57 @@ def test_the_fold_entry_lists_the_branches_that_did_not_fold(monkeypatch):
     result = substill.distill(teacher, student, batches(), profile=profile, total_steps=5)
     (entry,) = [h for h in result.history if h.get("stage") == "fold_projectors"]
     assert entry["skipped"] == returned[0]
+
+
+# -- the FSD pipeline -------------------------------------------------------------------
+
+
+def _step_lrs(factored: bool, **train_kwargs) -> list[list[tuple[bool, float]]]:
+    """(stiefel?, lr) of every parameter group at every optimizer step of an FSD run."""
+    config = substill.FSDConfig(arch_multiplier=0.5, use_cpsd_factored=factored, total_steps=10)
+    pipe = substill.FSDPipeline(tiny_llama(), config=config)
+    seen = []
+    handle = register_optimizer_step_pre_hook(
+        lambda opt, args, kwargs: seen.append(
+            [(bool(g.get("stiefel")), g["lr"]) for g in opt.param_groups]
+        )
+    )
+    try:
+        pipe.run(batches(2), batches(), **train_kwargs)
+    finally:
+        handle.remove()
+    return seen
+
+
+def test_the_factored_pipeline_trains_at_the_given_lr_on_the_unfactored_schedule():
+    """StiefelAdam was built at config.lr whatever lr was passed, and ran with no schedule."""
+    plain, factored = _step_lrs(False, lr=1e-3), _step_lrs(True, lr=1e-3)
+    assert len(plain) == len(factored) == 10
+    for p_step, f_step in zip(plain, factored, strict=True):
+        euclidean = [lr for stiefel, lr in f_step if not stiefel]
+        assert euclidean == pytest.approx([lr for _, lr in p_step])  # the student, the projectors
+        assert [lr for stiefel, lr in f_step if stiefel] == pytest.approx([0.1 * euclidean[0]])
+    assert plain[0][0][1] == pytest.approx(1e-3)
+    assert plain[-1][0][1] < 1e-4  # cosine decay
+
+
+def test_distill_takes_a_lambda_scheduler_for_the_optimizer_it_is_given():
+    teacher, student, profile = teacher_and_student()
+    opt = torch.optim.SGD(student.parameters(), lr=0.1)
+    with pytest.raises(ValueError, match="optimizer"):
+        substill.distill(
+            teacher,
+            student,
+            batches(),
+            profile=profile,
+            scheduler=torch.optim.lr_scheduler.LambdaLR(opt, lambda s: 1.0),
+        )
+    with pytest.raises(TypeError, match="LambdaLR"):
+        substill.distill(
+            teacher,
+            student,
+            batches(),
+            profile=profile,
+            optimizer=opt,
+            scheduler=torch.optim.lr_scheduler.StepLR(opt, 1),
+        )

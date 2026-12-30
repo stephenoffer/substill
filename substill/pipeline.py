@@ -330,20 +330,26 @@ class FSDPipeline:
             "total_steps": c.total_steps,
             "lr": c.lr,
         }
-        # When factored, train V_in/V_out on the Stiefel manifold (MT). Gate alphas and
-        # any other Euclidean params land in the standard AdamW group automatically.
-        # An optimizer the caller passes is used instead, and none is built.
-        if c.use_cpsd_factored and "optimizer" not in {**c.distill_kwargs, **overrides}:
+        given = {**kwargs, **c.distill_kwargs, **overrides}
+        # When factored, train V_in/V_out on the Stiefel manifold. Gate alphas and any other
+        # Euclidean params land in the standard AdamW group automatically. The optimizer runs
+        # at the lr distill is given, on distill's own warm-up and cosine schedule, so factored
+        # and unfactored students share the learning rate and its schedule. An optimizer the
+        # caller passes is used instead, and none is built.
+        if c.use_cpsd_factored and "optimizer" not in given:
+            from .training.distill import _warmup_cosine
             from .training.stiefel_optim import StiefelAdam, stiefel_param_groups
 
-            kwargs["optimizer"] = StiefelAdam(
+            optimizer = StiefelAdam(
                 stiefel_param_groups(
                     self.student,
-                    base_lr=c.lr,
+                    base_lr=given["lr"],
                     stiefel_lr_ratio=c.stiefel_lr_ratio,
                     reorth_every=c.stiefel_reorth_every,
                 )
             )
+            kwargs["optimizer"] = optimizer
+            kwargs["scheduler"] = _warmup_cosine(optimizer, given["total_steps"])
         if self.rank_controller is not None:
             kwargs["rank_controller"] = self.rank_controller
             kwargs["rank_anneal"] = c.diff_rank_anneal

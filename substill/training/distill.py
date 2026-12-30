@@ -77,6 +77,7 @@ def distill(
     total_steps: int = 200,
     lr: float = 5e-5,
     optimizer: torch.optim.Optimizer | None = None,
+    scheduler: torch.optim.lr_scheduler.LambdaLR | None = None,
     rank_controller: RankBudgetController | None = None,
     rank_anneal: float = 0.97,
     grad_clip: float | None = 1.0,
@@ -124,10 +125,12 @@ def distill(
     total_steps, lr, grad_clip
         Training length, AdamW learning rate (warm-up, then cosine decay) and gradient-norm
         clip (``None`` or 0 disables it).
-    optimizer
-        Your own optimizer, used as is (no learning-rate schedule is added). The feature
-        loss builds its projectors on the first forward; they are then added to this
-        optimizer as a new parameter group at ``lr``, with the optimizer's other defaults.
+    optimizer, scheduler
+        Your own optimizer, used as is, and optionally a ``LambdaLR`` over it that is stepped
+        after every optimizer step; without one, no learning-rate schedule is added. The
+        feature loss builds its projectors on the first forward; they are then added to this
+        optimizer as a new parameter group at ``lr``, with the optimizer's other defaults, and
+        follow the scheduler's first lambda.
     rank_controller, rank_anneal
         A differentiable rank controller whose budget penalty joins the loss; its gate
         temperature is annealed by ``rank_anneal`` every evaluation interval.
@@ -174,6 +177,14 @@ def distill(
         raise ValueError(f"temperature must be > 0, got {temperature}")
     if quantize:
         check_bits(quantize_bits)
+    if scheduler is not None:
+        if not isinstance(scheduler, torch.optim.lr_scheduler.LambdaLR):
+            raise TypeError(
+                f"scheduler must be a LambdaLR, whose lambda the projectors' group can share; "
+                f"got {type(scheduler).__name__}"
+            )
+        if optimizer is None or scheduler.optimizer is not optimizer:
+            raise ValueError("scheduler must schedule the optimizer passed with it")
     device = resolve_device(teacher, device)  # None: where the teacher already is
     resolve_device(student, device)
     with _as_found(teacher, student):
@@ -197,9 +208,7 @@ def distill(
             schedule=schedule,
         ).to(device)
 
-        own_optimizer = optimizer is None
-        scheduler = None
-        if own_optimizer:
+        if optimizer is None:
             optimizer, scheduler = _adamw_warmup_cosine(
                 [p for p in student.parameters() if p.requires_grad]
                 + [p for p in loss_fn.parameters() if p.requires_grad],
@@ -470,12 +479,20 @@ def _step_losses(teacher, student, batch, profile, loss_fn, frac, kd_kind, tempe
 
 
 def _adamw_warmup_cosine(params, lr: float, total_steps: int):
-    """AdamW with a short linear warm-up, then cosine decay to zero.
-
-    The schedule follows the global step only. Re-absorption resets Adam's ``state["step"]``
-    for the rotated parameters, which restarts their bias correction but not this warm-up.
-    """
+    """AdamW at ``lr`` on :func:`_warmup_cosine`'s schedule."""
     optimizer = torch.optim.AdamW(params, lr=lr)
+    return optimizer, _warmup_cosine(optimizer, total_steps)
+
+
+def _warmup_cosine(
+    optimizer: torch.optim.Optimizer, total_steps: int
+) -> torch.optim.lr_scheduler.LambdaLR:
+    """The schedule ``distill`` trains on: a short linear warm-up, then cosine decay to zero.
+
+    The warm-up is ``min(50, max(1, total_steps // 20))`` steps. The schedule follows the global
+    step only. Re-absorption resets Adam's ``state["step"]`` for the rotated parameters, which
+    restarts their bias correction but not this warm-up.
+    """
     warmup = min(50, max(1, total_steps // 20))
 
     def factor(s: int) -> float:
@@ -484,7 +501,7 @@ def _adamw_warmup_cosine(params, lr: float, total_steps: int):
         progress = (s - warmup) / max(1, total_steps - warmup)
         return 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress)))
 
-    return optimizer, torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, factor)
 
 
 def _halve_lr(optimizer, scheduler) -> None:
@@ -564,7 +581,8 @@ def _maybe_generate_and_push(student, prompts, replay, max_new_tokens, device):
 def _adopt_new_params(optimizer, scheduler, module: nn.Module, lr: float) -> None:
     """Add parameters ``module`` created since the optimizer was built, at ``lr``.
 
-    With distill's own ``scheduler`` they follow its schedule; a caller's optimizer has none.
+    With a ``scheduler`` (distill's own, or one passed with the optimizer) they follow its first
+    lambda; without one they stay at ``lr``.
     """
     known = {id(p) for group in optimizer.param_groups for p in group["params"]}
     new = [p for p in module.parameters() if p.requires_grad and id(p) not in known]
