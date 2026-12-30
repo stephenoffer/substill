@@ -194,8 +194,10 @@ def profile(
     3. Gather the top principal components ``V`` and eigenvalues per
        branch.
     4. For each branch, run :func:`choose_behavioral_rank` on a small
-       subset of calibration batches to pick the smallest ``k`` whose
-       projection preserves teacher logits.
+       subset of calibration batches to pick a ``k`` whose projection keeps the teacher's
+       token-weighted KL within ``rank_tol`` while ``k - 1`` does not: the smallest such ``k``
+       when the KL falls with rank, the usual case but not a guarantee. A branch that misses
+       ``rank_tol`` even at ``max_rank`` gets ``max_rank`` and a warning.
     5. Pack into a :class:`TeacherProfile`.
 
     Parameters

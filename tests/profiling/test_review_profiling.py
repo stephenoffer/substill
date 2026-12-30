@@ -183,3 +183,68 @@ def test_randomized_pca_takes_apple_gpu_activations():
     rand = StreamingPCA(16, k=2, backend="randomized", device="mps")
     rand.update((torch.randn(4, 8, 16) + 3).to("mps"))
     assert rand.top_k()[0].device.type == "mps"
+
+
+def _monotone_scores(monkeypatch, passes_from):
+    """Replace the KL score with a step that meets any tolerance from rank `passes_from` on."""
+    from substill.profiling import behavioral_rank
+
+    def score(teacher, spec, basis, k, *args):
+        return 0.0 if k >= passes_from else 1.0
+
+    monkeypatch.setattr(behavioral_rank, "_score_rank", score)
+
+
+@pytest.mark.parametrize(("passes_from", "min_rank"), [(10, 1), (3, 3), (5, 3), (1, 1), (32, 1)])
+def test_linear_search_returns_the_smallest_passing_rank(monkeypatch, passes_from, min_rank):
+    """It returned the first ladder rung that passed: 16 where bisection finds 10."""
+    from substill.autodetect import BranchSpec
+    from substill.profiling.behavioral_rank import choose_behavioral_rank
+
+    _monotone_scores(monkeypatch, passes_from)
+    spec = BranchSpec("x", "", "attn.o")
+    args = (nn.Linear(2, 2), spec, torch.eye(32), [torch.zeros(1, 2)])
+    for search in ("linear", "bisect"):
+        k, _ = choose_behavioral_rank(*args, search=search, min_rank=min_rank)
+        assert k == passes_from, search
+
+
+@pytest.mark.parametrize("search", ["linear", "bisect"])
+def test_rank_search_warns_when_even_max_rank_misses_the_tolerance(monkeypatch, search):
+    from substill.autodetect import BranchSpec
+    from substill.profiling.behavioral_rank import choose_behavioral_rank
+
+    _monotone_scores(monkeypatch, 64)
+    spec = BranchSpec("x", "", "attn.o")
+    with pytest.warns(UserWarning, match="max_rank"):
+        k, _ = choose_behavioral_rank(
+            nn.Linear(2, 2), spec, torch.eye(32), [torch.zeros(1, 2)], search=search
+        )
+    assert k == 32
+
+
+def test_kl_of_bfloat16_logits_is_computed_in_float32():
+    """log_softmax in bfloat16 put a 7e-4 floor under a KL whose true value is 5e-7."""
+    from substill.profiling.behavioral_rank import _weighted_kl
+
+    g = torch.Generator().manual_seed(0)
+    ref = (3 * torch.randn(4, 8, 1000, generator=g)).bfloat16()
+    pat = (ref.float() + 1e-2 * torch.randn(4, 8, 1000, generator=g)).bfloat16()
+    r, p = ref.double().log_softmax(-1), pat.double().log_softmax(-1)
+    truth = float((r.exp() * (r - p)).sum(-1).sum())
+    total, _ = _weighted_kl(ref, pat, None)
+    assert total == pytest.approx(truth, rel=1e-2)
+
+
+def test_full_rank_patch_leaves_a_bfloat16_model_unchanged():
+    """Projecting in bfloat16 rounded V, so V V^T was not the identity at full rank, and the
+    KL itself was bfloat16 noise: about 3e-4 in size, of either sign, where it should be 0."""
+    from substill.autodetect import autodetect_branches
+    from substill.profiling.behavioral_rank import choose_behavioral_rank
+    from tests.helpers import lm_batches, orthonormal, tiny_gpt2
+
+    torch.manual_seed(0)
+    model = tiny_gpt2(n_layer=1).to(torch.bfloat16).eval()
+    spec = next(s for s in autodetect_branches(model) if s.kind == "attn.o")
+    _, curve = choose_behavioral_rank(model, spec, orthonormal(32, 32), lm_batches(n=2), tol=1.0)
+    assert curve[0][0] == 32 and abs(curve[0][1]) < 1e-6
