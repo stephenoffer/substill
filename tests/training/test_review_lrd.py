@@ -91,6 +91,46 @@ def test_a_centering_norm_without_a_bias_is_refused():
         LRDConfig.for_ratio(teacher, 0.5)
 
 
+@pytest.mark.parametrize(
+    ("pool", "per_norm", "want"),
+    [
+        ("balanced", True, ["norm"]),  # the default: one pass serves the basis and the gains
+        ("balanced", False, ["norm", "residual"]),
+        ("pooled", True, ["norm", "residual"]),
+        ("pooled", False, ["residual"]),
+    ],
+)
+def test_prepare_measures_each_second_moment_once(monkeypatch, pool, per_norm, want):
+    """The default measured the per-norm moments twice and the pooled one it did not use."""
+    import substill.lrd as lrd_mod
+
+    calls = []
+    for name, tag in (
+        ("llama_norm_input_second_moments", "norm"),
+        ("llama_residual_second_moment", "residual"),
+    ):
+        real = getattr(lrd_mod, name)
+
+        def counted(*a, _real=real, _tag=tag, **k):
+            calls.append(_tag)
+            return _real(*a, **k)
+
+        monkeypatch.setattr(lrd_mod, name, counted)
+    teacher = _tiny("Llama")
+    cfg = LRDConfig.for_ratio(
+        teacher,
+        0.5,
+        steps=0,
+        calib_batches=2,
+        device="cpu",
+        basis_pool=pool,
+        per_norm_gain=per_norm,
+    )
+    lrd = LearnedRestriction(teacher, cfg).prepare(_data())
+    assert sorted(calls) == sorted(want)
+    assert lrd.restricted.per_norm == per_norm
+
+
 def test_write_back_without_a_free_residual_is_a_clear_error():
     """It raised AttributeError on the missing D."""
     teacher = _tiny("Llama")

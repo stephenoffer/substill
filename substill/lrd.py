@@ -85,7 +85,6 @@ from torch import Tensor
 from .compression.llama_absorb import (
     check_head_geometry,
     gamma_fold_llama,
-    llama_balanced_second_moment,
     llama_logit_metric,
     llama_norm_input_second_moments,
     llama_residual_second_moment,
@@ -423,9 +422,11 @@ class LRDConfig:
 
     A single pooled gain is measurably wrong -- 39% too large at layer 0's norms on
     llama-160m at 3.07x, because the pooled second moment is dominated by the high-norm deep
-    layers and describes the raw embedding not at all. Costs a ``(2L+1, d, d)`` buffer
-    (59 MB on llama-160m, 1.7 GB on a 2560-wide 32-layer teacher); set ``False`` to fall back
-    to the pooled gain when that does not fit.
+    layers and describes the raw embedding not at all. Keeps a ``(2L+1, d, d)`` buffer through
+    training (59 MB on llama-160m, 1.7 GB on a 2560-wide 32-layer teacher); set ``False`` to
+    fall back to the pooled gain when that does not fit. With ``basis_pool="balanced"`` the same
+    moments are still measured once during :meth:`LearnedRestriction.prepare`, to choose the
+    basis, and freed afterwards.
     """
     # --- data / bookkeeping ---
     calib_batches: int = 16
@@ -637,16 +638,28 @@ class LearnedRestriction:
         folded.requires_grad_(False)
         self.folded = folded
 
-        # `S` is the pooled moment: still the fallback for the single RMS gain, and the metric
-        # the historical `basis_pool="pooled"` path takes its basis from.
-        S = llama_residual_second_moment(folded, calib, device=str(dev))
-        # The basis is taken from a moment where every layer gets an equal vote. Summing raw
-        # second moments lets the high-norm deep layers drown out the rest (§11).
-        basis_S = (
-            llama_balanced_second_moment(folded, calib, device=str(dev))
-            if c.basis_pool == "balanced"
-            else S
+        # One calibration pass per statistic in use. The (2L+1, d, d) moments at each norm's
+        # input give the per-norm gains and the balanced basis; `S`, the pooled moment, is the
+        # fallback single RMS gain and the metric the historical `basis_pool="pooled"` path
+        # takes its basis from.
+        norm_S = (
+            llama_norm_input_second_moments(folded, calib, device=str(dev))
+            if c.per_norm_gain or c.basis_pool == "balanced"
+            else None
         )
+        S = (
+            llama_residual_second_moment(folded, calib, device=str(dev))
+            if not c.per_norm_gain or c.basis_pool == "pooled"
+            else None
+        )
+        if c.basis_pool == "balanced":
+            # Every layer gets an equal vote: `llama_balanced_second_moment`, from the moments
+            # in hand. Summing raw second moments lets the high-norm deep layers drown out the
+            # rest (§11).
+            tr = norm_S.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-12)
+            basis_S = (norm_S / tr.view(-1, 1, 1)).mean(0)
+        else:
+            basis_S = S
         if c.basis == "gn":
             M = llama_logit_metric(folded).to(dev)
             V0 = residual_basis(basis_S, c.hidden, method="gn", M=M)
@@ -658,11 +671,8 @@ class LearnedRestriction:
         # Score neurons by what they write into the *retained* subspace: a neuron writing
         # hard into a direction V0 discards costs the student nothing.
         idx = ffn_energy_indices(folded, calib, c.intermediate, device=str(dev), V=V0)
-        norm_S = (
-            llama_norm_input_second_moments(folded, calib, device=str(dev))
-            if c.per_norm_gain
-            else None
-        )
+        if not c.per_norm_gain:
+            norm_S = None  # it served the basis only
         self.restricted = RestrictedLlama(
             folded, S, V0, idx, c.n_head, c.n_kv, free=c.free_core, norm_S=norm_S
         ).to(dev)

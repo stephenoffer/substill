@@ -421,9 +421,10 @@ class RestrictedLlama(nn.Module):
     ----------
     folded : nn.Module
         The teacher, already gamma-folded (`gamma_fold_llama`). Kept frozen.
-    S : Tensor
-        ``E[h h^T]`` of the teacher's residual stream, used for the differentiable RMS
-        gain. Frozen.
+    S : Tensor or None
+        ``E[h h^T]`` of the teacher's residual stream, used for the single pooled
+        differentiable RMS gain. Frozen. May be ``None`` when ``norm_S`` is given, which
+        replaces it.
     V0 : Tensor
         ``(d, k)`` column-orthonormal starting point (PCA, identity, random -- the arm).
     idx : list[Tensor]
@@ -461,7 +462,7 @@ class RestrictedLlama(nn.Module):
     def __init__(
         self,
         folded,
-        S: Tensor,
+        S: Tensor | None,
         V0: Tensor,
         idx: list[Tensor],
         n_head: int,
@@ -490,8 +491,10 @@ class RestrictedLlama(nn.Module):
 
         self.V = nn.Parameter(V0.detach().clone().float())
         self.V.is_stiefel = True
-        self.register_buffer("S", S.detach().float())
-        self.register_buffer("trS", S.detach().float().diagonal().sum())
+        if S is None and norm_S is None:
+            raise ValueError("RestrictedLlama needs S (the pooled gain) or norm_S (per-norm gains)")
+        self.register_buffer("S", None if S is None else S.detach().float())
+        self.register_buffer("trS", None if S is None else S.detach().float().diagonal().sum())
 
         # Per-norm gains: the scale each RMSNorm's *own* input distribution loses under the
         # truncation. `norm_S` is the (2L+1, d, d) stack from
@@ -555,6 +558,8 @@ class RestrictedLlama(nn.Module):
     # -- the restriction map ------------------------------------------------
     def gain(self) -> Tensor:
         """Return the single pooled gain ``sqrt(d/k * rho(V))``. Differentiable in ``V``."""
+        if self.S is None:
+            raise RuntimeError("built without S, so there is no pooled gain; see gains()")
         rho = torch.einsum("di,dc,ci->", self.V, self.S, self.V) / self.trS.clamp_min(1e-12)
         return (self.d / self.k) ** 0.5 * rho.clamp_min(1e-12).sqrt()
 
