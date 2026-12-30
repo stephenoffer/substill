@@ -303,6 +303,23 @@ def find(model: nn.Module) -> list[Matrix]:
     return out
 
 
+def _real_rows(mat: Matrix, x: Tensor, mask: Tensor | None) -> Tensor | None:
+    """Which rows of ``x``, ``(blocks, n, cols)`` as :class:`watch` reports them, are real tokens.
+
+    A layer a module hook reads (a linear layer, GPT-2's ``Conv1D``, a convolution) reports its
+    rows in its input's order, batch first. When it reports as many rows as ``mask``, a
+    ``(batch, seq)`` attention mask, has entries, row ``r`` is taken to be position ``r`` of the
+    flattened mask, and the mask says whether it is real. ``None``, meaning every row counts,
+    for any other layer (an attention module's projections, which run sequence first, a
+    recurrent layer, a stack of experts, each seeing the tokens routed to it) and for a layer
+    that reports another number of rows (a pooled classifier head, a model that drops its own
+    padding).
+    """
+    if mask is None or mat.extract is None or x.shape[1] != mask.numel():
+        return None
+    return mask.reshape(-1).to(x.device) != 0
+
+
 def as_matrices(layers: Iterable[nn.Module | Matrix]) -> list[Matrix]:
     """Each item's matrices: a :class:`Matrix` as is, a module as :func:`find` gives them."""
     out = []

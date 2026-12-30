@@ -57,6 +57,7 @@ from substill.compression.allocation import OutputSensitivity, layer_sparsities
 from substill.compression.gradual import GradualPruner
 from substill.compression.matrices import (
     Matrix,
+    _real_rows,
     as_matrices,
     find,
     slow_attention,
@@ -219,7 +220,9 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
             for k, batch in enumerate(calib):
                 if batches is not None and k >= batches:
                     break
-                loss(model, to_device(batch, dev)).backward()
+                batch = to_device(batch, dev)
+                rec.mask = _padding(batch)
+                loss(model, batch).backward()
     finally:
         for h in drop:
             h.remove()
@@ -236,6 +239,18 @@ def _budget(model, mats, calib, loss, sparsity, spread, dev, batches) -> list[fl
 
 def _drop_grad(param: Tensor) -> None:
     param.grad = None
+
+
+def _padding(batch) -> Tensor | None:
+    """The batch's ``(batch, seq)`` attention mask if it marks any position as padding.
+
+    The statistics leave those positions out where a layer's rows line up with the mask
+    (:func:`~.matrices._real_rows`); with no mask, or no padding, every row counts.
+    """
+    mask = attention_mask_of(batch)
+    if mask is None or mask.dim() != 2 or bool(mask.all()):
+        return None
+    return mask
 
 
 def _stages(model: nn.Module, mats: list[Matrix]) -> list[list[int]]:
@@ -272,6 +287,7 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
     magnitude.
     """
     stages = _stages(model, mats)
+    padding = [None]  # the current batch's
     for s, stage in enumerate(stages):
         after = [i for st in stages[s + 1 :] for i in st] if early else []
         idx, size, grams = stage + after, len(stage), {}
@@ -279,16 +295,19 @@ def _cut(model, mats, targets, calib, forward, dev, early: bool, n: int, m: int)
         def on_call(k, g0, x, _y, _rows_of, idx=idx, size=size, grams=grams):
             if k >= size:
                 raise _StopError
-            g = _gram(x.detach())
             mat = mats[idx[k]]
+            keep = _real_rows(mat, x, padding[0])
+            g = _gram(x.detach() if keep is None else x.detach()[:, keep])
             if idx[k] not in grams:
                 grams[idx[k]] = g.new_zeros(mat.groups, mat.cols, mat.cols)
             grams[idx[k]][g0 : g0 + len(g)] += g
 
         with watch([mats[i] for i in idx], on_call):
             for batch in calib:
+                batch = to_device(batch, dev)
+                padding[0] = _padding(batch)
                 with contextlib.suppress(_StopError):
-                    forward(model, to_device(batch, dev))
+                    forward(model, batch)
         for i in stage:
             w, gram = mats[i].weight(), grams.get(i)
             new = prune_weights(w, None, targets[i], n=n, m=m, how="magnitude")
@@ -341,7 +360,11 @@ def prune(
         calib: Calibration batches, re-iterable (a list or a ``DataLoader``: it is read several
             times). Each is moved to the model's device and passed as
             :func:`substill.util.batches.run` does (a dict by name, a tensor alone, a tuple as
-            ``(input, mask, ...)``), or by ``forward``.
+            ``(input, mask, ...)``), or by ``forward``. Positions a ``(batch, seq)``
+            ``attention_mask`` marks as padding are left out of the refit's Grams and the
+            budget's statistics wherever a layer's rows line up with the mask (see
+            :class:`~substill.compression.allocation.OutputSensitivity`); every row of the
+            other layers counts.
         sparsity: The share of the pruned matrices' weights to remove, over all of them.
         loss: ``loss(model, batch)``, a scalar to backpropagate (a language model's next-token
             loss, a classifier's cross-entropy). With it, each matrix's share comes from the
@@ -453,7 +476,8 @@ def prune_while_distilling(
     Args:
         model: The original; it is not changed, and keeps its device, dtype and frozen weights.
         calib: Calibration batches for the budget and the first cut, as in :func:`prune`.
-        train: Training batches, cycled until ``steps`` steps have run.
+        train: Training batches, cycled until ``steps`` steps have run. Padding is left out of
+            the activity the cuts follow as it is out of ``calib``'s statistics.
         sparsity: The final share of the pruned matrices' weights to remove.
         steps: Optimizer steps.
         lr: Peak learning rate. Default: by kind, ``1e-5`` for a language model and ``1e-4``
@@ -612,6 +636,7 @@ def _distill(teacher, student, train, steps, lr, kd, forwards, dev, clip, amp, p
             batch = to_device(raw, dev)
             with torch.no_grad(), _autocast(t_dev, amp):
                 t_out = t_forward(teacher, to_device(raw, t_dev))
+            pruner.mask = _padding(batch)
             with _autocast(dev, amp):
                 s_out = s_forward(student, batch)
                 value = _kl(s_out, t_out, batch) if kd is None else kd(s_out, t_out, batch)

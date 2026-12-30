@@ -45,7 +45,7 @@ from collections.abc import Iterable, Sequence
 import torch
 from torch import Tensor, nn
 
-from substill.compression.matrices import Matrix, as_matrices, watch
+from substill.compression.matrices import Matrix, _real_rows, as_matrices, watch
 from substill.util.device import accum_device
 
 
@@ -61,8 +61,11 @@ class OutputSensitivity:
     By default every position counts. To leave out padding, set :attr:`mask` to the batch's
     ``(batch, seq)`` attention mask before its forward pass: both statistics then count the
     same positions. A zero gradient is not evidence of padding (a real token can have one), so
-    nothing is inferred from it. The mask applies to linear layers, whose rows are the batch's
-    positions; with it set, any other layer raises.
+    nothing is inferred from it. The mask applies where a layer's rows line up with it: a layer
+    a module hook reads (a linear layer, GPT-2's ``Conv1D``, a convolution) that sees exactly as
+    many rows as the mask has entries. Every row of any other layer counts, padding included:
+    an attention module's projections, a recurrent layer, a stack of experts, and a layer that
+    sees another number of rows (a pooled classifier head).
 
     Any layer :mod:`~substill.compression.matrices` describes can be measured: pass modules
     (each stands for the matrices :func:`~substill.compression.matrices.find` gives it, one
@@ -83,17 +86,9 @@ class OutputSensitivity:
 
     def _call(self, i: int, g0: int, x: Tensor, out: Tensor | None, rows_of) -> None:
         x = x.detach().float()
-        keep = None
-        if self.mask is not None:  # bound now: the backward runs after the mask moves on
-            if self.matrices[i].extract is None or self.matrices[i].groups > 1:
-                raise ValueError(
-                    f"mask applies to linear layers, and {self.matrices[i].name} is not one"
-                )
-            keep = self.mask.reshape(-1).to(x.device).bool()
-            if len(keep) != x.shape[1]:
-                raise ValueError(
-                    f"mask covers {len(keep)} positions but layer {i} saw {x.shape[1]} rows"
-                )
+        # bound now: the backward runs after the mask moves on
+        keep = _real_rows(self.matrices[i], x, self.mask)
+        if keep is not None:
             x = x[:, keep]
         self._add(self.energy, self.rows, i, g0, x)
         if out is not None and out.requires_grad:

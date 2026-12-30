@@ -10,9 +10,10 @@ schedule: large cuts early, small ones late, so the last cuts land on a model th
 already adapted.
 
 A weight's activity is ``|W_ij| sqrt(E[x_j^2])``, with ``E[x_j^2]`` measured on the training
-batches since the previous cut: the signal it carried lately, not what it carried before
-training began. Within a layer, every row keeps the same share (a row with fewer live weights
-keeps them all, and the other rows hold the difference). Cut weights stay at zero: their
+batches since the previous cut (on their real tokens, when :attr:`GradualPruner.mask` is set):
+the signal it carried lately, not what it carried before training began. Within a layer,
+every row keeps the same share (a row with fewer live weights keeps them all, and the other
+rows hold the difference). Cut weights stay at zero: their
 gradients are masked, they are set back to zero after every step, and the optimizer's
 per-weight state for them is cleared.
 
@@ -50,7 +51,7 @@ from collections.abc import Sequence
 import torch
 from torch import Tensor, nn
 
-from substill.compression.matrices import Matrix, as_matrices, watch
+from substill.compression.matrices import Matrix, _real_rows, as_matrices, watch
 from substill.compression.weight_prune import kept_per_row
 
 
@@ -103,6 +104,13 @@ class GradualPruner:
         start: Each layer's starting sparsity on the schedule. Default: the share of its
             weights that are zero now.
 
+    Attributes:
+        mask: ``None`` (the default), or the current training batch's ``(batch, seq)``
+            attention mask, set before its forward pass, to leave padding out of the activity.
+            It applies where a layer's rows line up with it, as in
+            :class:`~substill.compression.allocation.OutputSensitivity`.
+            :func:`~substill.prune_while_distilling` sets it from each batch.
+
     Raises:
         ValueError: If a target is outside [0, 1), below its layer's start, or ``sparsity``
             does not have one value per layer; if ``steps`` or ``every`` is below 1 or ``ramp``
@@ -153,6 +161,7 @@ class GradualPruner:
         self.energy = [  # E[x^2] per block and input, summed since the last cut
             torch.zeros(m.groups, m.cols, device=m.param.device) for m in self.matrices
         ]
+        self.mask: Tensor | None = None
         self._optimizer = None  # the last optimizer whose state for cut weights was cleared
         self._handles = []
         try:
@@ -181,6 +190,8 @@ class GradualPruner:
     def _record(self, i: int, g0: int, x: Tensor, _y, _rows_of) -> None:
         if self.matrices[i].module.training:
             x = x.detach().float()
+            keep = _real_rows(self.matrices[i], x, self.mask)
+            x = x if keep is None else x[:, keep]
             e = x[0].square().sum(0)[None] if len(x) == 1 else x.square().sum(1)
             self.energy[i][g0 : g0 + len(e)] += e
 

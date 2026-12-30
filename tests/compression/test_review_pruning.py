@@ -7,7 +7,8 @@ import pytest
 import torch
 from torch import nn
 
-from substill.compression.recipe import _plan, _stages, prune
+from substill.compression.allocation import OutputSensitivity
+from substill.compression.recipe import _plan, _stages, prune, prune_while_distilling
 from substill.compression.weight_prune import prune_refit, prune_weights
 from substill.util.batches import run
 
@@ -137,3 +138,138 @@ def test_each_swin_block_is_its_own_stage():
     for stage in _stages(model, mats):
         owners = {owner.search(mats[i].name)[0] for i in stage}
         assert len(owners) == 1, owners
+
+
+# -- padding --------------------------------------------------------------------------------
+
+
+class Tagger(nn.Module):
+    """Token by token, plus the mean of the real tokens: padding cannot change a real position.
+
+    ``pool`` sees one row per sequence, which does not line up with the mask.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.emb = nn.Embedding(50, 32)
+        self.layers = nn.ModuleList(
+            nn.Sequential(nn.Linear(32, 64), nn.GELU(), nn.Linear(64, 32)) for _ in range(2)
+        )
+        self.pool, self.head = nn.Linear(32, 32), nn.Linear(32, 50)
+
+    def forward(self, input_ids, attention_mask=None):
+        h = self.emb(input_ids)
+        for layer in self.layers:
+            h = h + layer(h)
+        real = torch.ones_like(input_ids) if attention_mask is None else attention_mask
+        real = real[..., None].float()
+        mean = (h * real).sum(1) / real.sum(1)
+        return self.head(h + self.pool(mean)[:, None])
+
+
+def padded(pad_ids, n=3):
+    """Batches of 4 sequences padded to 16 positions, on the left or the right, the padding
+    filled from ``pad_ids``. The real tokens and the mask depend only on the global seed."""
+    g = torch.Generator().manual_seed(1)
+    out = []
+    for _ in range(n):
+        ids = torch.randint(1, 50, (4, 16), generator=g)
+        mask = torch.ones(4, 16, dtype=torch.long)
+        mask[0, 10:] = mask[1, :5] = mask[2, 13:] = 0
+        ids = torch.where(mask.bool(), ids, pad_ids)
+        out.append({"input_ids": ids, "attention_mask": mask})
+    return out
+
+
+def tagger_loss(model, batch):
+    """A loss over the real positions only."""
+    real = batch["attention_mask"].bool()
+    return model(**batch)[real].logsumexp(-1).mean()
+
+
+def same_weights(a, b):
+    return all(torch.equal(x, y) for x, y in zip(a.parameters(), b.parameters(), strict=True))
+
+
+@pytest.mark.parametrize("loss", [None, tagger_loss], ids=["refit", "budget"])
+def test_prune_leaves_padding_out_of_the_refit_and_the_budget(loss):
+    # Pad token 0's embedding is large, like a row training rarely updates.
+    model = Tagger()
+    with torch.no_grad():
+        model.emb.weight[0] *= 50
+    zeros, other = padded(torch.zeros((), dtype=torch.long)), padded(torch.randint(1, 50, (16,)))
+    a, b = copy.deepcopy(model), copy.deepcopy(model)
+    report_a = prune(a, zeros, 0.5, loss=loss)
+    report_b = prune(b, other, 0.5, loss=loss)
+    assert report_a.targets == report_b.targets
+    assert same_weights(a, b)
+
+
+def test_prune_while_distilling_leaves_padding_out_of_the_cuts_during_training():
+    # The same calibration for both, and training batches that differ only in their padding.
+    # At lr 0 the weights move only by the cuts, which follow the activity seen in training.
+    model = Tagger()
+    with torch.no_grad():
+        model.emb.weight[0] *= 50
+    calib = padded(torch.zeros((), dtype=torch.long))
+    train_a = padded(torch.zeros((), dtype=torch.long))
+    train_b = padded(torch.randint(1, 50, (16,)))
+    kw = {"steps": 6, "lr": 0.0, "every": 2, "ramp": 1.0, "start_gap": 0.3}
+    a = prune_while_distilling(model, calib, train_a, 0.6, **kw)
+    b = prune_while_distilling(model, calib, train_b, 0.6, **kw)
+    assert len(a.cuts) == 3 and a.cuts == b.cuts
+    assert same_weights(a.student, b.student)
+
+
+def test_gpt2_prunes_the_same_whatever_its_left_padding_holds():
+    transformers = pytest.importorskip("transformers")
+    config = transformers.GPT2Config(
+        vocab_size=64, n_embd=16, n_layer=2, n_head=2, n_positions=32, resid_pdrop=0.0,
+        embd_pdrop=0.0, attn_pdrop=0.0,
+    )  # fmt: skip
+    model = transformers.GPT2LMHeadModel(config).eval()
+
+    def batches(pad):
+        g = torch.Generator().manual_seed(1)
+        out = []
+        for _ in range(3):
+            ids = torch.randint(64, (4, 12), generator=g)
+            mask = torch.ones(4, 12, dtype=torch.long)
+            mask[0, :4] = mask[2, :7] = 0
+            ids, pos = torch.where(mask.bool(), ids, pad), (mask.cumsum(1) - 1).clamp(min=0)
+            out.append({"input_ids": ids, "attention_mask": mask, "position_ids": pos})
+        return out
+
+    def loss(m, b):
+        return m(**b).logits[b["attention_mask"].bool()].logsumexp(-1).mean()
+
+    zeros, other = batches(torch.tensor(0)), batches(torch.randint(64, (12,)))
+    a, b = copy.deepcopy(model), copy.deepcopy(model)
+    assert prune(a, zeros, 0.5, loss=loss).targets == prune(b, other, 0.5, loss=loss).targets
+    assert same_weights(a, b)
+    kw = {"steps": 4, "lr": 0.0, "every": 2, "ramp": 1.0}
+    a = prune_while_distilling(model, zeros, zeros, 0.6, **kw).student
+    b = prune_while_distilling(model, zeros, other, 0.6, **kw).student
+    assert same_weights(a, b)
+
+
+def test_a_mask_without_padding_changes_nothing():
+    model = Tagger()
+    ids = [torch.randint(50, (4, 16)) for _ in range(3)]
+    dicts = [{"input_ids": i, "attention_mask": torch.ones_like(i)} for i in ids]
+    a, b = copy.deepcopy(model), copy.deepcopy(model)
+    prune(a, [{"input_ids": i} for i in ids], 0.5, loss=lambda m, x: m(**x).logsumexp(-1).mean())
+    prune(b, dicts, 0.5, loss=lambda m, x: m(**x).logsumexp(-1).mean())
+    assert same_weights(a, b)
+
+
+def test_output_sensitivity_counts_every_row_where_the_mask_does_not_line_up():
+    # A pooled linear layer sees one row per sequence and a convolution sees patches: neither
+    # lines up with the (batch, seq) mask, so every row counts instead of the mask raising.
+    lin, conv = nn.Linear(3, 2), nn.Conv1d(3, 2, 2)
+    x = torch.randn(2, 4, 3, requires_grad=True)
+    with OutputSensitivity([lin, conv]) as rec:
+        rec.mask = torch.tensor([[1, 1, 0, 0], [1, 1, 1, 0]])
+        (lin(x.mean(1)).sum() + conv(x.transpose(1, 2)).sum()).backward()
+    assert rec.rows[0].item() == 2 and rec.count[0].item() == 2
+    assert rec.rows[1].item() == 2 * 3 and rec.count[1].item() == 2 * 3
