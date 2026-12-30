@@ -20,6 +20,7 @@ import torch.nn as nn
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
 from ..util.device import resolve_device
 from ..util.validation import check_reiterable
+from ..util.zero_rows import freeze_zero_embedding_rows
 
 
 def correct_teacher(
@@ -41,6 +42,13 @@ def correct_teacher(
     returned ``steps`` can fall short; a partial accumulation group left at the end is applied,
     scaled as the mean over the batches it holds. No gradient is left on the teacher.
 
+    Half-precision (bf16, fp16) weights are trained through float32 master copies, written back
+    after every step: at the default ``lr`` an AdamW update is below bf16's resolution for most
+    weights, so updated in place they would barely move. The masters and their AdamW state take
+    12 bytes per half-precision weight while this runs. All-zero rows of the input embedding
+    (e.g. llama-160m's BOS) are kept at zero, as :func:`substill.distill` keeps the student's
+    (see :mod:`substill.util.zero_rows`).
+
     Returns a small dict with ``{"initial_loss", "final_loss", "steps"}``.
 
     Raises:
@@ -59,10 +67,27 @@ def correct_teacher(
         raise ValueError(f"{type(teacher).__name__} has no floating-point parameters to correct")
     for p in frozen:
         p.requires_grad_(True)
+    half = (torch.float16, torch.bfloat16)
+    masters = {p: p.detach().float().requires_grad_(True) for p in trainable if p.dtype in half}
+    params = [masters.get(p, p) for p in trainable]
+    zero_rows_hook = None
     try:
+        zero_rows_hook = freeze_zero_embedding_rows(teacher)
         teacher.train()
-        opt = torch.optim.AdamW(trainable, lr=lr)
+        opt = torch.optim.AdamW(params, lr=lr)
         opt.zero_grad()
+
+        def update() -> None:
+            for p, master in masters.items():
+                master.grad = None if p.grad is None else p.grad.float()
+                p.grad = None
+            if clip_grad is not None:
+                torch.nn.utils.clip_grad_norm_(params, clip_grad)
+            opt.step()
+            opt.zero_grad()
+            with torch.no_grad():
+                for p, master in masters.items():
+                    p.copy_(master)
 
         initial_loss = float("nan")
         last_loss = float("nan")
@@ -81,10 +106,7 @@ def correct_teacher(
             (loss / accum).backward()
             micro += 1
             if micro % accum == 0:
-                if clip_grad is not None:
-                    torch.nn.utils.clip_grad_norm_(trainable, clip_grad)
-                opt.step()
-                opt.zero_grad()
+                update()
                 seen += 1
             last_loss = float(loss.detach().item())
         tail = micro % accum
@@ -92,12 +114,12 @@ def correct_teacher(
             for p in trainable:
                 if p.grad is not None:
                     p.grad.mul_(accum / tail)  # each part was divided by accum
-            if clip_grad is not None:
-                torch.nn.utils.clip_grad_norm_(trainable, clip_grad)
-            opt.step()
+            update()
             seen += 1
         opt.zero_grad(set_to_none=True)
     finally:
+        if zero_rows_hook is not None:
+            zero_rows_hook.remove()
         for p in frozen:
             p.requires_grad_(False)
         teacher.eval()

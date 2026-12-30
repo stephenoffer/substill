@@ -105,6 +105,40 @@ def test_a_one_shot_iterator_is_refused_before_any_work():
         substill.correct_teacher(teacher, iter(batches()), steps=6)
 
 
+def test_teacher_correction_moves_a_bf16_teacher_as_far_as_fp32_would():
+    """Pure-bf16 AdamW at the default lr=5e-6 moved 7.5% of the weights, fp32 moved half."""
+    import copy
+
+    bf16 = tiny_llama().to(torch.bfloat16)
+    fp32 = copy.deepcopy(bf16).float()  # the same start
+    init = {k: v.clone() for k, v in bf16.state_dict().items()}
+    substill.correct_teacher(bf16, batches(), steps=20)
+    substill.correct_teacher(fp32, batches(), steps=20)
+    assert next(bf16.parameters()).dtype == torch.bfloat16
+    after = bf16.state_dict()
+    ref = {k: v.to(torch.bfloat16) for k, v in fp32.state_dict().items()}
+    n = sum(v.numel() for v in init.values())
+    moved = sum(int((after[k] != init[k]).sum()) for k in init) / n
+    ref_moved = sum(int((ref[k] != init[k]).sum()) for k in init) / n
+    assert ref_moved > 0.3 and moved > 0.8 * ref_moved
+    assert all(p.grad is None for p in bf16.parameters())
+
+
+def test_teacher_correction_keeps_a_zero_embedding_row_at_zero():
+    """Without distill's zero-row guard the gradient reached ~1e13 and row 0 left zero."""
+    teacher = tiny_llama(layers=12)
+    with torch.no_grad():
+        teacher.model.embed_tokens.weight[0].zero_()
+    before = {k: v.clone() for k, v in teacher.state_dict().items()}
+    with pytest.warns(RuntimeWarning, match="exactly zero"):
+        substill.correct_teacher(teacher, batches(bos=0), steps=4, lr=1e-3)
+    after = teacher.state_dict()
+    assert bool((after["model.embed_tokens.weight"][0] == 0).all())
+    assert all(torch.isfinite(v).all() for v in after.values())
+    assert any(not torch.equal(before[k], after[k]) for k in before)  # it did train
+    assert not teacher.model.embed_tokens.weight._backward_hooks
+
+
 def test_the_fold_entry_lists_the_branches_that_did_not_fold(monkeypatch):
     """History used to record a fold even when every branch was skipped."""
     from substill.losses.subspace import F_ASDLoss
