@@ -38,15 +38,21 @@ PCABackend = Literal["auto", "exact", "randomized", "oja"]
 
 @dataclass
 class BranchProfile:
-    """Profile for a single branch."""
+    """Profile for a single branch.
+
+    From :func:`profile`, ``principal_components`` and ``eigenvalues`` are the eigenvectors
+    (columns, by descending eigenvalue) and eigenvalues of the branch's second moment
+    ``E[x x^T]``: each eigenvalue is the mean square of ``x`` along its column, variance plus
+    squared mean. ``variance_rank`` comes from the centered covariance instead.
+    """
 
     name: str
     kind: str
     module_path: str
-    principal_components: Tensor  # (C, C) descending eigenvector matrix
-    eigenvalues: Tensor  # (C,)
+    principal_components: Tensor  # (C, C) eigenvectors of E[x x^T], descending
+    eigenvalues: Tensor  # (C,) eigenvalues of E[x x^T]
     behavioral_rank: int
-    variance_rank: int
+    variance_rank: int  # fewest covariance eigenvectors holding the variance threshold
     channels: int
     kl_curve: list[tuple[int, float]] = field(default_factory=list)
     slice: tuple[int, int] | None = None
@@ -184,15 +190,20 @@ def profile(
     n_calib_batches: int | None = None,
     behavioral_calib_batches: int | None = None,
     device: str | torch.device | None = None,
+    accumulator_device: str | torch.device | None = None,
 ) -> TeacherProfile:
     """Run the F-ASD profile over a calibration dataloader.
 
     The pipeline:
 
     1. Resolve branches (autodetect or user-supplied).
-    2. Run ``model`` over the loader, accumulate per-branch PCA.
-    3. Gather the top principal components ``V`` and eigenvalues per
-       branch.
+    2. Run ``model`` over the loader, accumulating each branch's float64 sums of ``x`` and
+       ``x x^T`` (padding left out).
+    3. Eigendecompose each branch's second moment ``E[x x^T]``, exactly and in float64:
+       ``V`` (all ``C`` columns, by descending eigenvalue) and its eigenvalues. The second
+       moment, not the covariance, because the rank search patches ``x`` with ``V_k V_k^T x``
+       and a student built from the profile carries ``V^T x``, neither with a mean term, so
+       the leading directions must hold the mean as well as the variance.
     4. For each branch, run :func:`choose_behavioral_rank` on a small
        subset of calibration batches to pick a ``k`` whose projection keeps the teacher's
        token-weighted KL within ``rank_tol`` while ``k - 1`` does not: the smallest such ``k``
@@ -211,20 +222,29 @@ def profile(
         step; PCA accumulation is always uniform across tokens. The last two need
         inputs ``profile`` doesn't have, so they warn and weight tokens uniformly.
     variance_threshold
-        Fraction of variance, in ``(0, 1]``, that ``variance_rank`` holds.
+        Fraction of variance, in ``(0, 1]``, that ``variance_rank`` holds. ``variance_rank``
+        is the fewest eigenvectors of the centered covariance holding that fraction; it is a
+        diagnostic, separate from the second-moment basis.
     max_rank
         Cap on the behavioral rank, at least 1. ``None`` means the branch's width.
     pca_backend
-        Deprecated and ignored. The profile always computes the exact covariance from the
-        streamed sums (``"auto"`` and ``"exact"`` are silent; other values raise a
-        ``DeprecationWarning``). For a randomized or online estimate, feed
-        :class:`substill.StreamingPCA` directly.
+        Deprecated and ignored. The profile always decomposes the second moment exactly, in
+        float64, from the streamed sums (``"auto"`` and ``"exact"`` are silent; other values
+        raise a ``DeprecationWarning``). :class:`substill.StreamingPCA` gives randomized or
+        online estimates, of the centered covariance's subspace.
     n_calib_batches
         Max batches to consume from ``dataloader`` for PCA, at least 1. ``None``
         means use all.
     behavioral_calib_batches
         Max batches used for the rank-picking forward passes, at least 1. Smaller
         than ``n_calib_batches`` is fine; default takes up to 8.
+    accumulator_device
+        Where the float64 sums live while the loader runs, and where each branch's
+        eigendecomposition runs. ``None`` (the default) uses the model's input device (the CPU
+        for an Apple GPU, which has no float64). Every branch keeps its sums at once, about
+        ``8 * C * (C + 1)`` bytes for a branch of width ``C``; Llama-2-7B in branch mode needs
+        about 84 GB. ``"cpu"`` keeps them in host memory, at the cost of copying each batch's
+        activations there and decomposing on the CPU.
 
     Raises:
         ValueError: If an option is out of range, or a branch collected no activations
@@ -284,7 +304,8 @@ def profile(
         )
 
         # PCA accumulation pass.
-        engine = BranchCaptureEngine(model, branches, accumulator_device=str(device))
+        acc_device = str(device if accumulator_device is None else torch.device(accumulator_device))
+        engine = BranchCaptureEngine(model, branches, accumulator_device=acc_device)
         accumulators = engine.run(itertools.chain(head, tail), device=device)
         empty = [
             s.name for s in branches if s.name not in accumulators or not accumulators[s.name].n
@@ -322,20 +343,27 @@ def profile(
         for spec in branches:
             acc = accumulators[spec.name]
             C = acc.num_channels
-            # The accumulator holds the exact streamed covariance; decompose it directly.
-            cov = acc.finalize().to(device).float()
-            cov = 0.5 * (cov + cov.T)
-            eigvals, eigvecs = torch.linalg.eigh(cov)
+            # The basis is the eigenbasis of the second moment E[x x^T], not of the covariance:
+            # the rank search patches x itself (P_k x) and a student built from the profile
+            # carries V^T x with no mean term, so the mean has to sit in the leading directions.
+            # float64 on the accumulation device (the CPU for an Apple GPU): a float32 eigh
+            # returns noise for directions below about 1e-7 of the top eigenvalue.
+            second = acc.sum_xx / acc.n
+            second = 0.5 * (second + second.T)
+            eigvals, eigvecs = torch.linalg.eigh(second)
             order = torch.argsort(eigvals, descending=True)
-            eigvals = eigvals[order].clamp_min(0.0)
-            eigvecs = eigvecs[:, order].contiguous()
-            var_rank = _variance_rank(eigvals, variance_threshold)
+            eigvals = eigvals[order].clamp_min(0.0).float()
+            eigvecs = eigvecs[:, order].float().contiguous()
+            # variance_rank stays a statement about variance: it comes from the covariance.
+            mean = acc.sum_x / acc.n
+            cov_eigvals = torch.linalg.eigvalsh(second - torch.outer(mean, mean))
+            var_rank = _variance_rank(cov_eigvals.flip(0), variance_threshold)
 
             k_ceiling = min(max_rank or C, C)
             chosen_k, kl_curve = choose_behavioral_rank(
                 model,
                 spec,
-                eigvecs,
+                eigvecs.to(device),
                 behavioral_batches,
                 tol=rank_tol,
                 search=search,

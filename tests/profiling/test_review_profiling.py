@@ -377,3 +377,106 @@ def test_profile_weighs_tokens_by_entropy_across_batches_not_within_each(monkeyp
     with torch.no_grad():
         want = [entropy_weights(model(**b).logits) for b in batches]
     assert all(torch.allclose(w, e) for w, e in zip(seen[0], want, strict=True))
+
+
+class _BiasedLM(nn.Module):
+    """Tokens -> 4-D embedding -> `up` (32 wide, with a large bias) -> logits."""
+
+    def __init__(self, vocab=64, width=32):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, 4)
+        self.up = nn.Linear(4, width)
+        self.head = nn.Linear(width, vocab)
+        with torch.no_grad():
+            self.up.bias.copy_(3 * torch.randn(width))
+            self.head.weight.mul_(4)
+
+    def forward(self, input_ids):
+        return self.head(self.up(self.embed(input_ids)))
+
+
+def test_profile_basis_holds_the_mean_the_projection_keeps():
+    """The basis came from the centered covariance, but the search projects x itself and the
+    student carries V^T x: the mean sat in arbitrary low-variance directions, so a branch
+    with 4 varying directions and a bias needed rank 31."""
+    import substill
+    from substill.autodetect import BranchSpec
+
+    torch.manual_seed(0)
+    model = _BiasedLM().eval()
+    batches = [torch.randint(0, 64, (4, 16)) for _ in range(8)]
+    b = substill.profile(model, batches, branches=[BranchSpec("up", "up", "ffn.up")]).branches[0]
+    assert b.behavioral_rank <= 5
+    assert b.variance_rank == 4  # still the covariance's: four directions vary
+    with torch.no_grad():
+        x = torch.cat([model.up(model.embed(t)).reshape(-1, 32) for t in batches]).double()
+    second = x.T @ x / len(x)
+    V = b.principal_components.double()
+    assert torch.allclose(V.T @ second @ V, torch.diag(b.eigenvalues.double()), atol=1e-3)
+    mean = x.mean(0)
+    assert (V[:, :5] @ (V[:, :5].T @ mean)).norm() > 0.999 * mean.norm()
+
+
+class _WideSpectrumLM(nn.Module):
+    """Embedding rows Q diag(s) z with s from 1e2 to 1e-3: second-moment eigenvalues 1e4 to
+    1e-6, a span of 1e10."""
+
+    def __init__(self, vocab=256, width=32):
+        super().__init__()
+        g = torch.Generator().manual_seed(0)
+        Q = torch.linalg.qr(torch.randn(width, width, generator=g, dtype=torch.float64))[0]
+        s = torch.logspace(2, -3, width, dtype=torch.float64)
+        z = torch.randn(vocab, width, generator=g, dtype=torch.float64)
+        self.embed = nn.Embedding(vocab, width)
+        self.embed.weight.data.copy_((z * s) @ Q.T)
+        self.tap = nn.Identity()
+        self.head = nn.Linear(width, vocab)
+
+    def forward(self, input_ids):
+        return self.head(self.tap(self.embed(input_ids)))
+
+
+def test_profile_resolves_tail_directions_of_a_wide_spectrum():
+    """The float64 sums were rounded to float32 and eigh ran in float32, so every direction
+    below about 1e-7 of the top eigenvalue came back as noise."""
+    import substill
+    from substill.autodetect import BranchSpec
+
+    torch.manual_seed(0)
+    model = _WideSpectrumLM().eval()
+    batches = [torch.arange(256).view(4, 64)]
+    spec = BranchSpec("tap", "tap", "ffn.up")
+    b = substill.profile(model, batches, branches=[spec], max_rank=1).branches[0]
+    x = model.embed.weight.detach().double()
+    lam, U = torch.linalg.eigh(x.T @ x / len(x))
+    lam, U = lam.flip(0), U.flip(1)
+    tail = lam < 1e-7 * lam[0]
+    assert tail.sum() >= 8
+    cos = (b.principal_components.double() * U).sum(0).abs()
+    assert cos[tail].min() > 0.99
+
+
+def test_profile_can_keep_its_sums_on_the_cpu(monkeypatch):
+    """Every branch holds a float64 C x C sum at once: about 84 GB for Llama-2-7B in branch
+    mode, which no single accelerator holds. There was no way to put them elsewhere."""
+    import substill
+    from substill import api
+    from substill.autodetect import BranchSpec
+
+    seen = []
+    real = api.BranchCaptureEngine
+
+    def engine(model, branches, *, accumulator_device=None):
+        seen.append(accumulator_device)
+        return real(model, branches, accumulator_device=accumulator_device)
+
+    monkeypatch.setattr(api, "BranchCaptureEngine", engine)
+    torch.manual_seed(0)
+    model, batches = _BiasedLM().eval(), [torch.randint(0, 64, (4, 16))]
+    spec = BranchSpec("up", "up", "ffn.up")
+    default = substill.profile(model, batches, branches=[spec])
+    on_cpu = substill.profile(model, batches, branches=[spec], accumulator_device="cpu")
+    assert seen == ["cpu", "cpu"]  # the model's device, then the one asked for
+    a, c = default.branches[0], on_cpu.branches[0]
+    assert torch.equal(a.principal_components, c.principal_components)
+    assert a.behavioral_rank == c.behavioral_rank

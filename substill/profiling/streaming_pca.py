@@ -22,8 +22,8 @@ Three backends:
 All three estimate the principal subspace of the **centered** covariance. The exact and
 randomized backends center with float64 sums, so a mean that is large next to the spread does
 not steer them; Oja centers each batch by the running mean of the batches seen so far, which
-is approximate over the first batches. :func:`substill.profile` always uses the exact
-covariance.
+is approximate over the first batches. :func:`substill.profile` does not use this class: its
+basis is the exact eigenbasis of the uncentered second moment ``E[x x^T]``.
 """
 
 from __future__ import annotations

@@ -5,10 +5,11 @@ by descending eigenvalue), we choose the smallest rank ``k`` such that
 patching the branch activation ``x`` with ``P_k x = V[:, :k] V[:, :k]^T x``
 keeps the teacher's next-token log-probability nearly unchanged on a calibration set.
 
-``V`` is usually the eigenbasis of the *centered* covariance, yet ``x`` itself is projected,
-not ``mu + P_k (x - mu)``: the student built from the profile carries ``V^T x`` with no mean
-offset, so the mean's component outside the basis is lost there too, and the score has to
-charge for it.
+``x`` itself is projected, not ``mu + P_k (x - mu)``, because the student built from the
+profile carries ``V^T x`` with no mean offset. :func:`substill.profile` therefore passes the
+eigenbasis of the second moment ``E[x x^T]``, whose leading directions hold the mean as well
+as the variance. With a centered-covariance basis the mean would sit in low-variance
+directions in no particular order, and the search would have to go deep to keep it.
 
 Concretely the score for a candidate ``k`` is::
 
