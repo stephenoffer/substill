@@ -1,9 +1,13 @@
-"""Rotation-equivariant normalization (RR-Norm) for the student.
+"""RR-Norm: a normalization for the student that commutes with rotations unless it centers.
 
 After γ-fold (see [substill/profiling/gamma_fold.py](../profiling/gamma_fold.py)),
 the teacher's normalization layers are parameter-free: γ → 1, β → 0. The
-student should mirror this so that absorbed-init plus a basis change V_r is
-*exact* at the norm boundary.
+student mirrors this, so a basis change V_r passes through the norm up to one
+scalar. For an RMSNorm teacher, ``norm0(V_r^T h) = (rms(h) / rms(V_r^T h)) V_r^T norm0(h)``:
+exact when ``V_r`` is square, and otherwise approximated by the calibrated scale ``c``,
+which holds the per-token ratio's average rather than each token's value. A LayerNorm
+teacher also centers; RR-Norm drops the centering by default (``center=False``), so
+its norm boundary is approximate even with a square ``V_r``.
 
 We implement RR-Norm as **isotropic RMSNorm** (no γ, no β, no centering)
 plus two optional knobs:
@@ -39,7 +43,11 @@ from torch import Tensor
 
 
 class RRNorm(nn.Module):
-    """Rotation-equivariant normalization with optional scale and Stiefel correction.
+    """Isotropic RMS normalization with optional scale and Stiefel correction.
+
+    With ``center=False`` the normalization commutes with any orthogonal ``R``:
+    ``norm0(x R) = norm0(x) R``. Centering subtracts the mean along the all-ones direction,
+    which a rotation moves, so with ``center=True`` it does not.
 
     ``forward(x)`` computes::
 
@@ -53,6 +61,9 @@ class RRNorm(nn.Module):
     Optionally with mean-subtraction (``center=True``) for LayerNorm-trained teachers::
 
         norm0(x) = (x - x.mean(-1, keepdim=True)) * rsqrt(var(x) + eps)
+
+    ``norm0`` is computed in float32 and cast back to the input's dtype before ``c`` and ``Q``
+    apply, so a float16 input with a large RMS does not overflow.
 
     Parameters
     ----------
@@ -101,10 +112,14 @@ class RRNorm(nn.Module):
             self.register_parameter("q", None)
 
     def forward(self, x: Tensor) -> Tensor:
+        # In float32 and cast back, as Hugging Face's RMSNorm does: x.pow(2) overflows float16
+        # once the RMS passes about 256, and the output would be all zeros.
+        dtype = x.dtype
+        x = x.float()
         if self.center:
             x = x - x.mean(dim=-1, keepdim=True)
         n2 = x.pow(2).mean(dim=-1, keepdim=True)
-        y = x * torch.rsqrt(n2 + self.eps)
+        y = (x * torch.rsqrt(n2 + self.eps)).to(dtype)
         if self.scale is not None:
             y = y * self.scale
         if self.q is not None:

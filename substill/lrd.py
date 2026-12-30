@@ -59,10 +59,13 @@ Or drive the phases yourself for inspection / checkpointing::
     lrd.fit(train_loader)              # descend the KD loss in (V, D) coordinates
     student = lrd.fold()               # collapse to a plain student
 
-Scope: Llama-family decoders (Llama, Mistral, and other bias-free RMSNorm decoders with
-``model.layers[*].self_attn.{q,k,v,o}_proj`` and ``mlp.{gate,up,down}_proj``). The
-restriction map is architecture-specific; :func:`learned_restriction_distill` validates
-the teacher and raises a clear error on an unsupported family.
+Scope: Llama-family decoders (Llama, Mistral, SmolLM3, and others) whose every layer holds
+exactly ``self_attn.{q,k,v,o}_proj`` and ``mlp.{gate,up,down}_proj`` without bias, behind a
+pre-attention and a pre-MLP bias-free RMSNorm, with ``head_dim * num_attention_heads ==
+hidden_size`` and logits that are not rescaled (Granite's ``logits_scaling``). The restriction
+map is architecture-specific; :func:`learned_restriction_distill`, :class:`LearnedRestriction`
+and :meth:`LRDConfig.for_ratio` validate the teacher and raise ``NotImplementedError`` on
+anything else.
 """
 
 from __future__ import annotations
@@ -82,7 +85,6 @@ from torch import Tensor
 from .compression.llama_absorb import (
     check_head_geometry,
     gamma_fold_llama,
-    llama_balanced_second_moment,
     llama_logit_metric,
     llama_norm_input_second_moments,
     llama_residual_second_moment,
@@ -136,34 +138,73 @@ def _is_llama_family(teacher: nn.Module) -> bool:
     return True
 
 
+#: The parameters of one decoder layer that the restriction map carries. A layer with any other
+#: (a per-head q/k norm, a norm inside the attention or MLP, a norm bias) or without one of
+#: these computes something the restricted student would not.
+_LAYER_PARAMS = frozenset(
+    [f"self_attn.{n}_proj.weight" for n in "qkvo"]
+    + [f"mlp.{n}_proj.weight" for n in ("gate", "up", "down")]
+    + ["input_layernorm.weight", "post_attention_layernorm.weight"]
+)
+
+
 def _require_llama_family(teacher: nn.Module) -> None:
+    name = type(teacher).__name__
     if not _is_llama_family(teacher):
         raise NotImplementedError(
             f"learned_restriction_distill supports bias-free RMSNorm decoders of the "
-            f"Llama family (Llama, Mistral, ...); {type(teacher).__name__} does not "
+            f"Llama family (Llama, Mistral, ...); {name} does not "
             f"expose the required q/k/v/o + gate/up/down projections without bias. "
             f"The restriction map (substill/compression/restricted.py) is architecture-specific."
         )
+    layers = list(teacher.model.layers)
+    if "Gemma" in type(getattr(layers[0], "input_layernorm", None)).__name__:
+        raise NotImplementedError(
+            f"{name} uses Gemma's (1 + weight) RMSNorm and scaled embeddings, "
+            f"which the restriction map does not model; this teacher is not supported."
+        )
+    attn = layers[0].self_attn
+    if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
+        raise NotImplementedError(
+            f"{name} normalizes queries and keys per head (q_norm/k_norm), "
+            f"which the restriction map does not carry; this teacher is not supported."
+        )
+    for i, layer in enumerate(layers):
+        have = {n for n, _ in layer.named_parameters()}
+        extra, missing = sorted(have - _LAYER_PARAMS), sorted(_LAYER_PARAMS - have)
+        if extra or missing:
+            found = [f"has {extra}, which it does not carry"] if extra else []
+            found += [f"lacks {missing}"] if missing else []
+            raise NotImplementedError(
+                f"{name}'s decoder layer {i} {' and '.join(found)}. The restriction map supports "
+                f"layers made of q/k/v/o and gate/up/down projections behind a pre-attention and "
+                f"a pre-MLP RMSNorm; this teacher is not supported."
+            )
+    norms = [teacher.model.norm] + [
+        n for layer in layers for n in (layer.input_layernorm, layer.post_attention_layernorm)
+    ]
+    for norm in norms:
+        if "RMSNorm" not in type(norm).__name__ or getattr(norm, "bias", None) is not None:
+            raise NotImplementedError(
+                f"{name} normalizes with {type(norm).__name__}; the gamma fold and the "
+                f"restriction map assume a bias-free RMSNorm (no centering, gain w * x / rms(x)). "
+                f"This teacher is not supported."
+            )
     c = teacher.config
+    if float(getattr(c, "logits_scaling", 1.0)) != 1.0:
+        raise NotImplementedError(
+            f"{name} divides its logits by logits_scaling={c.logits_scaling}, which the "
+            f"restricted module's head does not; KD would train logits that the folded student "
+            f"then rescales. This teacher is not supported."
+        )
     heads, hidden = int(c.num_attention_heads), int(c.hidden_size)
     if head_dim_of(c) * heads != hidden:
         raise NotImplementedError(
-            f"{type(teacher).__name__} sets head_dim={head_dim_of(c)} with {heads} heads, so "
+            f"{name} sets head_dim={head_dim_of(c)} with {heads} heads, so "
             f"its attention width ({head_dim_of(c) * heads}) differs from hidden_size "
-            f"({hidden}). The restriction keeps whole heads inside the residual subspace and "
-            f"needs the two to match; this Llama-family variant is not supported."
-        )
-    layer = teacher.model.layers[0]
-    if "Gemma" in type(layer.input_layernorm).__name__:
-        raise NotImplementedError(
-            f"{type(teacher).__name__} uses Gemma's (1 + weight) RMSNorm and scaled embeddings, "
-            f"which the restriction map does not model; this teacher is not supported."
-        )
-    attn = layer.self_attn
-    if getattr(attn, "q_norm", None) is not None or getattr(attn, "k_norm", None) is not None:
-        raise NotImplementedError(
-            f"{type(teacher).__name__} normalizes queries and keys per head (q_norm/k_norm), "
-            f"which the restriction map does not carry; this teacher is not supported."
+            f"({hidden}). plan_restricted_geometry sizes the student's residual width as "
+            f"n_head * head_dim and needs the two to match; this Llama-family variant is not "
+            f"supported."
         )
 
 
@@ -245,14 +286,15 @@ def plan_restricted_geometry(teacher: nn.Module, width_ratio: float) -> Restrict
 # ---------------------------------------------------------------------------
 
 
-#: Default trust-region step for ``V``: radians of RMS rotation per step.
+#: Default normalized step for ``V`` (``v_trust_region``): the RMS angle, in radians, of each
+#: update of ``V``, an upper bound on how far ``span(V)`` turns per update.
 #:
-#: Unlike the ambient rule it replaces, this is dimensionless -- it is a *rotation*, and the same
+#: Unlike the ambient rule it replaces, this is dimensionless -- it is an angle, and the same
 #: number means the same motion on a 768-wide teacher and a 2048-wide one. That does **not** make
 #: it tuning-free: the *optimal* rotation budget is still a hyperparameter, like any learning
-#: rate. What the trust region buys is that a single value now exists that works across scales,
-#: and that its failure mode is diagnosable (``LRDResult.max_principal_angle`` runs away toward
-#: pi/2).
+#: rate. What the normalized step buys is that a single value now exists that works across
+#: scales, and that its failure mode is diagnosable (``LRDResult.max_principal_angle`` runs away
+#: toward pi/2).
 #:
 #: ``0.002`` is the best value measured at **both** 160M and 1.3B (``docs/learned_restriction.md``
 #: §11f). An earlier default of ``0.005`` was picked from a 160M sweep where 0.002 and 0.005 tied;
@@ -290,13 +332,22 @@ class LRDConfig:
     and 75.04 at 1e-4, and LRD beat its frozen-basis control at every rate. At 2 x 128 tokens
     per step, 2e-4 beat 5e-4 and 1e-3 as well. See ``docs/capacity_audit.md``.
     """
-    v_lr: float = 0.0  # Stiefel step for V; 0.0 selects the default (see below)
-    v_trust_region: bool = True
-    """Measure ``V``'s step in *rotation* rather than in ambient length.
+    v_lr: float = 0.0
+    """Step for ``V``; ``0.0`` selects the default (:meth:`resolved_v_lr`).
 
-    With the trust region on, ``v_lr`` **is the RMS angle, in radians, that ``V`` turns per
-    step** -- a dimensionless quantity that means the same motion on a 768-wide teacher and a
-    2048-wide one. With it off, ``v_lr`` is a raw Adam step in the ambient ``(d, k)`` space
+    With ``v_trust_region`` (the default) it is in radians per update of ``V`` (one update every
+    ``v_every`` steps): the RMS angle of the step, an upper bound on how far ``span(V)`` turns.
+    Only the step's horizontal part turns the span; with a free core that is about 0.93 of it
+    at ``k/d = 1/4`` and less at larger ``k/d``. It is still a hyperparameter.
+    """
+    v_trust_region: bool = True
+    """Give every update of ``V`` the same length instead of taking a raw Adam step.
+
+    Despite the name this is a normalized step, not a trust region: every update of ``V`` has
+    tangent length ``v_lr * sqrt(k)``, whatever the gradient, so ``v_lr`` **is the RMS angle,
+    in radians, of each update** -- a dimensionless quantity that means the same motion on a
+    768-wide teacher and a 2048-wide one, and an upper bound on the subspace rotation (see
+    ``v_lr``). With it off, ``v_lr`` is a raw Adam step in the ambient ``(d, k)`` space
     whose effect on the subspace scales with ``sqrt(d k)``, which is why the ambient rule needed
     the hand-fitted constant ``min(1e-3, 0.77 / d)``.
 
@@ -305,7 +356,7 @@ class LRDConfig:
     every scale (0.005 is fine at 160M and over-rotates badly at 1.3B). What it buys is that
 
     * the knob is a **physical quantity** -- radians -- so a value transfers between teachers
-      instead of needing a fitted ``1/d`` rule, and a single default (0.002 per step at
+      instead of needing a fitted ``1/d`` rule, and a single default (0.002 per update at
       ``v_every=1``) works at both
       scales measured;
     * its failure mode is **diagnosable**: over-rotation drives
@@ -381,9 +432,11 @@ class LRDConfig:
 
     A single pooled gain is measurably wrong -- 39% too large at layer 0's norms on
     llama-160m at 3.07x, because the pooled second moment is dominated by the high-norm deep
-    layers and describes the raw embedding not at all. Costs a ``(2L+1, d, d)`` buffer
-    (59 MB on llama-160m, 1.7 GB on a 2560-wide 32-layer teacher); set ``False`` to fall back
-    to the pooled gain when that does not fit.
+    layers and describes the raw embedding not at all. Keeps a ``(2L+1, d, d)`` buffer through
+    training (59 MB on llama-160m, 1.7 GB on a 2560-wide 32-layer teacher); set ``False`` to
+    fall back to the pooled gain when that does not fit. With ``basis_pool="balanced"`` the same
+    moments are still measured once during :meth:`LearnedRestriction.prepare`, to choose the
+    basis, and freed afterwards.
     """
     # --- data / bookkeeping ---
     calib_batches: int = 16
@@ -427,16 +480,16 @@ class LRDConfig:
     def resolved_v_lr(self, teacher: nn.Module) -> float:
         """The Stiefel step, applying the default when ``v_lr <= 0``.
 
-        Under the trust region (the default) this is an angle in radians per update of ``V``,
-        ``0.002 * sqrt(v_every)``, and does **not** depend on the teacher: the quantity it
-        controls -- how far ``V`` rotates -- is already scale-free, so there is nothing left
-        for a ``1/d`` rule to correct.
+        With the normalized step (``v_trust_region``, the default) this is an angle in radians
+        per update of ``V``, ``0.002 * sqrt(v_every)``, and does **not** depend on the teacher:
+        the quantity it bounds -- how far ``V`` rotates -- is already scale-free, so there is
+        nothing left for a ``1/d`` rule to correct.
 
-        Without the trust region we fall back to the historical ambient rule
+        Without it we fall back to the historical ambient rule
         ``min(1e-3, 0.77 / d)``. That constant was fitted to three teachers (160M, 1.3B,
         2.7B) and is kept only so the published ambient numbers stay reproducible. It is not
         a law, it does not follow from anything, and it should not be trusted outside the
-        range it was fitted in -- which is precisely the reason the trust region exists.
+        range it was fitted in -- which is precisely the reason the normalized step exists.
         """
         if self.v_lr > 0:
             return self.v_lr
@@ -455,10 +508,11 @@ class LRDResult:
     final_kd: float | None = None
     config: LRDConfig | None = None
     restriction_gap: float | None = None
-    """``||D||_F / ||V^T W_T V||_F`` at the end of training: how far outside the restriction
-    class the student ended up. ``0.0`` with ``free_core=False`` (where it cannot leave);
-    with ``free_core=True`` it is a *measurement*, not a guarantee -- see
-    :meth:`~substill.compression.restricted.RestrictedLlama.restriction_gap`."""
+    """``||D||_F / ||V^T W_T V||_F`` over the block weights and norm gains at the end of
+    training: how far outside the restriction class those ended up. The embedding and head
+    residuals ``D_emb`` and ``D_lm`` are not counted. ``0.0`` with ``free_core=False`` (where
+    the student cannot leave); with ``free_core=True`` it is a *measurement*, not a guarantee --
+    see :meth:`~substill.compression.restricted.RestrictedLlama.restriction_gap`."""
 
 
 # ---------------------------------------------------------------------------
@@ -595,16 +649,28 @@ class LearnedRestriction:
         folded.requires_grad_(False)
         self.folded = folded
 
-        # `S` is the pooled moment: still the fallback for the single RMS gain, and the metric
-        # the historical `basis_pool="pooled"` path takes its basis from.
-        S = llama_residual_second_moment(folded, calib, device=str(dev))
-        # The basis is taken from a moment where every layer gets an equal vote. Summing raw
-        # second moments lets the high-norm deep layers drown out the rest (§11).
-        basis_S = (
-            llama_balanced_second_moment(folded, calib, device=str(dev))
-            if c.basis_pool == "balanced"
-            else S
+        # One calibration pass per statistic in use. The (2L+1, d, d) moments at each norm's
+        # input give the per-norm gains and the balanced basis; `S`, the pooled moment, is the
+        # fallback single RMS gain and the metric the historical `basis_pool="pooled"` path
+        # takes its basis from.
+        norm_S = (
+            llama_norm_input_second_moments(folded, calib, device=str(dev))
+            if c.per_norm_gain or c.basis_pool == "balanced"
+            else None
         )
+        S = (
+            llama_residual_second_moment(folded, calib, device=str(dev))
+            if not c.per_norm_gain or c.basis_pool == "pooled"
+            else None
+        )
+        if c.basis_pool == "balanced":
+            # Every layer gets an equal vote: `llama_balanced_second_moment`, from the moments
+            # in hand. Summing raw second moments lets the high-norm deep layers drown out the
+            # rest (§11).
+            tr = norm_S.diagonal(dim1=-2, dim2=-1).sum(-1).clamp_min(1e-12)
+            basis_S = (norm_S / tr.view(-1, 1, 1)).mean(0)
+        else:
+            basis_S = S
         if c.basis == "gn":
             M = llama_logit_metric(folded).to(dev)
             V0 = residual_basis(basis_S, c.hidden, method="gn", M=M)
@@ -616,11 +682,8 @@ class LearnedRestriction:
         # Score neurons by what they write into the *retained* subspace: a neuron writing
         # hard into a direction V0 discards costs the student nothing.
         idx = ffn_energy_indices(folded, calib, c.intermediate, device=str(dev), V=V0)
-        norm_S = (
-            llama_norm_input_second_moments(folded, calib, device=str(dev))
-            if c.per_norm_gain
-            else None
-        )
+        if not c.per_norm_gain:
+            norm_S = None  # it served the basis only
         self.restricted = RestrictedLlama(
             folded, S, V0, idx, c.n_head, c.n_kv, free=c.free_core, norm_S=norm_S
         ).to(dev)
@@ -736,9 +799,9 @@ class LearnedRestriction:
                 if cached:
                     rm.flush_cached_grad()
                     rm.V.grad.div_(pending)
-                # V's step length is already bounded by the trust region (which renormalizes
-                # the update anyway), so clipping its gradient there would change nothing
-                # except the direction's conditioning.
+                # V's step length is fixed by the normalized step (v_trust_region), which
+                # rescales the update anyway, so clipping its gradient there would change
+                # nothing except the direction's conditioning.
                 if c.grad_clip and not c.v_trust_region:
                     torch.nn.utils.clip_grad_norm_(stiefel, c.grad_clip)
                 opt_v.step()

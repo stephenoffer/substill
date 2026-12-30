@@ -28,8 +28,10 @@ Algorithm (per Stiefel parameter U ∈ R^{n × k}):
 3. Momentum ``M ← β₁ M + G̃``; project back to tangent: ``M ← M − U sym(U^T M)``.
 4. Adafactor-style scaling: row stats ``R ∈ R^n`` and col stats ``C ∈ R^k``
    tracking EMA of ``M²``; scale ``M̂ = M / sqrt(R · C^T + ε)``.
-5. Skew matrix ``W = M̂ U^T − U M̂^T``, shape (n, n).
-6. Cayley retraction: ``U_new = (I − ½η W)^{-1} (I + ½η W) U``.
+5. Skew matrix ``W = P M̂ U^T − U (P M̂)^T`` with ``P = I − ½ U U^T``, shape (n, n), so that
+   ``W U = M̂`` (Li, Li & Todorovic 2020).
+6. Cayley retraction: ``U_new = (I + ½η W)^{-1} (I − ½η W) U``, which to first order in the
+   learning rate ``η`` is ``U − η M̂``.
 
 For ``k ≪ n``, we use the efficient form (Wen-Yin §2.4): solve a 2k × 2k
 system instead of inverting an n × n matrix.
@@ -60,16 +62,20 @@ def _project_tangent(M: Tensor, U: Tensor) -> Tensor:
 
 
 def _cayley_step(U: Tensor, M: Tensor, lr: float) -> Tensor:
-    """Compute Cayley-retracted ``U_new`` along descent direction ``-M`` at step ``lr``.
+    """Cayley-retract ``U`` along ``-M``: to first order in ``lr``, ``U_new = U - lr · M``.
 
-    Wen & Yin (2013) §2.4 efficient form. For ``M`` being a tangent vector
-    (the positive Riemannian gradient direction; descent moves along ``-lr · M``):
+    ``M`` must be a tangent vector at ``U`` (the descent direction is ``-M``). Write it as
+    ``M = U Ω + U_⊥ K`` with ``Ω = U^T M`` skew. The skew generator is the one of Li, Li and
+    Todorovic (2020), "Efficient Riemannian optimization on the Stiefel manifold via the
+    Cayley transform":
 
-        W̃ = M U^T - U M^T,   so step is W = -lr · W̃.
-        U_new = (I - W/2)^{-1} (I + W/2) U
-              = (I + (lr/2) W̃)^{-1} (I - (lr/2) W̃) U
+        Ŵ = M U^T - ½ U (U^T M) U^T = P M U^T,   P = I - ½ U U^T
+        W = Ŵ - Ŵ^T = (P M) U^T - U (P M)^T,      so  W U = M.
+        U_new = (I + (lr/2) W)^{-1} (I - (lr/2) W) U = U - lr · W U + O(lr²)
 
-    Decompose W̃ = X Y^T with X = [M, U], Y = [U, -M] (rank ≤ 2k). Then:
+    (The plain ``W = M U^T - U M^T`` gives ``W U = 2 U Ω + U_⊥ K``, which moves the vertical
+    part twice as far.) In low-rank form ``W = X Y^T`` with ``X = [P M, U]`` and
+    ``Y = [U, -P M]``, so only a ``2k x 2k`` system is solved (Wen & Yin 2013, §2.4):
 
         A = I_{2k} + (lr/2) Y^T X
         Z = A^{-1} Y^T U
@@ -78,9 +84,9 @@ def _cayley_step(U: Tensor, M: Tensor, lr: float) -> Tensor:
     Returns U_new with the same shape as U.
     """
     n, k = U.shape
-    # Form W̃ = M U^T - U M^T via rank-2k factorisation.
-    X = torch.cat([M, U], dim=1)  # (n, 2k)
-    Y = torch.cat([U, -M], dim=1)  # (n, 2k)
+    PM = M - 0.5 * U @ (U.transpose(0, 1) @ M)  # (I - ½ U U^T) M
+    X = torch.cat([PM, U], dim=1)  # (n, 2k)
+    Y = torch.cat([U, -PM], dim=1)  # (n, 2k)
 
     YtX = Y.transpose(0, 1) @ X  # (2k, 2k)
     YtU = Y.transpose(0, 1) @ U  # (2k, k)
@@ -94,8 +100,9 @@ def _cayley_step(U: Tensor, M: Tensor, lr: float) -> Tensor:
 def _orthogonalize(U: Tensor) -> Tensor:
     """QR-orthogonalize columns of U (post-step safety projection).
 
-    Cayley retraction is exact in infinite precision but accumulates float64
-    error over many steps in float32. This is an O(nk²) safety net.
+    The Cayley retraction keeps ``U^T U = I`` exactly in exact arithmetic, but in floating
+    point each step adds rounding error, and over many steps ``U`` drifts off the manifold.
+    This is an O(nk²) safety net.
     """
     Q, R = torch.linalg.qr(U)
     # Sign-disambiguate so the diagonal of R is positive (cosmetic; keeps
@@ -287,8 +294,9 @@ def stiefel_param_groups(
 ) -> list[dict]:
     """Build param-groups for FSD: Stiefel for tagged params, AdamW for the rest.
 
-    Looks for any module whose ``__class__.is_stiefel_q`` (RRNorm) or attribute
-    ``stiefel_parameters()`` returns parameters; those go into the Stiefel group.
+    Every module with a callable ``stiefel_parameters()`` (RRNorm's ``Q``, the factored
+    linears' bases) puts the trainable parameters it returns into the Stiefel group; an
+    exception it raises propagates. Every other trainable parameter goes to the AdamW group.
 
     Parameters
     ----------
@@ -303,12 +311,8 @@ def stiefel_param_groups(
     seen: set[int] = set()
 
     for mod in model.modules():
-        if hasattr(mod, "stiefel_parameters"):
-            try:
-                sp = list(mod.stiefel_parameters())
-            except Exception:
-                sp = []
-            for p in sp:
+        if callable(getattr(mod, "stiefel_parameters", None)):
+            for p in mod.stiefel_parameters():
                 if id(p) not in seen and p.requires_grad:
                     stiefel_params.append(p)
                     seen.add(id(p))

@@ -78,11 +78,13 @@ Two structural preconditions the map makes on the teacher, both enforced rather 
 * the student must keep the teacher's **grouped-query group size**, or its query heads are
   re-paired with key/value heads they were never trained against (`check_head_geometry`).
 
-Scaling. The trainable state is one ``(d, k)`` matrix regardless of teacher depth or
-vocabulary, and the teacher's weights are read-only -- no optimizer state on them. That is
-what makes the same recipe run on a 30M student and, in principle, on a frontier decoder,
+Scaling. With ``free=False`` the trainable state is one ``(d, k)`` matrix regardless of
+teacher depth or vocabulary, and the teacher's weights are read-only -- no optimizer state on
+them. That is what would let the pure restriction run, in principle, on a frontier decoder,
 where materializing ``W_s`` for every edge is affordable but ``|W_T|`` optimizer states are
-not.
+not. With ``free=True`` (what LRD trains by default) the residual ``D`` adds a student-sized
+set of trainable weights with optimizer state, including the ``(vocab, k)`` embedding and
+head residuals ``D_emb`` and ``D_lm``.
 """
 
 from __future__ import annotations
@@ -174,28 +176,32 @@ class StiefelAdamV(torch.optim.Optimizer):
 
     Four things this gets right that a naive port of Adam to a manifold does not.
 
-    **The step is measured in rotation, not in ambient length** (``trust_region=True``,
-    default). An Adam direction has entries of order 1, so its Frobenius norm grows like
-    ``sqrt(d k)``: the *same* ``lr`` rotates a wide teacher's subspace much further per step
-    than a narrow one's, which is why an ambient ``lr`` has to be re-tuned for every teacher
-    size and why this repo previously carried the fitted constant ``v_lr = min(1e-3, 0.77/d)``
-    -- three teachers, one magic number, no reason to extrapolate. Normalizing the update to
-    ``||D||_F = sqrt(k)`` makes ``lr`` **the RMS angle, in radians, that ``V`` turns per step**:
-    to first order the principal angles satisfy ``theta_j ~ lr * sigma_j(D)``, so
-    ``rms_j(theta_j) = lr * ||D||_F / sqrt(k) = lr``.
+    **The step has a fixed length** (``trust_region=True``, default). Despite the name this is
+    a normalized step, not a trust region: every tangent step has Frobenius length
+    ``lr * sqrt(k)``, whatever the gradient. An Adam direction has entries of order 1, so its
+    Frobenius norm grows like ``sqrt(d k)``: the *same* ambient ``lr`` rotates a wide teacher's
+    subspace much further per step than a narrow one's, which is why an ambient ``lr`` has to
+    be re-tuned for every teacher size and why this repo previously carried the fitted constant
+    ``v_lr = min(1e-3, 0.77/d)`` -- three teachers, one magic number, no reason to extrapolate.
+    Normalizing the update to ``||D||_F = sqrt(k)`` makes ``lr`` **the RMS angle, in radians,
+    of each step**: to first order the principal angles satisfy ``theta_j ~ lr * sigma_j(D_h)``
+    for the horizontal part ``D_h`` (below), so ``rms_j(theta_j) = lr`` when ``D`` is horizontal.
 
-    Precisely: ``lr`` bounds the *subspace* rotation and equals it when the step is horizontal.
-    A tangent step splits into a **horizontal** part (which tilts ``span(V)``) and a
-    **vertical** part (which merely re-bases ``V`` inside its own span).
-    Only the horizontal part rotates the subspace, so the realized rotation is
-    ``lr * ||horizontal|| / ||step||``: exactly ``lr`` when the loss depends on ``span(V)``
-    alone (``free_core=False``, where the gradient *is* purely horizontal), and ~0.93 ``lr`` at
-    ``k/d = 1/4`` for a general gradient. Measured: constant across a 64x change in ``d``, and
+    Precisely: ``lr`` is an upper bound on the *subspace* rotation, reached when the step is
+    horizontal. A tangent step splits into a **horizontal** part (which tilts ``span(V)``) and
+    a **vertical** part (which merely re-bases ``V`` inside its own span). Only the horizontal
+    part rotates the subspace, so the realized rotation is ``lr * ||horizontal|| / ||step||``.
+    When the loss depends on ``span(V)`` alone (``free_core=False``) the gradient is
+    horizontal, but the default elementwise second moment adds a vertical part to the step: the
+    rotation is exactly ``lr`` only with ``gauge_invariant=True``, and about 0.976 ``lr`` at
+    ``k/d = 1/4`` and 0.92 ``lr`` at ``k/d = 3/4`` otherwise. For a gradient with no preferred
+    direction (as with ``free_core=True``) it is about 0.93 ``lr`` at ``k/d = 1/4`` and less at
+    larger ``k/d`` (0.63 at 3/4). Measured: constant across a 64x change in ``d``, and
     unchanged by a gradient six orders of magnitude larger
     (`tests/compression/test_stiefel_geometry.py`).
 
-    This also subsumes gradient clipping for ``V``: the step length is bounded by construction,
-    so no spike can throw the basis.
+    This also subsumes gradient clipping for ``V``: the step length is fixed at
+    ``lr * sqrt(k)``, so no spike can throw the basis.
 
     **Momentum is transported.** ``m`` is a tangent vector at ``V``, but the retraction moves
     ``V``; leaving ``m`` where it was makes it a vector in the wrong tangent space, and its
@@ -277,11 +283,11 @@ class StiefelAdamV(torch.optim.Optimizer):
                 # Re-project: Adam's rescaling does not preserve tangency.
                 d = _tangent(mh / (vh.sqrt() + eps), p)
                 if group["trust_region"]:
-                    # ||d||_F = sqrt(k)  =>  lr is the RMS angle, in radians, that V turns
-                    # per step. When the loss depends only on span(V) (free_core=False) the
-                    # gradient is purely horizontal and that is exactly the *subspace*
-                    # rotation; with a free core, part of the step is vertical (a re-basing
-                    # of V against a fixed D, which is real motion), and lr bounds the total.
+                    # ||d||_F = sqrt(k)  =>  lr is the RMS angle, in radians, of the step: an
+                    # upper bound on the *subspace* rotation, which only the horizontal part
+                    # produces. The vertical part re-bases V inside its span; it comes from a
+                    # free core (real motion against a fixed D) and, unless gauge_invariant,
+                    # from the elementwise second moment even when the gradient is horizontal.
                     k = p.shape[-1]
                     d = d * (k**0.5 / d.norm().clamp_min(eps))
                 p.copy_(retract(p - group["lr"] * d))
@@ -415,15 +421,19 @@ def _restrict_rows(W: Tensor, rows: Tensor, V: Tensor, detach: bool) -> Tensor:
 
 
 class RestrictedLlama(nn.Module):
-    """A narrow Llama whose every weight is ``V^T W_T V``, with ``V`` the only parameter.
+    """A narrow Llama whose every weight is ``V^T W_T V`` (plus a free residual ``D`` if ``free``).
+
+    With ``free=False``, ``V`` is the only parameter; with ``free=True`` every student weight,
+    the embedding and the head also carry a trainable residual.
 
     Parameters
     ----------
     folded : nn.Module
         The teacher, already gamma-folded (`gamma_fold_llama`). Kept frozen.
-    S : Tensor
-        ``E[h h^T]`` of the teacher's residual stream, used for the differentiable RMS
-        gain. Frozen.
+    S : Tensor or None
+        ``E[h h^T]`` of the teacher's residual stream, used for the single pooled
+        differentiable RMS gain. Frozen. May be ``None`` when ``norm_S`` is given, which
+        replaces it.
     V0 : Tensor
         ``(d, k)`` column-orthonormal starting point (PCA, identity, random -- the arm).
     idx : list[Tensor]
@@ -461,7 +471,7 @@ class RestrictedLlama(nn.Module):
     def __init__(
         self,
         folded,
-        S: Tensor,
+        S: Tensor | None,
         V0: Tensor,
         idx: list[Tensor],
         n_head: int,
@@ -490,8 +500,10 @@ class RestrictedLlama(nn.Module):
 
         self.V = nn.Parameter(V0.detach().clone().float())
         self.V.is_stiefel = True
-        self.register_buffer("S", S.detach().float())
-        self.register_buffer("trS", S.detach().float().diagonal().sum())
+        if S is None and norm_S is None:
+            raise ValueError("RestrictedLlama needs S (the pooled gain) or norm_S (per-norm gains)")
+        self.register_buffer("S", None if S is None else S.detach().float())
+        self.register_buffer("trS", None if S is None else S.detach().float().diagonal().sum())
 
         # Per-norm gains: the scale each RMSNorm's *own* input distribution loses under the
         # truncation. `norm_S` is the (2L+1, d, d) stack from
@@ -555,6 +567,8 @@ class RestrictedLlama(nn.Module):
     # -- the restriction map ------------------------------------------------
     def gain(self) -> Tensor:
         """Return the single pooled gain ``sqrt(d/k * rho(V))``. Differentiable in ``V``."""
+        if self.S is None:
+            raise RuntimeError("built without S, so there is no pooled gain; see gains()")
         rho = torch.einsum("di,dc,ci->", self.V, self.S, self.V) / self.trS.clamp_min(1e-12)
         return (self.d / self.k) ** 0.5 * rho.clamp_min(1e-12).sqrt()
 
@@ -624,11 +638,12 @@ class RestrictedLlama(nn.Module):
         ``attention_mask`` is passed to the attention exactly as a HF model takes it, so padded
         batches see the same masking the teacher does.
 
-        The embedding and the unembedding are *never materialized*: ``W_E V`` is a
-        ``(vocab, k)`` matrix, but only the batch's rows are needed, and
-        ``h (W_lm V)^T = (h V^T) W_lm^T`` lifts back through the teacher's own head. This
-        keeps the per-step cost independent of vocabulary size -- the property that lets
-        the same code run on a frontier decoder.
+        The full restricted embedding ``W_E V``, a ``(vocab, k)`` matrix, is never built: only
+        the batch's rows are gathered. The logits still cost ``O(B T d vocab)``: uncached,
+        ``h (W_lm V)^T = (h V^T) W_lm^T`` lifts back through the teacher's own head; under
+        `cache_restriction` the ``(vocab, k)`` head ``W_lm V`` is built once per cache. With
+        ``free=True``, ``D_emb`` and ``D_lm`` are ``(vocab, k)`` parameters that the optimizer
+        steps every step. So the per-step cost grows with the vocabulary.
         """
         t = self.teacher[0]
         # `.float()` no-ops on an fp32 teacher and up-casts a bf16 one (see `_restriction`).
@@ -761,9 +776,10 @@ class RestrictedLlama(nn.Module):
     def restriction_gap(self) -> float:
         """How far outside the restriction class the student currently sits, in ``[0, inf)``.
 
-        ``||D||_F / ||V^T W_T V||_F`` over all block weights: 0 when the student *is* the
-        exact restriction ``V^T W_T V``, and order 1 once the free residual is as large as
-        the restriction it was added to.
+        ``||D||_F / ||V^T W_T V||_F`` over the block weights and the norm gains: 0 when those
+        are the exact restriction ``V^T W_T V``, and order 1 once the free residual is as large
+        as the restriction it was added to. The embedding and head residuals ``D_emb`` and
+        ``D_lm`` are left out.
 
         This exists because the headline claim needs to be stated truthfully. With
         ``free=False`` the student is a restriction *by construction* -- every reachable point
@@ -841,6 +857,8 @@ class RestrictedLlama(nn.Module):
         Writes the restriction directly into the student's tensors -- no fresh model is
         allocated, so a refresh costs one restricted forward/backward, not a rebuild.
         """
+        if not self.free:
+            raise ValueError("write_back needs free=True (the residual D)")
         base = self._restriction(detach=True)
         sp = dict(student.model.named_parameters())
         for n, dw in self.D.items():
