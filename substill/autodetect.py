@@ -10,8 +10,8 @@ in a transformer and where to hook it. For decoder-only LLMs we detect:
 - ``block.residual`` — the whole block's output, for users who want
   the classic ASD behavior.
 
-:func:`autodetect_branches` tries registered detectors in order and
-returns the first non-empty match; :func:`autodetect_layers` returns
+:func:`autodetect_branches` tries the detectors added with :func:`register`, then the
+built-in ones, and returns the first non-empty match; :func:`autodetect_layers` returns
 the set of module names behind the branches.
 """
 
@@ -60,11 +60,15 @@ Mode = Literal["branch", "residual"]
 Detector = Callable[[nn.Module, Mode], list[BranchSpec] | None]
 
 
-_DETECTORS: list[tuple[str, Detector]] = []
+_DETECTORS: list[tuple[str, Detector]] = []  # registered with register(), tried first
 
 
 def register(family: str, detector: Detector) -> None:
-    """Register a branch detector for a model family."""
+    """Register a branch detector for a model family.
+
+    Registered detectors are tried in the order registered, before the built-in ones, so a
+    detector for a family the built-ins misread takes precedence.
+    """
     _DETECTORS.append((family, detector))
 
 
@@ -112,6 +116,13 @@ def _detect_gpt2(model: nn.Module, mode: Mode) -> list[BranchSpec] | None:
         if mode == "residual":
             branches.append(BranchSpec(f"{prefix}.residual", prefix, "block.residual"))
             continue
+        # BLOOM, GPT-J, GPT-Neo, Falcon and CodeGen also keep their blocks in `transformer.h`,
+        # with other module names; only GPT-2's layout has these.
+        attn, mlp = getattr(h[i], "attn", None), getattr(h[i], "mlp", None)
+        if not (hasattr(attn, "c_attn") and hasattr(attn, "c_proj")):
+            return None
+        if not (hasattr(mlp, "c_fc") and hasattr(mlp, "c_proj")):
+            return None
         branches.extend(
             [
                 BranchSpec(
@@ -205,24 +216,27 @@ def _detect_decoder_generic(model: nn.Module, mode: Mode) -> list[BranchSpec] | 
     return None
 
 
-register("gpt2", _detect_gpt2)
-register("llama", _detect_llama)
-register("decoder_generic", _detect_decoder_generic)
+_BUILT_IN: list[tuple[str, Detector]] = [
+    ("gpt2", _detect_gpt2),
+    ("llama", _detect_llama),
+    ("decoder_generic", _detect_decoder_generic),
+]
 
 
 # -- public API ---------------------------------------------------------
 
 
 def autodetect_branches(model: nn.Module, *, mode: Mode = "branch") -> list[BranchSpec]:
-    """Return the first non-empty branch list across registered detectors.
+    """Return the first non-empty branch list across the detectors.
 
-    Raises ``NotImplementedError`` if none match. Pass branches directly
-    to :func:`substill.profile(model, loader, branches=[...])` if the model
-    is unrecognized.
+    Detectors added with :func:`register` are tried first, then the built-in GPT-2,
+    Llama-family and generic ones. Raises ``NotImplementedError`` if none match. Pass
+    branches directly to :func:`substill.profile(model, loader, branches=[...])` if the
+    model is unrecognized.
     """
     check_choice("mode", mode, Mode)
     errors: list[str] = []
-    for family, detector in _DETECTORS:
+    for family, detector in [*_DETECTORS, *_BUILT_IN]:
         try:
             out = detector(model, mode)
         except Exception as e:  # pragma: no cover

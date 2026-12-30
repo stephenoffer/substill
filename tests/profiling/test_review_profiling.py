@@ -46,3 +46,42 @@ def test_profile_save_still_takes_plain_values(tmp_path):
         k: v for k, v in meta.items() if k != "t"
     }
     assert torch.equal(back["t"], meta["t"])
+
+
+def _tiny(family):
+    """A one-layer BLOOM or GPT-Neo: a `transformer.h` model without the GPT-2 layout."""
+    tf = pytest.importorskip("transformers")
+    if family == "bloom":
+        cfg = tf.BloomConfig(vocab_size=64, hidden_size=32, n_layer=1, n_head=4)
+        return tf.BloomForCausalLM(cfg).eval()
+    cfg = tf.GPTNeoConfig(
+        vocab_size=64, hidden_size=32, num_layers=1, num_heads=4, attention_types=[[["global"], 1]]
+    )
+    return tf.GPTNeoForCausalLM(cfg).eval()
+
+
+@pytest.mark.parametrize("family", ["bloom", "gpt_neo"])
+def test_gpt2_detector_does_not_claim_other_transformer_h_models(family):
+    """Any model with `transformer.h` got GPT-2 branch paths, which profile() then failed on."""
+    from substill.autodetect import autodetect_branches
+
+    model = _tiny(family)
+    with pytest.raises(NotImplementedError):
+        autodetect_branches(model)
+    # A residual branch is a whole block, which every `transformer.h` model has.
+    assert [b.module_path for b in autodetect_branches(model, mode="residual")] == [
+        "transformer.h.0"
+    ]
+
+
+def test_a_registered_detector_runs_before_the_built_ins():
+    from substill import autodetect
+    from substill.autodetect import BranchSpec, autodetect_branches, register
+
+    mine = [BranchSpec("mlp", "transformer.h.0.mlp.dense_4h_to_h", "ffn.down")]
+    before = list(autodetect._DETECTORS)
+    register("mine", lambda model, mode: mine)
+    try:
+        assert autodetect_branches(_tiny("bloom")) == mine
+    finally:
+        autodetect._DETECTORS[:] = before
