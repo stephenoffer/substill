@@ -69,6 +69,11 @@ def _residual_basis(profile, t_hidden: int, s_hidden: int) -> Tensor:
 
     There is deliberately no ``attn.o``/``ffn.down`` averaged-then-QR
     fallback: it has no theoretical justification and makes things worse.
+
+    Not :func:`substill.compression.seq_absorb.residual_basis`, which builds a basis from a
+    second moment ``S`` and a named method. This one reads a profile; its variance selection
+    is that function's ``"select"`` on the diagonal reconstructed from the profile, and its
+    fallback is ``"identity"``.
     """
     if s_hidden == t_hidden:
         return torch.eye(t_hidden)

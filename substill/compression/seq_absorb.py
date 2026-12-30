@@ -193,6 +193,9 @@ def residual_basis(
 ) -> Tensor:
     """Return a ``(d, k)`` column-orthonormal residual-stream basis.
 
+    Built from a second moment ``S``; the profile-driven basis that
+    :func:`substill.build_student` uses is ``substill.builders._residual_basis``.
+
     - ``identity``   first ``k`` coordinates (the historical fallback; best measured)
     - ``random_sel`` an arbitrary ``k``-coordinate subset (control for ``identity``)
     - ``select``     the ``k`` highest-variance coordinates

@@ -171,6 +171,17 @@ def test_cpi_value_basis_is_the_pca_of_the_values(monkeypatch):
         assert kept >= best - 1e-6, (g, float(kept), float(best))
 
 
+def test_cpi_real_token_rows_refuse_a_capture_that_does_not_line_up_with_the_mask():
+    from substill.compression.cpi import _real_token_rows
+
+    mask = torch.tensor([[1, 1, 1], [1, 0, 0]])
+    keep = _real_token_rows({"input_ids": torch.zeros_like(mask), "attention_mask": mask})
+    x = torch.arange(2 * 3 * 4.0).reshape(2, 3, 4)
+    torch.testing.assert_close(keep(x), x.reshape(6, 4)[[0, 1, 2, 3]])
+    with pytest.raises(ValueError, match="line up"):
+        keep(x.transpose(0, 1))  # (T, B, C): same size, wrong rows if flattened
+
+
 # -- 4. a per-layer rank_map collapses to one rank per kind ----------------------------------
 
 

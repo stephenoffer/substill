@@ -31,8 +31,13 @@ cap at ±1% of target). When even every edge at its minimum rank costs more than
 the budget, the minimum allocation comes back with ``relative_error > 0`` and an
 ``infeasible`` line in ``log``; check it.
 
-Not to be confused with ``substill.experimental.allocate_ranks``, which splits a
-rank budget over route spectra and is exact for sorted spectra.
+Not to be confused with ``substill.experimental.allocate_ranks``
+(:func:`substill.compression.capacity.allocate_ranks`), which splits a rank budget over
+route spectra and is exact for sorted spectra.
+
+The ranks come back per branch, but :func:`substill.build_student` builds one width per
+branch kind, the largest rank of that kind, so a per-layer allocation is not what gets built
+(it warns when the ranks of one kind differ).
 """
 
 from __future__ import annotations
