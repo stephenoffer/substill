@@ -78,6 +78,46 @@ def test_adaptive_skew_kl_alpha_carries_no_gradient(direction):
     assert torch.allclose(grad, want, atol=1e-7, rtol=1e-5), (grad - want).abs().max()
 
 
+@pytest.mark.parametrize("student_dtype", [torch.float32, torch.bfloat16])
+def test_distill_runs_with_a_bf16_teacher(student_dtype):
+    """F_ASDLoss multiplied an fp32 student's coefficients by a bf16 teacher's, and built its
+    projector in bf16, where the orthogonal parametrization has no CPU kernel."""
+    transformers = pytest.importorskip("transformers")
+    import substill
+
+    torch.manual_seed(0)
+    cfg = transformers.LlamaConfig(
+        vocab_size=61,
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=64,
+        tie_word_embeddings=False,
+    )
+    teacher = transformers.LlamaForCausalLM(cfg).eval().to(torch.bfloat16)
+    g = torch.Generator().manual_seed(1)
+    ids = [torch.randint(0, 61, (2, 16), generator=g) for _ in range(4)]
+    loader = [{"input_ids": t, "labels": t} for t in ids]
+    prof = substill.profile(teacher, loader, n_calib_batches=2, behavioral_calib_batches=1)
+    student = substill.build_student(teacher, prof, arch_multiplier=0.5).to(student_dtype)
+    result = substill.distill(
+        teacher,
+        student,
+        loader,
+        profile=prof,
+        total_steps=3,
+        on_policy_start=2.0,
+        teacher_correction_steps=0,
+        quantize=False,
+        log_every=0,
+    )
+    steps = [h for h in result.history if "sub_loss" in h]
+    assert len(steps) == 3
+    assert all(torch.isfinite(torch.tensor(h["total_loss"])) for h in steps)
+
+
 def _unit_rows(N, k, seed):
     g = torch.Generator().manual_seed(seed)
     return F.normalize(torch.randn(N, k, generator=g), dim=-1)

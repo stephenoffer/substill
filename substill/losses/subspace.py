@@ -326,14 +326,18 @@ class F_ASDLoss(nn.Module):
         i = self._branch_index[name]
         return getattr(self, f"V_{i}")
 
+    # Both projections run in float32 whatever the hiddens' dtype: a bf16 teacher and an fp32
+    # student otherwise meet in one matmul, and the orthogonal parametrization has no bf16 CPU
+    # kernel. Both are no-ops on float32 hiddens.
     def _project_teacher(self, name: str, hidden: Tensor) -> Tensor:
-        V = self._get_v(name).to(device=hidden.device, dtype=hidden.dtype)
-        return _to_nk(hidden @ V)
+        V = self._get_v(name).to(device=hidden.device, dtype=torch.float32)
+        return _to_nk(hidden.float() @ V)
 
     def _project_student(self, name: str, hidden: Tensor) -> Tensor:
         key = self._safe_key(name)
         k = self.branch_ks[name]
         in_dim = hidden.shape[-1]
+        hidden = hidden.float()
         if name in self._folded:
             if in_dim != k:
                 raise ValueError(
@@ -343,9 +347,9 @@ class F_ASDLoss(nn.Module):
             return _to_nk(hidden)
         if key not in self.projectors:
             self.projectors[key] = self._make_projector(in_dim, k).to(
-                device=hidden.device, dtype=hidden.dtype
+                device=hidden.device, dtype=torch.float32
             )
-        proj = self.projectors[key].to(device=hidden.device, dtype=hidden.dtype)
+        proj = self.projectors[key].to(device=hidden.device, dtype=torch.float32)
         return _to_nk(proj(hidden))
 
     # -- public forward -----------------------------------------------
@@ -363,6 +367,9 @@ class F_ASDLoss(nn.Module):
         ``mask`` is the batch's ``(B, T)`` attention mask: only positions where it is nonzero
         enter the Gram, CKA and Procrustes terms, so padding does not count. It applies to
         hiddens shaped ``(B, T, C)``; hiddens of any other shape are used whole.
+
+        The projections and the comparison run in float32 whatever the hiddens' dtype, and the
+        projectors are float32 parameters, so a bf16 teacher works with an fp32 or bf16 student.
         """
         weights = self._resolve_weights(step_frac)
         if not weights:
