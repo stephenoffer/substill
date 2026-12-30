@@ -5,35 +5,40 @@ by descending eigenvalue), we choose the smallest rank ``k`` such that
 patching the branch activation ``x`` with ``P_k x = V[:, :k] V[:, :k]^T x``
 keeps the teacher's next-token log-probability nearly unchanged on a calibration set.
 
-``V`` is usually the eigenbasis of the *centered* covariance, yet ``x`` itself is projected,
-not ``mu + P_k (x - mu)``: the student built from the profile carries ``V^T x`` with no mean
-offset, so the mean's component outside the basis is lost there too, and the score has to
-charge for it.
+``x`` itself is projected, not ``mu + P_k (x - mu)``, because the student built from the
+profile carries ``V^T x`` with no mean offset. :func:`substill.profile` therefore passes the
+eigenbasis of the second moment ``E[x x^T]``, whose leading directions hold the mean as well
+as the variance. With a centered-covariance basis the mean would sit in low-variance
+directions in no particular order, and the search would have to go deep to keep it.
 
 Concretely the score for a candidate ``k`` is::
 
     R(k) = sum_t w_t * KL(p_T(.|x_t) || p_T^(k)(.|x_t)) / sum_t w_t
 
 where ``w_t`` are optional per-token weights
-(:mod:`substill.profiling.token_weighting`). The returned rank is the
-smallest ``k`` with ``R(k) <= tol``.
+(:mod:`substill.profiling.token_weighting`). The returned rank ``k`` meets the tolerance,
+``R(k) <= tol``, and the rank below it does not (or ``k = min_rank``). When ``R`` is
+non-increasing in ``k`` that is the smallest ``k`` with ``R(k) <= tol``. That is the usual
+case with eigenvalues sorted descending, but it is not guaranteed; where ``R`` is not
+monotone, a smaller ``k`` the search did not test may also meet the tolerance. If even
+``max_rank`` misses it, ``max_rank`` is returned with a warning.
 
-Supports two searches:
+Supports two searches, which give the same rank on a non-increasing ``R``:
 
 ``"bisect"`` (default):
-    Monotone bisection on ``[1, max_rank]``. Assumes ``R`` is roughly
-    non-increasing in ``k`` (the usual case when eigenvalues are sorted
-    descending). The returned :attr:`kl_curve` has one entry per
-    tested ``k``.
+    Bisection on ``[min_rank, max_rank]``: about ``log2(max_rank)`` evaluations.
 
 ``"linear"``:
-    Walk a geometric ladder of ``k`` values and report the crossing
-    point. Preferred when the user wants the full ``kl_curve`` for
-    diagnostics.
+    Walk a geometric ladder of ``k`` values (1, 2, 4, ...) to the first that meets the
+    tolerance, then bisect between it and the rung below. Its ``kl_curve`` also records ``R``
+    at every rung below the crossing.
+
+Either way the returned ``kl_curve`` has one entry per tested ``k``.
 """
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from typing import Literal
 
@@ -68,11 +73,16 @@ def _weighted_kl(
     pat_logits: Tensor,
     weights: Tensor | None,
 ) -> tuple[float, float]:
-    """Token-weighted KL(ref || pat): the weighted sum and the total weight."""
+    """Token-weighted KL(ref || pat): the weighted sum and the total weight.
+
+    Computed in float32 at least: in bfloat16 the log-softmax rounding alone puts a floor of
+    about 1e-3 under the KL, the size of the tolerances it is compared with.
+    """
     if ref_logits.shape != pat_logits.shape:
         raise ValueError(f"logits shape mismatch: {ref_logits.shape} vs {pat_logits.shape}")
-    logp_ref = F.log_softmax(ref_logits, dim=-1)
-    logp_pat = F.log_softmax(pat_logits, dim=-1)
+    dtype = torch.promote_types(ref_logits.dtype, torch.float32)
+    logp_ref = F.log_softmax(ref_logits.to(dtype), dim=-1)
+    logp_pat = F.log_softmax(pat_logits.to(dtype), dim=-1)
     p_ref = logp_ref.exp()
     per_tok = (p_ref * (logp_ref - logp_pat)).sum(dim=-1)
     if weights is None:
@@ -86,12 +96,27 @@ def _weighted_kl(
 
 
 def _project(x: Tensor, spec: BranchSpec, V_k: Tensor) -> Tensor:
-    """``x`` with its branch channels (the spec's slice, or all) projected onto ``V_k V_k^T``."""
-    V = V_k.to(device=x.device, dtype=x.dtype)
+    """``x`` with its branch channels (the spec's slice, or all) projected onto ``V_k V_k^T``.
+
+    The projection runs in float32 at least and is cast back to ``x``'s dtype: a ``V``
+    rounded to bfloat16 is not orthonormal, so ``V V^T`` would not be the identity at full
+    rank.
+    """
+    if x.dim() == 4:
+        raise ValueError(
+            f"branch {spec.name!r} gave a 4-D activation {tuple(x.shape)}; the patch projects the "
+            f"last axis, which for a convolution's (B, C, H, W) is the width, not the channels"
+        )
+    dtype = torch.promote_types(x.dtype, torch.float32)
+    V = V_k.to(device=x.device, dtype=dtype)
+
+    def proj(h: Tensor) -> Tensor:
+        return (h.to(dtype) @ V @ V.T).to(x.dtype)
+
     if spec.slice is None:
-        return x @ V @ V.T
+        return proj(x)
     a, b = spec.slice
-    return torch.cat([x[..., :a], x[..., a:b] @ V @ V.T, x[..., b:]], dim=-1)
+    return torch.cat([x[..., :a], proj(x[..., a:b]), x[..., b:]], dim=-1)
 
 
 def _patch_hook(spec: BranchSpec, V_k: Tensor):
@@ -171,7 +196,7 @@ def choose_behavioral_rank(
     min_rank: int = 1,
     device: str | torch.device | None = None,
 ) -> tuple[int, list[tuple[int, float]]]:
-    """Choose the smallest behavioral rank meeting the KL tolerance.
+    """Choose a behavioral rank meeting the KL tolerance: the smallest when the KL falls with rank.
 
     Parameters
     ----------
@@ -208,9 +233,10 @@ def choose_behavioral_rank(
     Returns:
     -------
     (k, kl_curve)
-        ``k`` is the chosen rank. ``kl_curve`` is a list of
-        ``(rank_tested, kl)`` pairs, in the order they were evaluated,
-        for diagnostics.
+        ``k`` is the chosen rank: one meeting ``tol`` whose rank below misses it (see the
+        module docstring); ``max_rank``, with a ``UserWarning``, if even that misses ``tol``.
+        ``kl_curve`` is a list of ``(rank_tested, kl)`` pairs, in the order they were
+        evaluated, for diagnostics.
     """
     check_choice("search", search, Search)
     if min_rank < 1:
@@ -254,47 +280,51 @@ def choose_behavioral_rank(
 
         kl_curve: list[tuple[int, float]] = []
 
-        if search == "linear":
-            ladder = _default_ladder(max_rank)
-            ladder = [k for k in ladder if k >= min_rank]
-            if not ladder or ladder[-1] != max_rank:
-                ladder.append(max_rank)
-            chosen = max_rank
-            for k in ladder:
-                score = eval_k(k)
-                kl_curve.append((k, score))
-                if score <= tol:
-                    chosen = k
-                    break
-            return chosen, kl_curve
+        def score(k: int) -> float:
+            s = eval_k(k)
+            kl_curve.append((k, s))
+            return s
 
-        # Bisect on [lo, hi].
-        lo, hi = min_rank, max_rank
-        score_hi = eval_k(hi)
-        kl_curve.append((hi, score_hi))
-        if score_hi > tol:
-            # Full rank itself doesn't meet tolerance — the teacher *needs* more
-            # than `max_rank` directions to preserve its output. Return max_rank
-            # as the best feasible answer and flag it via the KL curve so the
-            # caller can decide whether to raise `max_rank`.
+        def bisect(lo: int, hi: int) -> int:
+            # lo misses the tolerance (or is below min_rank), hi meets it. Narrow to adjacent
+            # ranks: on a KL curve that falls with rank, hi is then the smallest rank meeting
+            # it. (Two nearby scores at different ranks say nothing about where the crossing
+            # is, so there is no early stop.)
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if score(mid) <= tol:
+                    hi = mid
+                else:
+                    lo = mid
+            return hi
+
+        def missed(kl: float) -> tuple[int, list[tuple[int, float]]]:
+            # The teacher needs more than max_rank directions here; max_rank is the best on offer.
+            warnings.warn(
+                f"branch {spec.name!r}: even max_rank={max_rank} misses the KL tolerance "
+                f"({kl:.3g} > {tol:.3g}); returning max_rank. Raise max_rank or the tolerance.",
+                UserWarning,
+                stacklevel=4,  # past this helper, choose_behavioral_rank and no_grad's wrapper
+            )
             return max_rank, kl_curve
-        score_lo = eval_k(lo)
-        kl_curve.append((lo, score_lo))
-        if score_lo <= tol:
-            return lo, kl_curve
-        # Bisect to adjacent ranks: lo fails the tolerance, hi meets it. That is at most
-        # log2(max_rank) more evaluations, and on a KL curve that falls with rank it returns the
-        # smallest rank meeting the tolerance. (Two nearby scores at different ranks say nothing
-        # about where the crossing is, so there is no early stop.)
-        while lo + 1 < hi:
-            mid = (lo + hi) // 2
-            score_mid = eval_k(mid)
-            kl_curve.append((mid, score_mid))
-            if score_mid <= tol:
-                hi = mid
-            else:
-                lo = mid
-        return hi, kl_curve
+
+        if search == "linear":
+            # Walk the ladder to the first rung meeting the tolerance, then bisect down to the
+            # rung below it, so the answer matches the bisect search.
+            ladder = [k for k in _default_ladder(max_rank) if k >= min_rank]
+            below, kl = min_rank - 1, float("nan")
+            for k in ladder:
+                kl = score(k)
+                if kl <= tol:
+                    return bisect(below, k), kl_curve
+                below = k
+            return missed(kl)
+
+        if (kl := score(max_rank)) > tol:
+            return missed(kl)
+        if score(min_rank) <= tol:
+            return min_rank, kl_curve
+        return bisect(min_rank, max_rank), kl_curve
 
 
 __all__ = ["choose_behavioral_rank", "Search"]

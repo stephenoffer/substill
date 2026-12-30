@@ -77,10 +77,12 @@ class SVDAnalyzer:
     - ``"mp"``: Gavish-Donoho / Marchenko-Pastur bulk-edge threshold.
       Requires ``n_effective``, the covariance's effective sample
       count adjusted for spatial correlation. Eigenvalues below
-      ``omega(beta)^2 * sigma_med^2`` are treated as noise, where
+      ``omega(beta)^2 * sigma^2`` are treated as noise, where
       ``beta = C / N_eff``, ``omega(beta)`` is the Gavish-Donoho
-      coefficient, and ``sigma_med`` is the median eigenvalue of the
-      lower half of the spectrum.
+      coefficient, and the noise variance ``sigma^2 = median / mu_beta``
+      comes from the median eigenvalue of the whole spectrum, with
+      ``mu_beta`` the Marchenko-Pastur median (Gavish-Donoho's rule for
+      unknown noise, which assumes most directions are noise).
 
     ``shrinkage`` applies a covariance-level regularizer before
     eigendecomposition:
@@ -164,7 +166,12 @@ class SVDAnalyzer:
         )
 
     def compute_effective_rank(self, eigenvalues: Tensor) -> int:
-        ev = self._denoise(eigenvalues)
+        """Effective rank of a descending spectrum. Scale-free: only ratios of it matter.
+
+        With no variance at all, 1.
+        """
+        # float64, where squares of a small spectrum don't underflow; on the CPU, which has it.
+        ev = self._denoise(eigenvalues).cpu().double()
         if self.definition == "variance":
             return self._variance_rank(ev, self.variance_threshold)
         if self.definition == "stable":
@@ -244,10 +251,13 @@ class SVDAnalyzer:
         alpha = 0.1
         return (1 - alpha) * covariance + alpha * target
 
+    # Each rank below returns 1 only for a spectrum with nothing in it: a fixed floor such as
+    # 1e-10 would also catch every real spectrum on a small enough scale.
+
     @staticmethod
     def _variance_rank(eigenvalues: Tensor, threshold: float) -> int:
         total = eigenvalues.sum()
-        if total < 1e-10:
+        if not total > 0:
             return 1
         cumulative = torch.cumsum(eigenvalues, dim=0)
         mask = cumulative / total >= threshold
@@ -259,7 +269,7 @@ class SVDAnalyzer:
     @staticmethod
     def _stable_rank(eigenvalues: Tensor) -> int:
         lam_max = eigenvalues.max()
-        if lam_max < 1e-10:
+        if not lam_max > 0:
             return 1
         # Ceiling keeps heavy-tailed spectra from collapsing to 1-2
         # even when the tail carries meaningful signal.
@@ -269,7 +279,7 @@ class SVDAnalyzer:
     @staticmethod
     def _participation_rank(eigenvalues: Tensor) -> int:
         denom = (eigenvalues**2).sum()
-        if denom < 1e-20:
+        if not denom > 0:
             return 1
         k = int(math.ceil(((eigenvalues.sum() ** 2) / denom).item()))
         return max(1, min(k, len(eigenvalues)))
@@ -277,7 +287,7 @@ class SVDAnalyzer:
     @staticmethod
     def _entropy_rank(eigenvalues: Tensor) -> int:
         total = eigenvalues.sum()
-        if total < 1e-10:
+        if not total > 0:
             return 1
         p = eigenvalues / total
         p = p[p > 0]

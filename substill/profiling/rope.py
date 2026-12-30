@@ -13,8 +13,13 @@ RoPE applies a position-dependent rotation ``R(θ, pos)`` that is block-diagonal
 block-diagonal over those planes (cross-plane mixing breaks commutation, since 2×2
 rotations in different planes don't commute through a mixing map). So a RoPE-aware
 basis must respect the plane structure. The cleanest commuting compressor is
-**plane-aligned selection**: keep whole 2D planes (ranked by energy), drop the rest.
-This commutes exactly with RoPE; the cost is whole-plane (rank-2) granularity.
+**plane-aligned selection**: keep whole 2D planes (ranked by energy), drop the rest; the cost
+is whole-plane (rank-2) granularity. Selection commutes exactly with the *teacher's*
+rotations: ``V^T R(θ, Δ) V`` rotates each kept plane at its teacher frequency. A student
+reproduces that only if its own RoPE rotates its planes at those frequencies (see
+:func:`rope_aware_basis`). The pairing below also assumes full rotary in the rotate_half
+convention; partial rotary (only some head dims rotated) and the interleaved convention
+(planes ``2p, 2p+1``) pair dims differently and are not covered.
 
 Convention
 ----------

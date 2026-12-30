@@ -96,9 +96,12 @@ def compute_weights(
 ) -> Tensor:
     """Dispatcher. Returns a ``(B, T)`` weight grid.
 
-    If ``normalize=True`` the returned weights are scaled so their mean
-    (over the non-zero mask, if one is applied) is 1.0, which keeps
-    downstream loss magnitudes stable across methods.
+    If ``normalize=True`` the weights are divided by the mean of their positive entries, so
+    that mean is 1.0, which keeps downstream loss magnitudes stable across methods. The grid
+    knows nothing of padding: a padding position with a positive weight (its entropy, say)
+    counts in the mean. The scale is per call, so weights normalized batch by batch are
+    relative to their own batch; for a score pooled over batches as ``sum w KL / sum w``,
+    pass ``normalize=False``.
     """
     if method == "uniform":
         if shape is None and teacher_logits is not None:

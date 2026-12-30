@@ -28,10 +28,11 @@ activations from that group::
     X_{ℓ,g} = stack(q_{h_1, ℓ}, q_{h_2, ℓ}, …, q_{h_{H/G}, ℓ}, k_{g, ℓ}, v_{g, ℓ})
             ∈ R^{(H/G + 2) · B · T × d_h}
 
-The eigenvectors of ``cov(X_{ℓ,g})`` form a single orthonormal basis
-``V_{ℓ,g} ∈ R^{d_h × d_h}``. Slice to top-``d'_h`` columns; use this slice
-as the output basis for *every* q head in group g, plus the K and V edges
-for group g. This makes attention preservation a per-group invariant.
+The eigenvectors of ``X_{ℓ,g}^T X_{ℓ,g}`` (the uncentered, unnormalized sum of outer
+products, not a covariance: no mean is subtracted, and the scale does not change the
+eigenvectors) form a single orthonormal basis ``V_{ℓ,g} ∈ R^{d_h × d_h}``. Slice to
+top-``d'_h`` columns; use this slice as the output basis for *every* q head in group g, plus
+the K and V edges for group g. This makes attention preservation a per-group invariant.
 
 The basis is captured *after* projection but *before* RoPE.
 
@@ -106,7 +107,10 @@ def joint_group_covariance(
     v_act: Tensor,
     gqa_cfg: GQAConfig,
 ) -> Tensor:
-    """Compute the joint covariance per KV-group from a single forward pass.
+    """Compute each KV-group's joint ``sum x x^T`` from a single forward pass.
+
+    Uncentered and unnormalized, so not a covariance: no mean is subtracted and nothing is
+    divided by the row count. Its eigenvectors are those of the second moment ``E[x x^T]``.
 
     Inputs (post-projection, before RoPE):
         q_act : (..., H * d_h)
@@ -114,7 +118,7 @@ def joint_group_covariance(
         v_act : (..., G * d_h)
 
     Output:
-        cov : (G, d_h, d_h) — per-group joint covariance over (H/G + 2) sources
+        cov : (G, d_h, d_h) — per-group ``sum x x^T`` over the rows of (H/G + 2) sources
               (queries in the group + key + value).
     """
     H, G, d_h = gqa_cfg.num_attention_heads, gqa_cfg.num_key_value_heads, gqa_cfg.head_dim
@@ -142,10 +146,11 @@ def joint_group_covariance(
 
 @torch.no_grad()
 def shared_bases_from_covariance(cov: Tensor) -> Tensor:
-    """Eigen-decompose per-group joint covariance to get shared per-group bases.
+    """Eigen-decompose each group's joint matrix to get shared per-group bases.
 
     Input:
-        cov : (G, d_h, d_h)
+        cov : (G, d_h, d_h) — symmetric, such as :func:`joint_group_covariance`'s
+              ``sum x x^T``
 
     Output:
         V : (G, d_h, d_h) — per-group orthonormal bases, columns sorted by

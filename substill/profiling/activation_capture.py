@@ -111,7 +111,8 @@ class CovarianceAccumulator:
             act = act.reshape(-1, act.shape[-1])
 
         self._ensure_buffers(act)
-        act = act.to(dtype=torch.float64, device=self.device)
+        # Move, then widen: a single .to(device, float64) casts on an Apple GPU, which can't.
+        act = act.to(self.device).double()
         batch_size = act.shape[0]
 
         self.n += batch_size
@@ -243,8 +244,9 @@ class ActivationCaptureEngine:
         return hook_fn
 
     def register_hooks(self) -> None:
-        for name in self.layer_names:
-            module = self.model.get_submodule(name)
+        """Hook every layer; resolve them all first, so a bad name hooks nothing."""
+        modules = {name: self.model.get_submodule(name) for name in self.layer_names}
+        for name, module in modules.items():
             if self.source == "delta":
                 self._shortcuts[name] = _residual_shortcut(module)
             hook = module.register_forward_hook(self._make_hook(name))
@@ -260,8 +262,8 @@ class ActivationCaptureEngine:
         Padding marked by an attention mask is left out of the covariance.
         """
         device = resolve_device(self.model, device)
-        self.register_hooks()
         try:
+            self.register_hooks()
             with torch.no_grad(), eval_mode(self.model):
                 for batch in dataloader:
                     batch = to_device(batch, device)
@@ -359,6 +361,13 @@ class BranchCaptureEngine:
                         continue
                 else:
                     x = _as_output_tensor(output)
+                if x.dim() == 4:
+                    raise ValueError(
+                        f"branch {spec.name!r} gave a 4-D activation {tuple(x.shape)}. Branches "
+                        f"carry channels on the last axis of (B, C) or (B, T, C); a convolution's "
+                        f"(B, C, H, W) has them on axis 1. ActivationCaptureEngine profiles "
+                        f"convolutional layers."
+                    )
                 sliced = _slice_last(_real_tokens(x, self._mask), spec.slice)
                 acc = self._accumulators.get(spec.name)
                 if acc is None:
