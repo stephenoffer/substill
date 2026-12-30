@@ -285,9 +285,12 @@ def distill_classifier(
     logits — the same losses the LLM path uses, no sequence dimension. An optional
     cross-entropy term on the labels (``ce_weight``) stabilizes early training. No
     on-policy/rollout stages (those are language-generation specific).
+
+    ``device=None`` trains where the teacher is and moves the student there, as
+    :func:`substill.distill` does; an explicit ``device`` moves both.
     """
-    device = resolve_device(student, device)  # None: where the student already is
-    resolve_device(teacher, device)
+    device = resolve_device(teacher, device)  # None: where the teacher already is
+    resolve_device(student, device)
     teacher.eval()
     student.train()
     kd_fn = kd_loss(generative_kd)

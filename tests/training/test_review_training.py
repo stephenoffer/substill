@@ -376,3 +376,62 @@ def test_result_profile_is_the_basis_the_student_is_in(monkeypatch):
     )
     assert any(h.get("stage") == "profile_refresh" for h in result.history)
     assert result.profile is profile
+
+
+# -- re-absorption and the device rule ------------------------------------------------------
+
+
+def test_a_failed_reabsorption_leaves_the_student_and_its_optimizer_untouched(monkeypatch):
+    """A failure mid-loop left some weights rotated and others not, and training went on."""
+    from substill.training import reabsorb
+
+    teacher, student, profile = teacher_and_student(tiny_gpt2)
+    opt = torch.optim.AdamW(student.parameters(), lr=1e-3)
+    ids = batches(1)[0]["input_ids"]
+    student(input_ids=ids, labels=ids).loss.backward()
+    opt.step()
+    weights = {k: v.clone() for k, v in student.state_dict().items()}
+    moments = {id(p): s["exp_avg"].clone() for p, s in opt.state.items()}
+    calls, real = [], reabsorb._rotate_2d
+
+    def fails_third(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            raise RuntimeError("third rotation fails")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(reabsorb, "_rotate_2d", fails_third)
+    with pytest.raises(RuntimeError, match="third rotation"):
+        reabsorb.reabsorb_gpt2(teacher, student, profile, batches(1), optimizer=opt)
+    assert all(torch.equal(weights[k], v) for k, v in student.state_dict().items())
+    assert all(torch.equal(moments[id(p)], s["exp_avg"]) for p, s in opt.state.items())
+
+
+def test_reabsorption_measures_the_teacher_where_it_is(monkeypatch):
+    """device=None meant the student's device, and the teacher was moved there."""
+    from substill.training import reabsorb
+
+    seen, real = [], reabsorb.recompute_principal_components
+
+    def spy(teacher, profile, calib, *, device=None):
+        seen.append(device)
+        return real(teacher, profile, calib, device=device)
+
+    monkeypatch.setattr(reabsorb, "recompute_principal_components", spy)
+    teacher, student, profile = teacher_and_student(tiny_gpt2)
+    reabsorb.reabsorb_gpt2(teacher, student, profile, batches(1))
+    assert seen == [None]
+
+
+def test_distill_classifier_moves_the_student_to_the_teacher():
+    """It moved the teacher to the student's device; distill moves the student instead."""
+    from substill.vision import distill_classifier
+
+    torch.manual_seed(0)
+    teacher, student = torch.nn.Linear(8, 3), torch.nn.Linear(8, 3)
+    moves = {"teacher": [], "student": []}
+    for name, model in (("teacher", teacher), ("student", student)):
+        model.to = lambda *args, name=name, model=model, **kwargs: moves[name].append(args) or model
+    loader = [(torch.randn(4, 8), torch.randint(0, 3, (4,)))]
+    distill_classifier(teacher, student, loader, total_steps=1)
+    assert moves == {"teacher": [], "student": [(torch.device("cpu"),)]}

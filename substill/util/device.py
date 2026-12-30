@@ -2,11 +2,19 @@
 
 The rules:
 
-* ``device=None`` (the default everywhere) means "where the model already is". Nothing moves.
-* An explicit ``device`` moves the model there -- unless the model is dispatched over several
-  devices with ``device_map`` (accelerate), which cannot be moved as a whole and is left alone.
+* ``device=None`` (the default everywhere) means "where the model already is". A function given
+  one model leaves it there. A function that trains a student against a teacher
+  (:func:`~substill.distill`, :func:`~substill.qad_finetune`,
+  :func:`~substill.vision.distill_classifier`) leaves the teacher where it is and moves the
+  student to the teacher's input device. Re-absorption measures the teacher where it is and
+  edits the student where it is. A teacher is never moved to its student.
+* An explicit ``device`` moves the model there (both models, for a teacher and a student).
+* A model dispatched over several devices with ``device_map`` (accelerate) cannot be moved as
+  a whole and is never moved: it stays, its inputs go to its own input device, and asking for
+  another device warns.
 * Inputs go to the model's input-embedding device, which is right for dispatched models too.
-* Functions that only measure a model put it in eval mode and give it back in the mode it had.
+* Functions that only measure a model put it in eval mode and give it back in the mode it had;
+  :func:`~substill.distill` gives both models back in the mode they came in.
 * float64 statistics are kept on the CPU when the model is on an Apple GPU, which has no
   float64.
 """
