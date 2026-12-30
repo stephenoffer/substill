@@ -480,3 +480,108 @@ def test_profile_can_keep_its_sums_on_the_cpu(monkeypatch):
     a, c = default.branches[0], on_cpu.branches[0]
     assert torch.equal(a.principal_components, c.principal_components)
     assert a.behavioral_rank == c.behavioral_rank
+
+
+class _ConstantDirectionLM(nn.Module):
+    """`up` varies in 3 directions and adds a constant bias in a 4th, which the head reads."""
+
+    def __init__(self, vocab=32, width=8):
+        super().__init__()
+        self.embed = nn.Embedding(vocab, 3)
+        self.up = nn.Linear(3, width)
+        self.head = nn.Linear(width, vocab, bias=False)
+        with torch.no_grad():
+            self.up.weight.zero_()
+            self.up.weight[:3].copy_(torch.eye(3))
+            self.up.bias.zero_()
+            self.up.bias[3] = 2.0
+            self.head.weight[:, 3] *= 10
+
+    def forward(self, input_ids):
+        return self.head(self.up(self.embed(input_ids)))
+
+
+def _ids(vocab=32):
+    g = torch.Generator().manual_seed(0)
+    return [{"input_ids": torch.randint(0, vocab, (4, 16), generator=g)} for _ in range(2)]
+
+
+def test_functional_score_counts_a_constant_direction():
+    """q = lambda * E[(u^T g)^2] took lambda from the centered covariance: a constant direction
+    got q = 0 and ranked last, though dropping it costs the most."""
+    import substill
+    from substill.autodetect import BranchSpec
+    from substill.profiling.functional_score import score_directions
+
+    torch.manual_seed(0)
+    model = _ConstantDirectionLM().eval()
+    prof = substill.profile(model, _ids(), branches=[BranchSpec("up", "up", "ffn.up")])
+    s = score_directions(model, prof, _ids())["up"]
+    const = int(prof.branches[0].principal_components[3].abs().argmax())
+    assert int(s.topk(1)) == const
+
+
+def test_functional_score_leaves_the_callers_parameters_alone():
+    """Every parameter was set to require grad, so each batch built a full set of parameter
+    gradients, and any .grad the caller held was erased."""
+    from substill.api import BranchProfile, TeacherProfile
+    from substill.profiling.functional_score import score_directions
+
+    torch.manual_seed(0)
+    model = _ConstantDirectionLM().eval()
+    model.embed.requires_grad_(False)
+    model.up.requires_grad_(False)
+    sentinel = torch.full_like(model.head.weight, 7.0)
+    model.head.weight.grad = sentinel
+    during = []
+    model.up.register_forward_hook(
+        lambda m, a, out: during.append([p.requires_grad for p in model.parameters()])
+    )
+    flags = [p.requires_grad for p in model.parameters()]
+    bp = BranchProfile("up", "ffn.up", "up", torch.eye(8), torch.ones(8), 8, 8, 8)
+    s = score_directions(model, TeacherProfile([bp]), _ids())["up"]
+    assert [p.requires_grad for p in model.parameters()] == flags
+    assert all(d == flags for d in during)
+    assert model.head.weight.grad is sentinel and bool((sentinel == 7).all())
+    assert model.up.weight.grad is None and model.embed.weight.grad is None
+    assert s.grad_inner_sq[3] > 0
+
+
+def test_functional_score_matches_with_a_frozen_teacher():
+    """A frozen teacher (no parameter requiring grad) is scored like a trainable one."""
+    from substill.api import BranchProfile, TeacherProfile
+    from substill.profiling.functional_score import score_directions
+
+    torch.manual_seed(0)
+    model = _ConstantDirectionLM().eval()
+    bp = BranchProfile("up", "ffn.up", "up", torch.eye(8), torch.ones(8), 8, 8, 8)
+    live = score_directions(model, TeacherProfile([bp]), _ids())["up"].q
+    frozen = score_directions(model.requires_grad_(False), TeacherProfile([bp]), _ids())["up"].q
+    assert torch.equal(live, frozen)
+
+
+def _mps_runs_kernels():
+    """Whether this machine's MPS backend can compile its kernels (some torch builds can't on
+    an older macOS)."""
+    try:
+        return bool((torch.arange(4).to("mps") != 1).any().item())
+    except RuntimeError:
+        return False
+
+
+@mps
+def test_functional_score_runs_on_an_apple_gpu():
+    """The gradient was cast to float64 where it lived, which an Apple GPU can't do."""
+    from substill.api import BranchProfile, TeacherProfile
+    from substill.profiling.functional_score import score_directions
+
+    if not _mps_runs_kernels():
+        pytest.skip("this MPS backend cannot compile kernels on this macOS")
+    torch.manual_seed(0)
+    model = _ConstantDirectionLM().eval()
+    prof = TeacherProfile(
+        [BranchProfile("up", "ffn.up", "up", torch.eye(8), torch.ones(8), 8, 8, 8)]
+    )
+    cpu = score_directions(model, prof, _ids())["up"].q
+    gpu = score_directions(model.to("mps"), prof, _ids(), device="mps")["up"].q
+    torch.testing.assert_close(gpu, cpu, rtol=1e-4, atol=1e-8)

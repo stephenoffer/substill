@@ -11,22 +11,28 @@ This module supplies the missing per-direction score::
 
     q_{e,i} = λ_{e,i} · E_x[ (u_{e,i}^T g_e(x))² ]
 
-where ``λ_{e,i}`` is the eigenvalue of the i-th principal component on edge
-``e`` (variance along that direction), and ``g_e(x) = ∂L_T(x)/∂h_e`` is the
-teacher-loss gradient at the branch's hidden state. The expectation is over
-a held-out calibration set with the teacher in eval mode.
+where ``λ_{e,i}`` is the profile's eigenvalue for the i-th direction ``u_{e,i}`` on edge
+``e``, and ``g_e(x) = ∂L_T(x)/∂h_e`` is the teacher-loss gradient at the branch's hidden
+state. The expectation is over a held-out calibration set with the teacher in eval mode.
+
+``λ_i`` has to be the second moment ``E[(u_i^T h)²]`` along ``u_i`` (variance plus squared
+mean), which is what :func:`substill.profile` stores: the student keeps ``V^T h`` with no mean
+term, so dropping ``u_i`` loses all of ``(u_i^T h) u_i``, mean included. With a
+centered-covariance eigenvalue a constant direction would get ``λ = 0``, so ``q = 0``,
+however much the output depends on it.
 
 Why this score:
-  - λ alone (variance) penalises the loss by the *energy* in each direction
-    but ignores task relevance. A direction with high variance that the
+  - λ alone (energy) ignores task relevance. A direction with high energy that the
     teacher's output doesn't depend on can be safely dropped.
-  - The gradient norm alone reflects task sensitivity but not how much the
+  - The gradient alone reflects task sensitivity but not how much the
     direction is *used* by typical inputs.
-  - The product λ · E[(u^T g)²] is a Fisher-style score: it weights the
-    direction's task sensitivity by the empirical density along it. This is
-    formally equivalent to the diagonal of the Fisher information matrix
-    in the eigenbasis when the loss is the model's negative log-likelihood
-    (Theis & Kummerer, 2017; Hassibi & Stork, 1992).
+  - ``E[(u^T g)²]`` is the diagonal, in the eigenbasis, of the *empirical* Fisher: the
+    second moment of the loss gradient at the data's own labels, not the Fisher information
+    under the model's predictive distribution. ``λ · E[(u^T g)²]`` is then a saliency in the
+    spirit of Optimal Brain Damage (LeCun et al., 1990; Hassibi & Stork, 1992): with the
+    empirical Fisher standing in for the Hessian, the first-order term taken to average out,
+    and the activation and gradient along ``u`` taken as independent, ``q / 2`` approximates
+    the loss increase from removing ``u``, to second order.
 
 The allocator (:mod:`substill.compression.rank_allocator`) consumes ``q`` to
 choose ranks under a global parameter budget.
@@ -53,7 +59,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.batches import IGNORE_INDEX, labels_of, logits_of, run, shift_ce, to_device
-from ..util.device import eval_mode, resolve_device
+from ..util.device import accum_device, eval_mode, resolve_device
 
 
 @dataclass
@@ -90,7 +96,19 @@ class _GradHook:
         self.slice_ = slice_
         self.hook_point = hook_point
         self.captured_grad: Tensor | None = None
+        self.watched: Tensor | None = None  # the tensor hooked in the last forward pass
         self._hook = None
+
+    @staticmethod
+    def _tracked(t: Tensor) -> Tensor:
+        """``t``, or for a frozen teacher a copy of it that starts the autograd graph here.
+
+        A copy, not ``t.requires_grad_()``: a leaf that requires grad can't take the in-place
+        ops some models apply downstream.
+        """
+        if t.requires_grad or not t.is_floating_point():
+            return t
+        return t.detach().requires_grad_().clone()
 
     def _watch(self, t) -> None:
         # The hook goes on the whole tensor: a slice of it is a fresh view that nothing
@@ -102,6 +120,7 @@ class _GradHook:
                 self.captured_grad = (g if sl is None else g[..., sl[0] : sl[1]]).detach()
 
             t.register_hook(grad_cb)
+            self.watched = t
 
     def install(self, module: nn.Module):
         if self.hook_point == "input":
@@ -111,7 +130,8 @@ class _GradHook:
                     return None
                 # The module reads its own view of the input, so the gradient caught is the
                 # one through this module, even when other modules read the same tensor.
-                x = args[0].view_as(args[0])
+                x = args[0]
+                x = x.view_as(x) if x.requires_grad else self._tracked(x)
                 self._watch(x)
                 return (x, *args[1:])
 
@@ -119,7 +139,15 @@ class _GradHook:
         else:
 
             def fwd(mod, inputs, output):
-                self._watch(output[0] if isinstance(output, tuple) else output)
+                if isinstance(output, tuple):
+                    if output and isinstance(output[0], Tensor):
+                        output = (self._tracked(output[0]), *output[1:])
+                    self._watch(output[0] if output else None)
+                    return output
+                if isinstance(output, Tensor):
+                    output = self._tracked(output)
+                self._watch(output)
+                return output
 
             self._hook = module.register_forward_hook(fwd)
 
@@ -150,11 +178,15 @@ def score_directions(
     Parameters
     ----------
     teacher
-        Frozen teacher; we set ``requires_grad_(True)`` on the captured branch
-        activations during the forward pass so the gradient hook fires. Teacher
-        parameters do NOT have grads accumulated (we zero them out at the end).
+        The model to score. Its parameters are left alone: their ``requires_grad`` flags and
+        any ``.grad`` they hold are unchanged, and no parameter gradient is computed, since the
+        loss is differentiated with respect to the branch activations only. When no
+        parameter requires grad, the first branch activation reached is replaced by a copy
+        that does, so the graph starts there.
     profile
-        :class:`TeacherProfile` with principal components and eigenvalues.
+        :class:`TeacherProfile` with principal components and eigenvalues; the eigenvalues
+        must be second moments along each component (see the module docstring), as
+        :func:`substill.profile` makes them.
     calib_batches
         Iterable of token batches.
     loss_fn
@@ -169,13 +201,9 @@ def score_directions(
     """
     device = resolve_device(teacher, device)
     with eval_mode(teacher):  # no dropout while scoring; the caller's mode is restored
-        # We do NOT freeze teacher params: the autograd graph needs leaf parameters
-        # with requires_grad=True for backward to compute the activation grads.
-        # We zero out any accumulated grads on teacher params after each batch
-        # so the teacher's state is unchanged on exit.
-        saved_requires = {name: p.requires_grad for name, p in teacher.named_parameters()}
-        for p in teacher.parameters():
-            p.requires_grad_(True)
+        # Parameters are left as they are. The gradient is taken with respect to the branch
+        # activations only (torch.autograd.grad), so no parameter gradient is computed or
+        # stored; for a frozen teacher the hooks start the graph at the first branch.
 
         # Install hooks on all branches.
         hooks: dict[str, _GradHook] = {}
@@ -204,7 +232,7 @@ def score_directions(
 
                 # Reset captured grads for this batch.
                 for h in hooks.values():
-                    h.captured_grad = None
+                    h.captured_grad = h.watched = None
 
                 # Next-token CE against the batch's own targets (labels, else input_ids with padding
                 # ignored), the same targets the training loss uses.
@@ -213,20 +241,29 @@ def score_directions(
                 labels = labels_of(batch)
                 if labels is None:
                     raise TypeError(f"batch holds no token ids or labels: {type(batch).__name__}")
-                # Summed, not averaged, over tokens: each token's gradient is then the gradient
-                # of its own loss, so E[(u^T g)^2] does not shrink with the batch's token count.
-                tokens = (labels[..., 1:] != IGNORE_INDEX).sum()
-                ce = shift_ce(logits_of(run(teacher, batch)), labels) * tokens
+                # The gradient of the loss summed, not averaged, over tokens, so E[(u^T g)^2]
+                # does not shrink with the batch's token count: that of the mean, times the
+                # token count. (Scaling the loss itself instead gives a wrong gradient on an
+                # Apple GPU under torch 2.2.) A token's activation feeds its own prediction
+                # and, in a causal model, every later one, so its gradient carries all those
+                # losses.
+                tokens = int((labels[..., 1:] != IGNORE_INDEX).sum())
+                ce = shift_ce(logits_of(run(teacher, batch)), labels)
 
-                # Backward.
-                ce.backward()
+                # Gradients reach the hooked activations only; the tensor hooks record them.
+                watched = {
+                    id(h.watched): h.watched for h in hooks.values() if h.watched is not None
+                }
+                if watched and ce.requires_grad:
+                    torch.autograd.grad(ce, list(watched.values()), allow_unused=True)
 
                 # Project per-branch grad onto its eigenvectors.
                 for b in profile.branches:
                     h = hooks[b.name]
                     if h.captured_grad is None:
                         continue
-                    g = h.captured_grad.to(dtype=torch.float64)  # (..., C_branch)
+                    # Moved, then widened: an Apple GPU has no float64.
+                    g = h.captured_grad.to(accum_device(h.captured_grad.device)).double() * tokens
                     U = b.principal_components.to(device=g.device, dtype=g.dtype)  # (C, C)
                     k = accumulators[b.name].shape[0]
                     Uk = U[:, :k]  # (C, k)
@@ -236,17 +273,9 @@ def score_directions(
                     sq = proj.pow(2).reshape(-1, k).sum(dim=0)  # (k,)
                     accumulators[b.name] = accumulators[b.name] + sq.cpu()
                     counts[b.name] += int(proj.reshape(-1, k).shape[0])
-
-                # Zero grads accumulated on teacher params (none, since frozen) and clear the graph.
-                for p in teacher.parameters():
-                    if p.grad is not None:
-                        p.grad = None
         finally:
             for h in hooks.values():
                 h.remove()
-            # Restore requires_grad.
-            for name, p in teacher.named_parameters():
-                p.requires_grad_(saved_requires.get(name, p.requires_grad))
 
         # Build DirectionScores per branch.
         out_scores: dict[str, DirectionScores] = {}
