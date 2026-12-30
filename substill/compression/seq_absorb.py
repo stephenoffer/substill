@@ -456,9 +456,25 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
     return E
 
 
+def _gpt2_attn(attn: nn.Module, h: Tensor) -> Tensor:
+    """A GPT-2 attention module's output on ``h`` (no padding), causal in every version.
+
+    Called on its own, without the mask the model would build, transformers 5's eager
+    attention lets each position see the future (4.x eager applied its own causal buffer,
+    and the SDPA and flash kernels are causal when given no mask). So eager gets an explicit
+    additive causal mask, which 4.x eager adds harmlessly on top of its own.
+    """
+    mask = None
+    if getattr(attn.config, "_attn_implementation", "eager") == "eager":
+        T = h.shape[-2]
+        mask = torch.full((T, T), torch.finfo(h.dtype).min, dtype=h.dtype, device=h.device)
+        mask = mask.triu(1)[None, None]
+    return attn(h, attention_mask=mask)[0]
+
+
 def _gpt2_block_parts(block: nn.Module, x: Tensor) -> tuple[Tensor, Tensor]:
     """Return ``(mid, out)`` of a GPT-2 block: the post-attention and post-MLP states."""
-    mid = x + block.attn(block.ln_1(x))[0]
+    mid = x + _gpt2_attn(block.attn, block.ln_1(x))
     out = mid + block.mlp(block.ln_2(mid))
     return mid, out
 
@@ -966,7 +982,7 @@ def closed_form_absorb_gpt2(
         w_save, b_save = sb.attn.c_proj.weight.clone(), sb.attn.c_proj.bias.clone()
         sb.attn.c_proj.weight.copy_(torch.eye(cfg.k, device=device))
         sb.attn.c_proj.bias.zero_()
-        ctx = sb.attn(sb.ln_1(X))[0]
+        ctx = _gpt2_attn(sb.attn, sb.ln_1(X))
         sb.attn.c_proj.weight.copy_(w_save)
         sb.attn.c_proj.bias.copy_(b_save)
         gap = mid_t @ V - X
@@ -974,7 +990,7 @@ def closed_form_absorb_gpt2(
         sb.attn.c_proj.weight.copy_(W)
         sb.attn.c_proj.bias.copy_(b)
 
-        mid_s = X + sb.attn(sb.ln_1(X))[0]
+        mid_s = X + _gpt2_attn(sb.attn, sb.ln_1(X))
 
         # --- MLP: c_fc against the teacher's projected pre-GELU ------------
         E = ffn[li].to(device)

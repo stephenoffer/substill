@@ -17,7 +17,9 @@ from substill.compression.cpi import (  # noqa: E402
 
 def test_cpi_rank_map_shrinks_the_teachers_own_head_width():
     """Qwen3 and Mistral-Nemo set ``head_dim`` apart from ``hidden_size / H``; the ratio applies
-    to that head width (16 here), not to 32 / 4 = 8."""
+    to that head width (16 here), not to 32 / 4 = 8. The residual (and the q rank that drives
+    the residual fallback) shrinks by the same ratio, 32 -> 16, which is how the width pruner
+    reads the 8-wide head back."""
     cfg = SimpleNamespace(
         num_attention_heads=4,
         num_key_value_heads=2,
@@ -28,7 +30,7 @@ def test_cpi_rank_map_shrinks_the_teachers_own_head_width():
     kinds = ("attn.q", "attn.k", "ffn.up")
     profile = SimpleNamespace(branches=[SimpleNamespace(name=k, kind=k) for k in kinds])
     rm = cpi_rank_map(SimpleNamespace(config=cfg), profile, head_dim_ratio=0.5)
-    assert rm == {"attn.q": 4 * 8, "attn.k": 2 * 8, "ffn.up": 32}
+    assert rm == {"attn.q": 32 * 8 // 16, "attn.k": 2 * 8, "ffn.up": 32}
 
 
 def test_group_covariances_skip_padding():
@@ -54,8 +56,9 @@ def test_group_covariances_skip_padding():
     split = _accumulate_group_covariances(
         teacher, [{"input_ids": ids[:1]}, {"input_ids": ids[1:, :5]}]
     )
-    for i in padded:
-        assert torch.allclose(padded[i], split[i], rtol=1e-4, atol=1e-5), i
+    for p, s in zip(padded, split, strict=True):  # the joint moment, then the value moment
+        for i in p:
+            assert torch.allclose(p[i], s[i], rtol=1e-4, atol=1e-5), i
 
 
 def test_ov_align_init_skips_padding(monkeypatch):

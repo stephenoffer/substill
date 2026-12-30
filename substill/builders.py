@@ -364,16 +364,44 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
 
 def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
     hidden, heads = int(student_cfg.hidden_size), int(student_cfg.num_attention_heads)
-    student = student_like(
-        teacher,
-        hidden_size=hidden,
-        intermediate_size=int(student_cfg.intermediate_size),
-        num_hidden_layers=int(student_cfg.num_hidden_layers),
-        num_attention_heads=heads,
-        num_key_value_heads=int(student_cfg.num_key_value_heads),
-        head_dim=hidden // heads,
-        tie_word_embeddings=False,
+    kv, head_dim = (
+        int(student_cfg.num_key_value_heads),
+        int(student_cfg.head_dim or hidden // heads),
     )
+
+    def build(heads: int, kv: int):
+        # Every non-size setting comes from the teacher, `tie_word_embeddings` included:
+        # this path folds no norm gain into the head, so a tied teacher's absorbed head
+        # equals its absorbed embedding and the student can share the one tensor.
+        return student_like(
+            teacher,
+            hidden_size=hidden,
+            intermediate_size=int(student_cfg.intermediate_size),
+            num_hidden_layers=int(student_cfg.num_hidden_layers),
+            num_attention_heads=heads,
+            num_key_value_heads=kv,
+            head_dim=head_dim,
+        )
+
+    student = build(heads, kv)
+    if student.model.layers[0].self_attn.q_proj.out_features != heads * head_dim:
+        # The class ignores head_dim and makes its heads hidden_size / heads wide (Qwen2 in
+        # older transformers releases). Keep whole groups at the head count that allows.
+        fit, group = hidden // head_dim, heads // kv
+        if hidden % head_dim or fit % group:
+            raise ValueError(
+                f"{type(student).__name__} in this transformers version derives head_dim from "
+                f"hidden_size / num_attention_heads, so it can't hold heads of width "
+                f"{head_dim} in groups of {group} at hidden_size {hidden}. Upgrade transformers."
+            )
+        warnings.warn(
+            f"{type(student).__name__} in this transformers version derives head_dim from "
+            f"hidden_size / num_attention_heads, so the student has {fit} heads and "
+            f"{fit // group} kv heads rather than the {heads} and {kv} the profile asks for",
+            UserWarning,
+            stacklevel=3,
+        )
+        student = build(fit, fit // group)
     t_cfg, s_cfg = teacher.config, student.config
 
     if not absorbed_init:
@@ -393,14 +421,29 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
 
     for _name, t_mod, s_mod, V_in, V_out in llama_absorb_targets(teacher, student, profile):
         absorbed_linear_init(t_mod, s_mod, V_in=V_in, V_out=V_out)
+    whole_heads = _keeps_whole_heads(t_cfg, s_cfg)
+    head_norms = [n for n in ("q_norm", "k_norm") if hasattr(teacher.model.layers[0].self_attn, n)]
+    if head_norms and not whole_heads:
+        warnings.warn(
+            f"the student's heads are not whole teacher heads, so the teacher's per-head "
+            f"{'/'.join(head_norms)} gains do not apply to them; the student's keep their "
+            f"initial weights",
+            UserWarning,
+            stacklevel=3,
+        )
     for t_block, s_block in zip(teacher.model.layers, student.model.layers, strict=False):
         # RMSNorm scale is a diagonal, project it.
         _copy_layernorm(t_block.input_layernorm, s_block.input_layernorm, V_r)
         _copy_layernorm(t_block.post_attention_layernorm, s_block.post_attention_layernorm, V_r)
+        if whole_heads:  # Qwen3's per-head gains apply to every head alike
+            for name in head_norms:
+                s_block.self_attn.get_submodule(name).weight.data.copy_(
+                    t_block.self_attn.get_submodule(name).weight.detach()
+                )
 
     _copy_layernorm(teacher.model.norm, student.model.norm, V_r)
 
-    # lm_head
+    # lm_head (on a tied student this writes the embedding again, with the same values)
     with torch.no_grad():
         W_lm = teacher.lm_head.weight.detach()
         Vr_lm = V_r.to(device=W_lm.device, dtype=W_lm.dtype)
@@ -411,6 +454,23 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
     return student
 
 
+def _keeps_whole_heads(t_cfg, s_cfg) -> bool:
+    """Whether every student attention head is a whole teacher head.
+
+    True when the student keeps the teacher's head_dim and grouped-query group size with no
+    more kv heads than the teacher, so leading heads can be copied as they are.
+    """
+    t_heads, s_heads = int(t_cfg.num_attention_heads), int(s_cfg.num_attention_heads)
+    t_kv = int(getattr(t_cfg, "num_key_value_heads", None) or t_heads)
+    s_kv = int(getattr(s_cfg, "num_key_value_heads", None) or s_heads)
+    return (
+        head_dim_of(s_cfg) == head_dim_of(t_cfg)
+        and t_heads % t_kv == 0
+        and s_kv <= t_kv
+        and s_heads == (t_heads // t_kv) * s_kv
+    )
+
+
 def llama_absorb_targets(teacher, student, profile):
     """Yield ``(name, t_module, s_module, V_in, V_out)`` for every absorbed weight.
 
@@ -419,35 +479,41 @@ def llama_absorb_targets(teacher, student, profile):
     conversion recover each linear's ``(V_in, V_out)`` to wrap it as a Stiefel-trainable
     :class:`TeacherFactoredLinear`. Layout is ``"linear"``.
 
-    When the student keeps the teacher's head dimension and grouped-query group size, each
-    student head is a whole teacher head: q/k/v keep the leading head rows and o_proj the
-    matching columns, one head map for all four, as `absorb_llama` does. That keeps each
-    query paired with its own key/value head and the rotary layout intact, and with the
-    identity residual basis at full width the student is the teacher. Otherwise heads are
-    shattered and the per-branch PCA bases are the legacy approximation. Gate, up and down
-    keep one unit selection between them.
+    When the student keeps the teacher's head dimension (``config.head_dim`` when set) and
+    grouped-query group size, each student head is a whole teacher head: q/k/v keep the
+    leading head rows and o_proj the matching columns, one head map for all four, as
+    `absorb_llama` does. That keeps each query paired with its own key/value head and the
+    rotary layout intact. The student built by `_build_llama` is then exactly the teacher
+    when, in addition, the residual stream is kept whole (``hidden_size`` equal to the
+    teacher's, so the residual basis is the identity), every FFN unit is kept
+    (``intermediate_size`` equal to the teacher's) and every head is kept; `_build_llama`
+    also copies Qwen3's per-head ``q_norm``/``k_norm`` then. Otherwise heads are shattered
+    and the attention bases are the legacy approximation: the residual basis on q's output
+    and o's input when the teacher's attention is as wide as its residual stream and the
+    student's as wide as its own, else their leading coordinates; and the per-branch PCA
+    bases on k and v unless the same holds for their width. Gate, up and down keep one unit
+    selection between them.
     """
     t_cfg, s_cfg = teacher.config, student.config
     t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
     s_interm = int(s_cfg.intermediate_size)
     t_interm = int(getattr(t_cfg, "intermediate_size", 4 * t_hidden))
     t_heads, s_heads = int(t_cfg.num_attention_heads), int(s_cfg.num_attention_heads)
-    t_kv_heads = int(getattr(t_cfg, "num_key_value_heads", t_heads))
-    s_kv_heads = int(getattr(s_cfg, "num_key_value_heads", s_heads))
+    t_kv_heads = int(getattr(t_cfg, "num_key_value_heads", None) or t_heads)
+    s_kv_heads = int(getattr(s_cfg, "num_key_value_heads", None) or s_heads)
     t_hd, s_hd = head_dim_of(t_cfg), head_dim_of(s_cfg)
-    whole_heads = (
-        s_hd == t_hd
-        and t_heads % t_kv_heads == 0
-        and s_kv_heads <= t_kv_heads
-        and s_heads == (t_heads // t_kv_heads) * s_kv_heads
-    )
-    s_kv_out = s_kv_heads * s_hd
-    t_kv = t_kv_heads * t_hd
+    whole_heads = _keeps_whole_heads(t_cfg, s_cfg)
+    t_q, s_q = t_heads * t_hd, s_heads * s_hd
+    t_kv, s_kv_out = t_kv_heads * t_hd, s_kv_heads * s_hd
 
     V_r_full = _pad_rows_to(_residual_basis(profile, t_hidden, s_hidden), t_hidden)
     if whole_heads:
-        E_q = torch.eye(t_heads * t_hd)[:, : s_heads * s_hd]
+        E_q = torch.eye(t_q)[:, :s_q]
         E_kv = torch.eye(t_kv)[:, :s_kv_out]
+    elif t_q == t_hidden and s_q == s_hidden:
+        E_q = V_r_full  # attention coordinates read as residual coordinates (legacy)
+    else:
+        E_q = torch.eye(t_q)[:, :s_q]
     t_layers, s_layers = teacher.model.layers, student.model.layers
     for i, s_block in enumerate(s_layers):
         t_block = t_layers[i]
@@ -458,15 +524,10 @@ def llama_absorb_targets(teacher, student, profile):
             q, k, v, o = (V_r_full, E_q), (V_r_full, E_kv), (V_r_full, E_kv), (E_q, V_r_full)
         else:
             kv_k = kv_v = V_r_full
-            if s_kv_out != s_hidden:  # GQA with shattered heads: the per-branch bases
+            if t_kv != t_hidden or s_kv_out != s_hidden:  # V_r_full does not fit k/v's width
                 kv_k = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.k", s_kv_out), t_kv)
                 kv_v = _pad_rows_to(_col_basis(profile, f"{prefix}.attn.v", s_kv_out), t_kv)
-            q, k, v, o = (
-                (V_r_full, V_r_full),
-                (V_r_full, kv_k),
-                (V_r_full, kv_v),
-                (V_r_full, V_r_full),
-            )
+            q, k, v, o = (V_r_full, E_q), (V_r_full, kv_k), (V_r_full, kv_v), (E_q, V_r_full)
         E = _pad_rows_to(
             _channel_select_basis(profile, [f"{prefix}.ffn.gate", f"{prefix}.ffn.up"], s_interm),
             t_interm,

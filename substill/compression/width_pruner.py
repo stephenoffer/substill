@@ -4,10 +4,15 @@ Encodes the Minitron findings:
 
 - **Width-first**. Primary reduction comes from ``hidden_size`` (the
   residual branch rank) and ``intermediate_size`` (FFN up/gate ranks).
-- **Retain attention heads**. ``num_attention_heads`` is kept equal
-  to the teacher unless a branch rank would force it down.
-- **GQA-friendly**. ``num_key_value_heads`` can drop independently of
-  ``num_attention_heads`` — K/V branch ranks are usually lower.
+- **Whole heads**. By default (``preserve_head_dim``) the student keeps the
+  teacher's head width and drops whole heads: the query-head count shrinks in
+  proportion to ``hidden_size``.
+- **Whole GQA groups**. A grouped-query teacher's student keeps the teacher's
+  group size ``G = heads / kv_heads``. Its kv-head count is the smallest of what
+  the K/V branch ranks ask for, the teacher's kv heads, and the query heads
+  ``hidden_size`` allows divided by ``G``; it then has ``G`` query heads per kv
+  head. So low K/V ranks drop query heads too. A teacher without
+  ``num_key_value_heads`` (GPT-2) gets as many kv heads as query heads.
 - **Contiguous depth drops**. When the user requests depth reduction,
   layers are removed as a contiguous block, never scattered.
 
@@ -21,6 +26,7 @@ chain rather than one big jump.
 from __future__ import annotations
 
 import math
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -37,22 +43,36 @@ DepthPolicy = Literal["keep", "contiguous_tail", "contiguous_middle"]
 
 @dataclass
 class StudentConfig:
-    """Minimal transformer config derived from a teacher profile."""
+    """Minimal transformer config derived from a teacher profile.
+
+    ``head_dim`` is the per-head width; ``None`` means ``hidden_size // num_attention_heads``.
+    """
 
     hidden_size: int
     intermediate_size: int
     num_attention_heads: int
     num_key_value_heads: int
     num_hidden_layers: int
+    head_dim: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.num_key_value_heads < 1 or self.num_attention_heads % self.num_key_value_heads:
+            raise ValueError(
+                f"num_attention_heads={self.num_attention_heads} must be a positive multiple "
+                f"of num_key_value_heads={self.num_key_value_heads}"
+            )
 
     def as_dict(self) -> dict[str, int]:
-        return {
+        out = {
             "hidden_size": self.hidden_size,
             "intermediate_size": self.intermediate_size,
             "num_attention_heads": self.num_attention_heads,
             "num_key_value_heads": self.num_key_value_heads,
             "num_hidden_layers": self.num_hidden_layers,
         }
+        if self.head_dim is not None:
+            out["head_dim"] = self.head_dim
+        return out
 
 
 def _round_up(x: int, multiple: int) -> int:
@@ -75,6 +95,37 @@ def _round_nearest(x: int, multiple: int) -> int:
     return int(max(1, round(max(1, x) / multiple)) * multiple)
 
 
+def _div_nearest(a: int, b: int) -> int:
+    """``a / b`` rounded to the nearest integer (halves up), in integer arithmetic."""
+    return (2 * a + b) // (2 * b)
+
+
+def _warn_on_uneven_ranks(branches: list, rank_map: dict[str, int]) -> None:
+    """Warn when ``rank_map`` asks for different ranks within one branch kind.
+
+    The student has one width per kind -- one ``intermediate_size``, one kv-head count --
+    built from the largest rank of that kind, so per-layer differences are not built.
+    """
+    spread: dict[str, tuple[int, int]] = {}
+    for b in branches:
+        if b.name not in rank_map:
+            continue
+        r = int(rank_map[b.name])
+        lo, hi = spread.get(b.kind, (r, r))
+        spread[b.kind] = (min(lo, r), max(hi, r))
+    uneven = {kind: lh for kind, lh in spread.items() if lh[0] != lh[1]}
+    if uneven:
+        listed = ", ".join(f"{kind} {lo}..{hi}" for kind, (lo, hi) in sorted(uneven.items()))
+        warnings.warn(
+            f"rank_map gives branches of one kind different ranks ({listed}). The student has "
+            "one width per kind, so every layer is built at the largest rank of its kind; the "
+            "per-layer allocation is not built, and the student has more parameters than the "
+            "map implies.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _branch_rank_by_kind(
     branches: Iterable,
     kind: str,
@@ -84,9 +135,9 @@ def _branch_rank_by_kind(
     """Aggregate behavioral rank across branches matching ``kind``.
 
     If ``rank_map`` is provided, the rank for branch ``b`` is taken as
-    ``rank_map.get(b.name, b.behavioral_rank)``. This lets the exact rank
-    allocator (:mod:`substill.compression.rank_allocator`) override per-branch
-    ranks while preserving the existing aggregation logic.
+    ``rank_map.get(b.name, b.behavioral_rank)``. This lets the rank allocator
+    (:mod:`substill.compression.rank_allocator`) override per-branch ranks, but the
+    reduction still collapses them to one rank per kind.
     """
     if rank_map is not None:
         values = [int(rank_map.get(b.name, b.behavioral_rank)) for b in branches if b.kind == kind]
@@ -131,18 +182,24 @@ def profile_to_student_config(
         Scale factor on the retained ranks (default 1.0 — purely
         profile-driven). Ignored when ``rank_map`` is provided.
     head_multiple
-        Round ``hidden_size`` up to this multiple. Defaults to the teacher's
-        **head_dim** (``hidden_size // num_attention_heads``), not to its head
-        *count*, so that the student's residual coordinates land on teacher head
-        boundaries. See ``preserve_head_dim``.
+        Round ``hidden_size`` to this multiple (to the nearest one under
+        ``preserve_head_dim``, up otherwise), and ``intermediate_size`` up to it.
+        Defaults to the teacher's **head_dim** under ``preserve_head_dim`` (the
+        config's ``head_dim`` when set, else ``hidden_size // num_attention_heads``),
+        not to its head *count*, so that the student's residual coordinates land on
+        teacher head boundaries; to the head count otherwise. See ``preserve_head_dim``.
     preserve_head_dim
         Keep the teacher's head_dim and reduce the head *count* instead (default).
-        Absorbed init with a coordinate-truncation basis keeps the first
-        ``hidden_size`` residual coordinates, and a transformer lays its heads out
-        contiguously along that axis — so if ``hidden_size`` is a multiple of the
-        teacher's head_dim, the student's heads *are* the teacher's leading heads,
-        with q/k/v/o transferred whole. If it is not, every head becomes a fragment
-        of one teacher head glued to a fragment of the next.
+        On GPT-2 a head's coordinates are residual coordinates, and absorbed init with
+        a coordinate-truncation basis keeps the first ``hidden_size`` of them; heads lie
+        contiguously along that axis, so if ``hidden_size`` is a multiple of the
+        teacher's head_dim the student's heads *are* the teacher's leading heads, with
+        q/k/v/o transferred whole. If it is not, every head becomes a fragment of one
+        teacher head glued to a fragment of the next. A Llama-family student keeps
+        whole teacher heads whenever its head_dim and GQA group size are the
+        teacher's (see :func:`substill.builders.llama_absorb_targets`); a teacher that
+        sets ``head_dim`` apart from ``hidden_size / heads`` keeps whole heads at any
+        ``hidden_size``, with the head count scaled by ``hidden_size / teacher hidden``.
 
         Measured (GPT-2 -> 30.0M, n=3): at a *bit-identical*
         30,004,920 parameters, ``n_embd=384`` with 6 heads (head_dim 64) distills to
@@ -162,23 +219,30 @@ def profile_to_student_config(
         Target ``num_hidden_layers`` when ``depth_policy != "keep"``.
     rank_map
         Optional dict mapping branch name to per-branch rank, as produced
-        by the exact greedy q/cost knapsack allocator
+        by the greedy q/cost knapsack allocator
         (:func:`substill.compression.rank_allocator.allocate_ranks`). When
-        provided, the ranks override each branch's stored ``behavioral_rank``
-        and ``arch_multiplier`` is set to 1.0 (the rank-map already encodes
-        the budget; further scaling would corrupt it).
+        provided, the ranks override each branch's stored ``behavioral_rank``,
+        ``arch_multiplier`` is set to 1.0 and ``preserve_head_dim`` to ``False``.
+        Only one rank per kind is honored: the student has one width per kind, the
+        largest rank the map (or, for branches it omits, the profile) gives that kind.
+        So the map encodes the budget only when its ranks agree within each kind; a
+        ``UserWarning`` says when they don't.
+
+    Raises:
+        ValueError: If the teacher's query heads do not split evenly over its kv heads.
     """
     check_choice("depth_policy", depth_policy, DepthPolicy)
     branches = list(profile.branches if hasattr(profile, "branches") else profile)
     if arch_multiplier <= 0:
         raise ValueError(f"arch_multiplier must be > 0, got {arch_multiplier}")
     if rank_map is not None:
-        # rank_map already encodes the budget; do not re-scale.
+        # The map's ranks are used as they are, not re-scaled.
         arch_multiplier = 1.0
         # It also encodes the head geometry the caller wants -- `cpi_rank_map`, for
         # one, requires H_s == H_t and compresses head_dim instead. Rounding the
         # hidden size to the teacher's head_dim would silently override that.
         preserve_head_dim = False
+        _warn_on_uneven_ranks(branches, rank_map)
 
     t_hidden = int(getattr(teacher_config, "hidden_size", 0)) or int(
         getattr(teacher_config, "n_embd", 0)
@@ -189,14 +253,22 @@ def profile_to_student_config(
     t_heads = int(getattr(teacher_config, "num_attention_heads", 0)) or int(
         getattr(teacher_config, "n_head", 1)
     )
-    t_kv_heads = int(getattr(teacher_config, "num_key_value_heads", t_heads) or t_heads)
+    # A config without the field (GPT-2) has no grouped-query attention to keep.
+    gqa = getattr(teacher_config, "num_key_value_heads", None) is not None
+    t_kv_heads = int(getattr(teacher_config, "num_key_value_heads", None) or t_heads)
     t_layers = int(getattr(teacher_config, "num_hidden_layers", 0)) or int(
         getattr(teacher_config, "n_layer", 1)
     )
     if t_hidden < 1:
         raise ValueError("teacher config missing hidden_size / n_embd")
+    if t_kv_heads < 1 or t_heads % t_kv_heads:
+        raise ValueError(f"teacher's {t_heads} query heads do not split over {t_kv_heads} kv heads")
+    group = t_heads // t_kv_heads
 
-    t_head_dim = max(1, t_hidden // max(1, t_heads))
+    # The rule of `substill.util.hf.head_dim_of`: the config's head_dim when set (Qwen3 and
+    # Mistral-Nemo set it apart from hidden_size / heads), else hidden_size / heads.
+    t_head_dim = int(getattr(teacher_config, "head_dim", None) or max(1, t_hidden // t_heads))
+    coupled = t_heads * t_head_dim == t_hidden  # attention as wide as the residual stream
     if head_multiple is None:
         # Round to the teacher's head_dim, not its head count, so the retained
         # residual coordinates are whole teacher heads. See `preserve_head_dim`.
@@ -232,31 +304,37 @@ def profile_to_student_config(
     intermediate_size = max(intermediate_size, hidden_size)  # floor at hidden
 
     # Attention heads. With `preserve_head_dim` we keep the teacher's head_dim and
-    # drop whole heads, so each surviving head is a teacher head. Otherwise fall back
-    # to the legacy rule: keep the teacher's head *count* and shrink head_dim, reducing
-    # the count only when it fails to divide hidden_size.
-    if preserve_head_dim and hidden_size % t_head_dim == 0:
-        num_heads = max(1, min(t_heads, hidden_size // t_head_dim))
+    # drop whole heads, the count shrinking with hidden_size, so each surviving head is
+    # a teacher head. (A teacher whose attention is as wide as its residual needs
+    # hidden_size to be a multiple of head_dim for that.) Otherwise fall back to the
+    # legacy rule: keep the teacher's head *count* and shrink head_dim, reducing the
+    # count only when it fails to divide hidden_size.
+    if preserve_head_dim and (not coupled or hidden_size % t_head_dim == 0):
+        num_heads = max(1, min(t_heads, _div_nearest(hidden_size * t_heads, t_hidden)))
+        head_dim = t_head_dim
     else:
         num_heads = t_heads
         while num_heads > 1 and hidden_size % num_heads != 0:
             num_heads -= 1
+        # The attention keeps the teacher's width relative to the residual stream (equal
+        # to it unless the teacher sets head_dim apart), split over num_heads.
+        head_dim = max(1, _div_nearest(hidden_size * t_heads * t_head_dim, t_hidden * num_heads))
 
-    # KV heads — drop independently based on K/V branch ranks.
-    kv_max = max(
-        _branch_rank_by_kind(branches, "attn.k", reducer="max", rank_map=rank_map) or 0,
-        _branch_rank_by_kind(branches, "attn.v", reducer="max", rank_map=rank_map) or 0,
-    )
-    if kv_max <= 0:
-        kv_heads = t_kv_heads
+    # KV heads: whole groups. Query head i attends kv head i // G in the teacher, so the
+    # student keeps G query heads per kv head; anything else pairs queries with kv heads
+    # they were never trained against.
+    if gqa:
+        kv_heads = min(t_kv_heads, num_heads // group)
+        kv_max = max(
+            _branch_rank_by_kind(branches, "attn.k", reducer="max", rank_map=rank_map) or 0,
+            _branch_rank_by_kind(branches, "attn.v", reducer="max", rank_map=rank_map) or 0,
+        )
+        if kv_max > 0:
+            kv_heads = min(kv_heads, int(round(kv_max * arch_multiplier / head_dim)))
+        kv_heads = max(1, kv_heads)
+        num_heads = group * kv_heads
     else:
-        # Head dim from Q branch: hidden_size / num_heads
-        head_dim = max(1, hidden_size // max(1, num_heads))
-        kv_heads = max(1, int(round(kv_max / max(1, head_dim))))
-        kv_heads = min(kv_heads, num_heads)
-        # KV heads must evenly divide query heads in GQA.
-        while num_heads % kv_heads != 0 and kv_heads > 1:
-            kv_heads -= 1
+        kv_heads = num_heads
 
     # Depth.
     num_layers = t_layers
@@ -271,6 +349,7 @@ def profile_to_student_config(
         num_attention_heads=int(num_heads),
         num_key_value_heads=int(kv_heads),
         num_hidden_layers=int(num_layers),
+        head_dim=int(head_dim),
     )
 
 
