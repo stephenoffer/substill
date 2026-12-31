@@ -23,7 +23,7 @@ def _marchenko_pastur_median(beta: float) -> float:
     g = (b - x).clamp_min(0).sqrt() * u * u / (math.pi * beta * x.clamp_min(1e-300))
     cdf = torch.cat([g.new_zeros(1), torch.cumulative_trapezoid(g, u)])
     cdf = cdf / cdf[-1]
-    return float(x[torch.searchsorted(cdf, torch.tensor([0.5], dtype=cdf.dtype))].item())
+    return float(x[torch.searchsorted(cdf, cdf.new_tensor([0.5]))].item())
 
 
 @dataclass

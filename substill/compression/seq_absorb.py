@@ -455,19 +455,19 @@ def _ffn_basis(teacher: nn.Module, layer: int, calib, inner: int, device) -> Ten
     d_inner = blk.mlp.c_fc.weight.shape[1]
     if inner >= d_inner:
         return torch.eye(d_inner, device=device)
-    acc = torch.zeros(d_inner, dtype=torch.float64, device=device)
+    acc = torch.zeros(d_inner, dtype=torch.float64, device=accum_device(device))
     n = 0
     seen: list[Tensor] = []
     hook = blk.mlp.c_fc.register_forward_hook(lambda _m, _i, out: seen.append(out))
     try:
         for b in calib:
             _, keep = calib_forward(teacher.transformer, b, device)
-            z = seen.pop().reshape(-1, d_inner)[keep].double()
+            z = to_float64(seen.pop().reshape(-1, d_inner)[keep], acc.device)
             acc += (z * z).sum(0)
             n += z.shape[0]
     finally:
         hook.remove()
-    top = torch.argsort(acc / max(n, 1), descending=True)[:inner]
+    top = torch.argsort(acc / max(n, 1), descending=True)[:inner].to(device)
     E = torch.zeros(d_inner, inner, device=device)
     E[top, torch.arange(inner, device=device)] = 1.0
     return E

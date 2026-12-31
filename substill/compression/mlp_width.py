@@ -52,7 +52,7 @@ def _gram(a: Tensor) -> Tensor:
     """
     a = a if a.dtype == torch.float64 else a.float()
     with _full_precision(a.device):
-        return (a.mT @ a).to(accum_device(a.device), torch.float64)
+        return to_float64(a.mT @ a)
 
 
 class GramRecorder:

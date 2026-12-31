@@ -624,3 +624,11 @@ def test_capture_warns_when_it_cannot_leave_padding_out():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         _real_tokens(x, torch.ones(2, 3))  # nothing to leave out: no warning
+
+
+def test_profile_save_takes_a_parameter(tmp_path):
+    """nn.Parameter loads under weights_only=True, so save accepts it like a tensor."""
+    prof = TeacherProfile(branches=[], meta={"w": nn.Parameter(torch.ones(2))})
+    path = tmp_path / "p.pt"
+    prof.save(path)
+    assert torch.equal(TeacherProfile.load(path).meta["w"], torch.ones(2))

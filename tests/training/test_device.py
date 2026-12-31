@@ -108,3 +108,20 @@ def test_the_mlp_refit_takes_an_apple_gpu_writer():
     fit = refit_writer(gram, writer, units)
     ref = refit_writer(gram, writer.cpu(), units)
     assert fit.device.type == "mps" and torch.allclose(fit.cpu(), ref, atol=1e-5)
+
+
+def test_grams_and_ranks_take_apple_gpu_tensors():
+    """The shared Gram helper and the variance rank used to cast or compare across devices."""
+    from substill.api import _variance_rank
+    from substill.compression.mlp_width import _gram
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs an Apple GPU")
+    try:
+        a = torch.randn(8, 4, device="mps")
+    except RuntimeError:
+        pytest.skip("this MPS build can't run kernels here")
+    g = _gram(a)
+    assert g.dtype == torch.float64 and torch.allclose(g, (a.cpu().T @ a.cpu()).double(), atol=1e-5)
+    eig = torch.tensor([4.0, 2.0, 1.0, 0.5], device="mps")
+    assert _variance_rank(eig, 0.9) == _variance_rank(eig.cpu(), 0.9)

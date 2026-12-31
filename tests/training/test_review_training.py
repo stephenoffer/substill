@@ -96,13 +96,26 @@ def test_a_quantized_student_comes_back_in_its_mode_too():
     assert not any(m.training for m in student.modules())
 
 
-def test_a_one_shot_iterator_is_refused_before_any_work():
+def test_a_finite_one_shot_iterator_gets_a_clear_error():
     """iter(batches) used to fail after four steps with 'train_loader yielded no batches'."""
     teacher, student, profile = teacher_and_student()
-    with pytest.raises(TypeError, match="re-iterable"):
+    with pytest.raises(ValueError, match="ran out after one pass"):
         substill.distill(teacher, student, iter(batches()), profile=profile, total_steps=6)
-    with pytest.raises(TypeError, match="re-iterable"):
+    with pytest.raises(ValueError, match="ran out after one pass"):
         substill.correct_teacher(teacher, iter(batches()), steps=6)
+
+
+def test_an_endless_stream_trains():
+    """A generator that never runs out is a fine loader; refusing every iterator broke it."""
+
+    def stream():
+        while True:
+            yield from batches()
+
+    teacher, student, profile = teacher_and_student()
+    result = substill.distill(teacher, student, stream(), profile=profile, total_steps=6)
+    assert [h["step"] for h in result.history if "total_loss" in h] == list(range(6))
+    substill.correct_teacher(teacher, stream(), steps=3)
 
 
 def test_teacher_correction_moves_a_bf16_teacher_as_far_as_fp32_would():

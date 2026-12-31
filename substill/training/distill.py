@@ -45,7 +45,7 @@ from ..util.batches import (
     to_device,
 )
 from ..util.device import eval_mode, resolve_device
-from ..util.validation import check_choice, check_reiterable
+from ..util.validation import check_choice
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import _SAMPLING_ERRORS, ReplayBuffer, RolloutBatch, _rollouts
 from .reabsorb import reabsorb_gpt2
@@ -97,8 +97,9 @@ def distill(
     ----------
     train_loader
         Any re-iterable of batches (dicts with ``input_ids``, optionally ``attention_mask``
-        and ``labels``). It is cycled until ``total_steps`` steps have run, so a one-shot
-        iterator (``iter(batches)``, a generator) raises ``TypeError``.
+        and ``labels``), or an iterator that never ends. It is cycled until ``total_steps``
+        steps have run, so a finite one-shot iterator (``iter(batches)``, a generator) raises
+        ``ValueError`` when its second pass comes up empty.
     profile
         The teacher profile from :func:`substill.profile`; computed from ``train_loader``
         when omitted.
@@ -188,7 +189,6 @@ def distill(
             f"is not one."
         )
     # Check options before any slow work: teacher correction and profiling come first.
-    check_reiterable("train_loader", train_loader)
     kd_loss(generative_kd)
     if loss_objective is not None:
         check_choice("loss_objective", loss_objective, Objective)
@@ -588,15 +588,26 @@ def _halve_lr(optimizer, scheduler) -> None:
         scheduler.base_lrs = [max(b * 0.5, 1e-7) for b in scheduler.base_lrs]
 
 
-def _cycle(loader: Iterable) -> Iterator:
-    """Yield batches from ``loader`` forever, re-iterating it each time it runs out."""
+def _cycle(loader: Iterable, name: str = "train_loader") -> Iterator:
+    """Yield batches from ``loader`` forever, re-iterating it each time it runs out.
+
+    An endless iterator never runs out, so it works too. A finite one-shot iterator (a
+    generator, ``iter(list)``) yields nothing on its second pass, which raises.
+    """
+    passes = 0
     while True:
         empty = True
         for batch in loader:
             empty = False
             yield batch
         if empty:
-            raise ValueError("train_loader yielded no batches")
+            if passes:
+                raise ValueError(
+                    f"{name} ran out after one pass: pass something re-iterable, such as a list "
+                    f"or a DataLoader, or an iterator that never ends"
+                )
+            raise ValueError(f"{name} yielded no batches")
+        passes += 1
 
 
 def _profile_on(teacher, profile: TeacherProfile, loader) -> TeacherProfile:

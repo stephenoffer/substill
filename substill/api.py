@@ -28,7 +28,7 @@ from .profiling.behavioral_rank import Search, choose_behavioral_rank
 from .profiling.token_weighting import Method as WeightMethod
 from .profiling.token_weighting import compute_weights
 from .util.batches import logits_of, run, to_device
-from .util.device import eval_mode, resolve_device
+from .util.device import eval_mode, resolve_device, to_float64
 from .util.validation import check_choice
 
 PCABackend = Literal["auto", "exact", "randomized", "oja"]
@@ -119,7 +119,7 @@ class TeacherProfile:
 
 
 _PROFILE_FORMAT = "substill.TeacherProfile"
-_PLAIN = (Tensor, str, int, float, bool, type(None))
+_PLAIN = (Tensor, nn.Parameter, str, int, float, bool, type(None))
 
 
 def _require_plain(value, where: str) -> None:
@@ -182,12 +182,12 @@ def _variance_rank(eigvals: Tensor, threshold: float = 0.95) -> int:
 
     Scale-free: a spectrum on any physical scale gives the same rank. With no variance at all, 1.
     """
-    eig = eigvals.clamp_min(0).double()
+    eig = to_float64(eigvals.clamp_min(0))  # on the CPU for an Apple GPU, which has no float64
     total = eig.sum()
     if not total > 0:
         return 1
     cum = torch.cumsum(eig / total, dim=0)
-    k = int(torch.searchsorted(cum, torch.tensor([threshold], dtype=cum.dtype)).item()) + 1
+    k = int(torch.searchsorted(cum, cum.new_tensor([threshold])).item()) + 1
     return max(1, min(k, eigvals.numel()))
 
 

@@ -473,9 +473,10 @@ class F_ASDLoss(nn.Module):
                     # the coordinates closest to the old basis: new @ R with R the orthogonal
                     # Procrustes solution of min ||new R - old||, R = U Vh for
                     # svd(new^T old) = U S Vh.
-                    nv = to_float64(new_V[:, : old.shape[1]], old.device)
-                    U, _, Vh = torch.linalg.svd(nv.T @ old.double())
-                    old.copy_((nv @ U @ Vh).to(old.dtype))
+                    # float64 where it can live (the CPU for an Apple GPU), then back.
+                    nv = to_float64(new_V[:, : old.shape[1]])
+                    U, _, Vh = torch.linalg.svd(nv.T @ to_float64(old, nv.device))
+                    old.copy_((nv @ U @ Vh).to(old.dtype).to(old.device))
                 # Rank is locked for folded branches — don't touch branch_ks.
                 continue
 

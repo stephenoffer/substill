@@ -113,6 +113,7 @@ def _single(name, module, param, how="module", extract=None) -> Matrix:
 
 def _extract_linear(mat, args, kwargs, out):
     x = args[0] if args else next(iter(kwargs.values()))
+    mat.lead = tuple(x.shape[:-1])  # the rows' order, for _real_rows
     return x.reshape(-1, mat.cols)[None], out, lambda g: g.reshape(-1, mat.rows)[None]
 
 
@@ -307,9 +308,12 @@ def _real_rows(mat: Matrix, x: Tensor, mask: Tensor | None) -> Tensor | None:
     """Which rows of ``x``, ``(blocks, n, cols)`` as :class:`watch` reports them, are real tokens.
 
     A layer a module hook reads (a linear layer, GPT-2's ``Conv1D``, a convolution) reports its
-    rows in its input's order, batch first. When it reports as many rows as ``mask``, a
-    ``(batch, seq)`` attention mask, has entries, row ``r`` is taken to be position ``r`` of the
-    flattened mask, and the mask says whether it is real. ``None``, meaning every row counts,
+    rows in its input's order. When it reports as many rows as ``mask``, a ``(batch, seq)``
+    attention mask, has entries, row ``r`` is taken to be position ``r`` of the flattened mask,
+    and the mask says whether it is real. A linear layer whose input was ``(seq, batch, n)``
+    (inside a ``batch_first=False`` module) has its rows read against the transposed mask; when
+    batch and sequence lengths are equal the two orders can't be told apart, and batch first is
+    assumed. ``None``, meaning every row counts,
     for any other layer (an attention module's projections, which run sequence first, a
     recurrent layer, a stack of experts, each seeing the tokens routed to it) and for a layer
     that reports another number of rows (a pooled classifier head, a model that drops its own
@@ -317,6 +321,11 @@ def _real_rows(mat: Matrix, x: Tensor, mask: Tensor | None) -> Tensor | None:
     """
     if mask is None or mat.extract is None or x.shape[1] != mask.numel():
         return None
+    lead = getattr(mat, "lead", None)  # a linear layer's input shape before flattening
+    if lead is not None and len(lead) == 2 and lead != tuple(mask.shape):
+        if lead != tuple(mask.shape)[::-1]:
+            return None  # rows in an order the mask can't name
+        mask = mask.T  # a sequence-first input, (seq, batch, n): read the mask transposed
     return mask.reshape(-1).to(x.device) != 0
 
 

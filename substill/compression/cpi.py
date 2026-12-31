@@ -39,6 +39,7 @@ import torch.nn as nn
 from torch import Tensor
 
 from ..util.batches import attention_mask_of, run, to_device
+from ..util.device import accum_device, to_float64
 from ..util.hf import head_dim_of
 from .mlp_width import _full_precision
 
@@ -125,7 +126,11 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
     layers = teacher.model.layers
     acc = [
         torch.zeros(
-            cfg.num_key_value_heads, cfg.head_dim, cfg.head_dim, dtype=torch.float64, device=device
+            cfg.num_key_value_heads,
+            cfg.head_dim,
+            cfg.head_dim,
+            dtype=torch.float64,
+            device=accum_device(device),  # the CPU for an Apple GPU, which has no float64
         )
         for _ in layers
     ]
@@ -160,8 +165,10 @@ def _accumulate_group_covariances(teacher, calib_batches, *, device=None):
                 c = caps[i]
                 if {"q", "k", "v"} <= c.keys():
                     q, k, v = (keep(c[key]).float() for key in ("q", "k", "v"))
-                    acc[i] += joint_group_covariance(q, k, v, cfg).double()
-                    vg = v.reshape(-1, cfg.num_key_value_heads, cfg.head_dim).double()
+                    acc[i] += to_float64(joint_group_covariance(q, k, v, cfg), acc[i].device)
+                    vg = to_float64(
+                        v.reshape(-1, cfg.num_key_value_heads, cfg.head_dim), acc[i].device
+                    )
                     v_acc[i] += torch.einsum("ngi,ngj->gij", vg, vg)
     finally:
         for h in hooks:
@@ -214,7 +221,9 @@ def apply_ov_align_init(
         device = next(teacher.parameters()).device
     teacher.eval().to(device)
     layers = teacher.model.layers
-    acc = [torch.zeros(G, d_h, d_h, dtype=torch.float64, device=device) for _ in layers]
+    acc = [
+        torch.zeros(G, d_h, d_h, dtype=torch.float64, device=accum_device(device)) for _ in layers
+    ]
     caps: dict[int, Tensor] = {}
     hooks = [
         layers[i].self_attn.v_proj.register_forward_hook(
@@ -235,7 +244,7 @@ def apply_ov_align_init(
                 with _full_precision(vh.device):
                     for g in range(G):
                         vg = vh[:, g, :]
-                        acc[i][g] += (vg.T @ vg).double()
+                        acc[i][g] += to_float64(vg.T @ vg, acc[i].device)
     finally:
         for h in hooks:
             h.remove()

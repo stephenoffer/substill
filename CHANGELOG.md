@@ -235,6 +235,13 @@
     variants normalize in float32, so float16 no longer overflows to zeros.
   - `score_directions` leaves the teacher's `requires_grad` flags and gradients alone.
   - `SVDAnalyzer` ranks no longer depend on the spectrum's scale.
+  - `profile()`'s variance rank compared a CPU threshold against sums on the model's device,
+    which fails on CUDA; `SVDAnalyzer`'s median did the same.
+  - `distill` and `correct_teacher` take an endless iterator; a finite one-shot iterator gets
+    a clear error when its second pass comes up empty.
+  - `prune` reads the padding mask in the right order for a linear layer inside a
+    `batch_first=False` module.
+  - `TeacherProfile.save` accepts `nn.Parameter` values, which the loader reads.
 - `capture()` works again with a profile built from your own sliced `BranchSpec`s; this week's
   change for narrower students had broken `distill` on unrecognised models and custom slices.
 - `absorb_llama` reproduces Qwen2 and Qwen3 teachers (q/k/v biases, `q_norm`/`k_norm`) and Llama

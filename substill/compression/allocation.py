@@ -47,7 +47,7 @@ import torch
 from torch import Tensor, nn
 
 from substill.compression.matrices import Matrix, _real_rows, as_matrices, watch
-from substill.util.device import accum_device
+from substill.util.device import to_float64
 
 
 class OutputSensitivity:
@@ -105,7 +105,7 @@ class OutputSensitivity:
     @staticmethod
     def _add(sums: list[Tensor], counts: list[Tensor], i: int, g0: int, v: Tensor) -> None:
         """Add ``v``'s squares, ``(blocks, n, size)``, to blocks ``g0, ...`` of entry ``i``."""
-        s = v.square().sum(1).to(accum_device(v.device), torch.float64)
+        s = to_float64(v.square().sum(1))
         if sums[i].device != s.device:
             sums[i] = sums[i].to(s.device)
         sums[i][g0 : g0 + len(s)] += s

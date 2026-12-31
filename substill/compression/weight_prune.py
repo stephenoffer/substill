@@ -37,7 +37,7 @@ import torch
 from torch import Tensor
 
 from substill.compression.mlp_width import _full_precision
-from substill.util.device import accum_device
+from substill.util.device import to_float64
 
 
 def kept_per_row(sparsity: float, cols: int) -> int:
@@ -139,7 +139,7 @@ def _inverse_cholesky(H: Tensor, damp: float) -> Tensor:
     """
     if H.dim() == 2:
         return _inverse_cholesky(H[None], damp)[0]
-    H64 = H.to(accum_device(H.device), torch.float64)
+    H64 = to_float64(H)
     mean = H64.diagonal(dim1=-2, dim2=-1).mean(-1)
     eye = torch.eye(H.shape[-1], dtype=H64.dtype, device=H64.device)
     out, todo = torch.empty_like(H64), torch.arange(len(H64), device=H64.device)

@@ -291,3 +291,20 @@ def test_output_sensitivity_counts_every_row_where_the_mask_does_not_line_up():
         (lin(x.mean(1)).sum() + conv(x.transpose(1, 2)).sum()).backward()
     assert rec.rows[0].item() == 2 and rec.count[0].item() == 2
     assert rec.rows[1].item() == 2 * 3 and rec.count[1].item() == 2 * 3
+
+
+def test_padding_follows_a_sequence_first_linear_input():
+    """A linear inside a batch_first=False module sees (seq, batch, n): its rows run seq first,
+    so the (batch, seq) mask must be read transposed, not in batch-first order."""
+    from substill.compression.matrices import _extract_linear, _real_rows, find
+
+    lin = torch.nn.Linear(4, 3)
+    (mat,) = find(lin)
+    mask = torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 1]])  # (batch 2, seq 5)
+    x = torch.randn(5, 2, 4)  # sequence first
+    flat, _, _ = _extract_linear(mat, (x,), {}, lin(x))
+    keep = _real_rows(mat, flat, mask)
+    assert torch.equal(keep, mask.T.reshape(-1).bool())
+    xb = torch.randn(2, 5, 4)  # batch first: the mask's own order
+    flat, _, _ = _extract_linear(mat, (xb,), {}, lin(xb))
+    assert torch.equal(_real_rows(mat, flat, mask), mask.reshape(-1).bool())
