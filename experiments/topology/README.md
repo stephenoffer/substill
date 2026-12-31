@@ -214,9 +214,9 @@ Quality kept after distillation (WikiText-2 perplexity):
 | Arm | Qwen2.5-0.5B | Llama-3.2-1B |
 |---|---:|---:|
 | oneshot (substill, then fixed mask) | 59.1% (29.1) | 56.2% (26.4) |
-| gradual | **65.4% (26.6)**, +6.2 | 57.4% (25.3), +1.2 |
+| gradual | **65.4% (26.6)**, +6.2 | 57.4% (25.3), +1.1 |
 | rewire | 63.2% (27.2), +4.1 | **58.1% (25.4)**, +1.9 |
-| develop | 64.0% (26.2), +4.9 | 56.4% (**24.7**), +0.2 |
+| develop | 64.0% (26.2), +4.9 | 56.4% (**24.7**), +0.1 |
 | develop-sq (with SquareHead) | 63.5% (26.3), +4.4 | 56.5% (24.8), +0.3 |
 | oneshot-sq | 58.8% (29.2), −0.3 | 55.2% (26.5), −1.0 |
 
@@ -226,7 +226,7 @@ on Qwen2.5-0.5B and within noise on Llama-3.2-1B, where perplexity still falls 4
 `gradual` in another job (`experiments/organic/results/org1-*.json`) gave 64.7% and 57.7%:
 run-to-run noise of about 0.7 points on top of the benchmarks' own. Measured properly
 since (2026-12-27): ten runs of `gradual` on Qwen2.5-0.5B (three data orders and seven
-repeats of the first in other experiments' jobs) span 62.3–67.2%, mean 65.0%, standard
+repeats of the first in other experiments' jobs) span 62.3–67.2%, mean 64.9%, standard
 deviation 1.6 points; seven on Llama-3.2-1B span 57.4–58.9%, mean 58.1%, 0.7. A
 1.5-point bar on one run is one standard deviation on Qwen. `gradual` still beats `oneshot`
 in every pairing (oneshot 58.1–59.1% on Qwen, 56.1–56.2% on Llama). Regrowth adds nothing

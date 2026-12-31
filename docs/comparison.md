@@ -20,7 +20,7 @@ code.
 | **Sheared LLaMA** | Learn a pruning mask, then continue pretraining | Keeps a learned blend of directions, not just a subset of neurons, and learns it in the same stage that trains the model. Learns from the original model's full predictions, not from raw text alone |
 | **LLM-Pruner** | Prune coupled structures, then LoRA recovery | Uniform layer widths, so the result saves and loads with `save_pretrained` / `from_pretrained`. LLM-Pruner's own README says its pruned models need `torch.load` |
 | **Magnitude pruning** | Zero the smallest weights | Scores each weight by the signal it carries, then refits the rest of its row. **Measured:** better on all 14 LLMs with half the weights zeroed and no training, 77–95% of quality kept against 30–88% ([survey](junk.md#single-weights)) |
-| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace gives 2.4% lower perplexity than keeping the PCA subspace fixed, with everything else the same, in 3 of 3 runs ([below](#against-fixed-subspaces-learning-beats-fixing)) |
+| **SliceGPT** | Rotate with PCA, then delete rows and columns | The output has no extra matrices on the residual path. **Measured:** learning the subspace gives 2.3% lower perplexity than keeping the PCA subspace fixed, with everything else the same, in 3 of 3 runs ([below](#against-fixed-subspaces-learning-beats-fixing)) |
 | **ASVD** | Activation-aware low-rank factorization | No factored layers: one dense weight per layer, the original architecture |
 | **SVD-LLM** | Whitened, truncation-aware low-rank factorization | Same as above |
 | **AIR** | Activation- and influence-weighted low-rank | **Measured:** substill's recipe gave 5% lower perplexity than an AIR-style subspace trained with plain distillation, every run better than every AIR-style run, at earlier settings |
@@ -94,7 +94,7 @@ PCA). Everything else was the same: the student, the data, the losses, the optim
 | Fixed at the start (activation PCA) | 71.9 |
 | **Learned (substill)** | **70.2** |
 
-Learning the subspace gave 2.4% lower perplexity (95% interval 2.0–2.7%), better in all three
+Learning the subspace gave 2.3% lower perplexity (95% interval 2.0–2.7%), better in all three
 runs, and took the same time.
 
 ```{image} assets/results_v.png

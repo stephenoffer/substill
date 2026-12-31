@@ -146,6 +146,6 @@ on both models with perplexity no worse.
 
 **Retest result (2026-12-27): fails; closed.** With synapses learning 100 times faster,
 Qwen2.5-0.5B kept 65.4% (perplexity 26.9) and Llama-3.2-1B 56.7% (25.7), against `gradual`'s
-means of 65.0% and 58.1%: +0.4 and −1.4. Where they grew did not change (most from one layer
+means of 64.9% and 58.1%: +0.4 and −1.4. Where they grew did not change (most from one layer
 back). The final synapse values were not recorded, so whether they grew large is unchecked;
 what is checked is that giving them room to grow did not help.

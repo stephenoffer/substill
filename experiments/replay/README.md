@@ -46,5 +46,5 @@ run.** With 1,024-token rows of the teacher's own text (70 minutes to generate):
 | `replay` | 62.3% (27.6) | −4.3 |
 | `prio` (`rep1-q05-b`) | 62.7% (27.9) | −3.9 |
 
-The best arm, `mix`, is 2.4 points below `c4` and 0.8 below `gradual`'s ten-run mean (65.0%),
+The best arm, `mix`, is 2.4 points below `c4` and 0.8 below `gradual`'s ten-run mean (64.9%),
 with higher perplexity. No way of choosing the data beat plain C4.

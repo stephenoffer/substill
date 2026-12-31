@@ -20,7 +20,7 @@ an action. In each of fourteen popular LLMs, 8–34% of the weights can be zeroe
 training while benchmark quality stays within 1%. The usual fix cuts in a fixed place and
 retrains to win back what was lost. That retraining is slow, and when the cut is in the wrong
 place, the same training does not close the gap: on Llama-3.2-1B, cutting single weights
-instead of MLP units was worth 25 to 29 points of quality after identical distillation. (The
+instead of MLP units was worth 25 to 28 points of quality after identical distillation. (The
 model with zeroed weights keeps its dense shape, so it saves memory and time only with sparse
 kernels.)
 
@@ -57,7 +57,7 @@ episodes, and it responds 25.5% faster on a CPU.
 **A better small LLM from the same training.** Llama-160M shrunk 3×: substill beats the usual
 prune-then-distill approach on every run at equal training steps. And learning which subspace
 to keep beats keeping a fixed one, as fixed-formula methods like SliceGPT do: with everything
-else the same, 2.4% lower perplexity in all three runs. See
+else the same, 2.3% lower perplexity in all three runs. See
 [how substill compares](comparison.md) with eleven other methods.
 
 ```{image} assets/results_llm.png

@@ -138,7 +138,7 @@ held-out text:
 ```
 
 The only difference between the two is whether `V` may rotate, and rotating it is worth
-2.4% of perplexity (95% interval 2.0–2.7%), in all three runs and in the same time.
+2.3% of perplexity (95% interval 2.0–2.7%), in all three runs and in the same time.
 
 An earlier version of this page quoted a 6.8% margin that grew with model size. Neither
 survived. An audit found bugs that hurt the frozen baseline more than LRD, which cut the

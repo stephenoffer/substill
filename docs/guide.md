@@ -430,7 +430,7 @@ accuracy on ARC-Easy and HellaSwag:
 | Recipe | Qwen2.5-0.5B | Llama-3.2-1B |
 |---|---:|---:|
 | Prune to 70% once, then distill | 58.6% | 56.2% |
-| Prune while distilling, every layer 70% | 65.0% | 58.1% |
+| Prune while distilling, every layer 70% | 64.9% | 58.1% |
 | Prune while distilling, a budget per layer | **67.0%** | **60.8%** |
 
 Each figure is a mean over runs: two, ten and three on Qwen (58.1–59.1%, 62.3–67.2%,

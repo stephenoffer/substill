@@ -24,10 +24,10 @@ Quality kept (WikiText-2 perplexity), 70% removed, 3,000 steps:
 | `gradual` (library) | 63.0% (27.6) | 58.4% (25.3) |
 | **`gradual-alloc`** | **68.4% (24.4)** | **62.4% (23.7)** |
 | `gradual-alloc-0.25` | 70.1% (24.1) | 60.8% (24.0) |
-| `oneshot-alloc` | 63.0% (25.5) | 58.1% (24.4) |
+| `oneshot-alloc` | 63.0% (25.4) | 58.1% (24.4) |
 
 - The library `gradual` reproduces the experiment (inside 62.3–67.2% and 57.4–58.9%). Pass.
-- `gradual-alloc` beats `gradual` by +5.4 and +4.0 in the same jobs (+3.4 and +4.3 against the
+- `gradual-alloc` beats `gradual` by +5.4 and +4.0 in the same jobs (+3.5 and +4.3 against the
   ten- and seven-run means), with lower perplexity on both. Pass: 68.4% and 62.4% are above
   every one of the seventeen `gradual` runs.
 - `gradual-alloc-0.25` against `gradual-alloc`: +1.7 and −1.6. Fail: spread 0.1 stays.
@@ -44,12 +44,12 @@ Quality kept (WikiText-2 perplexity), 70% removed, 3,000 steps:
 | 1 | 66.4% (24.5) | 60.8% (23.6) |
 | 2 | 66.2% (24.3) | 59.4% (23.6) |
 | **Mean** | **67.0%** (sd 1.2) | **60.8%** (sd 1.5) |
-| `gradual`, every layer 70% | 65.0% (sd 1.6, ten runs) | 58.1% (sd 0.7, seven runs) |
+| `gradual`, every layer 70% | 64.9% (sd 1.6, ten runs) | 58.1% (sd 0.7, seven runs) |
 
 The first run was the best of three on both models, so the same-job gain above (+5.4 and
-+4.0) overstated it. On the means the gain is +2.0 on Qwen and +2.7 on Llama, +2.4 averaged
++4.0) overstated it. On the means the gain is +2.1 on Qwen and +2.7 on Llama, +2.4 averaged
 over the two: still above the rule's 1.5 points. On Llama all three runs are above all seven
-`gradual` runs; on Qwen the two replicates sit inside `gradual`'s range (above eight of its ten
+`gradual` runs; on Qwen the two replicates sit inside `gradual`'s range (above seven of its ten
 runs). Perplexity separates completely on both: 24.3–24.5 against 26.6–27.6, and 23.6–23.7
 against 25.2–25.4. The pass stands, at about +2 to +3 points of quality rather than +4 to +5.
 

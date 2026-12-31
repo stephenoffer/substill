@@ -22,7 +22,7 @@
 
 <table align="center">
   <tr>
-    <td align="center"><h3>39% smaller<br>25% faster</h3>SmolVLA robot policy,<br>450M → 276M parameters, CPU</td>
+    <td align="center"><h3>39% smaller<br>25.5% faster</h3>SmolVLA robot policy,<br>450M → 276M parameters, CPU</td>
     <td align="center"><h3>14 of 14 LLMs</h3>beat magnitude pruning<br>with half the weights zeroed</td>
     <td align="center"><h3>15 wins in 15 runs</h3>against prune-then-distill,<br>Llama-160M, equal steps or GPU time</td>
     <td align="center"><h3>98% at ⅔ the size</h3>ViT-L/16 on ImageNetV2,<br>29 minutes of distillation</td>
@@ -128,7 +128,7 @@ Shrink Llama-160M 3× and train both ways on the same data for the same number o
        alt="Perplexity after 2,000 steps on Llama-160M shrunk 3x: 71.9 with the subspace fixed, 70.2 with it trained, three runs each">
 </picture>
 
-Methods like SliceGPT pick the subspace to keep once, with a fixed formula. Substill learns it during training. Run the same training both ways, with the subspace fixed at its starting point or learned, and learning it gives 2.4% lower perplexity in all three runs, in the same time. Each arm's learning rate was chosen on held-out text.
+Methods like SliceGPT pick the subspace to keep once, with a fixed formula. Substill learns it during training. Run the same training both ways, with the subspace fixed at its starting point or learned, and learning it gives 2.3% lower perplexity in all three runs, in the same time. Each arm's learning rate was chosen on held-out text.
 
 ### Any network, one call
 
@@ -153,7 +153,7 @@ To remove more from a language model, `prune_while_distilling` gives each matrix
 |---|---|---|
 | Minitron | Prune, then distill | **Lower perplexity in every run**: 6 of 6 at equal steps, 9 of 9 at equal GPU time |
 | Magnitude pruning | Zero the smallest weights | **Better on all 14 LLMs** with half the weights zeroed and no training |
-| SliceGPT, AIR | Keep the directions a fixed formula picks | **2.4% lower perplexity** than the same training with the subspace fixed, in 3 of 3 runs at equal time; 5% lower than PCA and AIR-style subspaces trained with plain distillation, in 6 of 6 runs at earlier settings |
+| SliceGPT, AIR | Keep the directions a fixed formula picks | **2.3% lower perplexity** than the same training with the subspace fixed, in 3 of 3 runs at equal time; 5% lower than PCA and AIR-style subspaces trained with plain distillation, in 6 of 6 runs at earlier settings |
 | Sheared LLaMA, LLM-Pruner | Prune heads, neurons or layers, then retrain | Learns which directions to keep while it trains |
 | MiniLLM, GKD, DistiLLM | Better losses for a small model you already have | Builds the small model from the big one's weights, and can train with MiniLLM's or DistiLLM's divergence |
 

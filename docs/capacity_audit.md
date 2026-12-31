@@ -170,7 +170,7 @@ LRD and its frozen-basis control (the same code with the basis rotation off, `v_
 | **3e-4 (new default)** | **70.1** | 72.1 | 2.7% [2.4, 3.1] |
 | 1e-4 | 75.0 | 79.6 | 5.7% [5.3, 6.2] |
 
-Intervals are paired row bootstraps (20,000 draws), averaged over seeds. LRD beats its control in all nine seed and learning-rate pairs. At 3e-4 both arms improve by about 10%, so `LRDConfig.lr` now defaults to 3e-4: 10.3% [9.6, 10.9] lower perplexity than the old default.
+Intervals are paired row bootstraps (20,000 draws), averaged over seeds. LRD beats its control in all nine seed and learning-rate pairs. At 3e-4 both arms improve by about 10%, so `LRDConfig.lr` now defaults to 3e-4: 10.2% [9.7, 10.8] lower perplexity than the old default. The runs, with per-row losses, are in `docs/results/capacity_lr_sweep_2026-12-22.json`.
 
 Two cautions. The rate was chosen on the same rows it is reported on; both arms had the same choice, so the comparison between them is fair, but the absolute numbers are slightly optimistic. And the repository's published margin, 5.0% against AIR-style frozen bases at n = 6 (`docs/benchmarks.md`), was measured at the old default, against frozen arms that trained with plain KD rather than LRD's code path. Under this control the old default gives 1.8%, so the move from 5.0% to 2.7% comes from changing the control, not the learning rate. These runs also used `v_every=1`.
 
@@ -221,7 +221,7 @@ Tests check the Gram matrix exactly, check the refit against `lstsq` at zero rid
 The plan's milestone was at least 25% fewer parameters. `scripts/capacity/vla_compress.py` compresses the study's SmolVLA policy (SO-100 pick-and-place) in three steps:
 
 1. **Remove dead weight.** The policy reads only the vision-language model's key/value cache, so the language-model head and the last text layer's MLP never affect an action. Removing them (54.7M parameters) leaves every sampled action unchanged, exactly.
-2. **Halve every MLP** in the text layers, the vision encoder and the action expert, using `mlp_width`, calibrated on 768 frames from the 12 training episodes.
+2. **Halve every MLP** in the text layers, the vision encoder and the action expert, using `mlp_width`, calibrated on 384 frames from the 12 training episodes (every other training frame).
 3. **Recover in two stages:**
    - First the vision-language model alone, trained to match the teacher's prefix keys and values (600 updates, lr 5e-6).
    - Then the action expert alone, trained to the teacher's velocity at the teacher's own denoising states (1,000 updates, lr 5e-6), with four antithetic noise draws per frame (plan item 2).

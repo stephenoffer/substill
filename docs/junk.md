@@ -37,7 +37,7 @@ question: how much of each model can you delete before it notices? Every number 
 - **The refit is what makes deletion survivable in vision.** Without it, ConvNeXt-B at 47%
   deleted keeps 4% of its accuracy; with it, 83%.
 - **The bigger ViT carries more junk.** The weakest half of ViT-L's MLP units write 10% of its
-  MLP output energy, against ViT-B's 15%. Delete 47% of each and distill: ViT-L keeps 95% of its
+  MLP output energy, against ViT-B's 15%. Delete 46–47% of each and distill: ViT-L keeps 95% of its
   accuracy, ViT-B 89%.
 - **In LLMs the junk is in single weights, not whole units.** Deleting whole MLP units, heads
   or layers costs every LLM we tested, but scoring *individual weights* by the signal they carry
@@ -131,11 +131,13 @@ score 22% and fare very differently.
 The two mixture-of-experts models are not in this sweep: `narrow_mlp` narrows dense MLPs, not
 expert banks. They are in the single-weight study below.
 
-Compared at a matched share of parameters deleted, the `global` allocation, which lets
-redundant layers give up more, lost to `uniform` on most models: by 2–12 points of quality on
-the ViTs, and by 2–48 points on Llama, Mistral, SmolLM2 and the small Qwens. It won in a few
-places: ConvNeXt-B past half deleted (+15 points at 62%), Qwen3-8B at 13–20% (+7 to +8), and
-OpenVLA at 9% (+5). Elsewhere it was within a few points either way. Energy share is not
+Compared at a matched share of parameters deleted (the `uniform` curve interpolated to each
+`global` run's share), the `global` allocation, which lets redundant layers give up more, lost
+to `uniform` on half the models: by up to 12 points of quality on ViT-L, ViT-B and CLIP ViT-B,
+and by up to 48 on Llama, Mistral, SmolLM2, Phi-4-mini and the small Qwens. It won at every
+share on both Gemmas (+1 to +8 points) and on DeiT-B (+1 to +4), and in places elsewhere:
+ConvNeXt-B past half deleted (+15 points at 62%), Qwen3-8B at 13–20% (+7 to +8), and OpenVLA at
+9% (+5). The rest were mixed. Energy share is not
 comparable across layers in most of these models, so a uniform cut is the safer default.
 
 ### Controls
@@ -166,8 +168,8 @@ Quality kept with half of every MLP's units deleted, no training:
 | OpenVLA-7B | 15% | 10% | 0% |
 
 In the vision models the refit is the difference between a broken model and a working one: it
-adds 22 to 80 points to every one of them. CLIP ViT-B/16 goes from 5% to 85%, ConvNeXt-B from
-4% to 83%. The energy ranking matters too: without the refit it beats random units by 26 to 32
+adds 22 to 81 points to every one of them. CLIP ViT-B/16 goes from 5% to 85%, ConvNeXt-B from
+4% to 83%. The energy ranking matters too: without the refit it beats random units by 26 to 31
 points on ViT-L, ViT-B and DeiT-B. In the LLMs, the refit moves accuracy by up to seven points,
 in either direction. It does lower perplexity (Llama-3.1-8B at
 half: 20.9 with the refit, 23.6 without), but on these benchmarks the ranking does nearly all
@@ -188,7 +190,7 @@ the work.
 The deleted model is trained to copy the original with forward-KL distillation
 (`substill.losses.generative_kd.forward_kl`), every weight trainable, AdamW with a short warmup
 and cosine decay, one L40S GPU. Vision models train for 4,000 steps of 128 images (96 for ViT-L)
-drawn from 104,584 unlabeled ImageNet-train images (about 100 per class), four to five passes;
+drawn from 104,584 unlabeled ImageNet-train images (about 100 per class), about five passes (3.7 for ViT-L);
 labels are never read. Llama-3.2-1B trains for 6,000 steps of 4 × 1,024 tokens of C4 (2 × 1,024
 at 13% deleted, which needs more memory), 12M to 25M tokens, none of them from the calibration
 shard.
@@ -223,7 +225,7 @@ the same run reaches 92%. We kept both 1e-4 runs in the table rather than drop t
 
 The "random units" column starts the same training from random units without the refit. It ends
 3.9 points of top-1 behind on ViT-L, 4.2 on ViT-B, 5.5 on ConvNeXt-B and 2.3 on ResNet-50, and
-9 to 12 points of quality behind on Llama-3.2-1B at 1e-5: a good starting point still pays after
+9 to 13 points of quality behind on Llama-3.2-1B at 1e-5: a good starting point still pays after
 training, though training closes much of the gap. These
 budgets are small on purpose. Longer training would raise every row, and we have not measured
 how far.
@@ -236,7 +238,7 @@ attention heads, whole layers and single weights.
 
 ### Vocabulary, heads and layers
 
-- **Vocabulary.** We counted tokens on 100,000 C4 documents not used anywhere else (46–52M
+- **Vocabulary.** We counted tokens on 100,000 C4 documents not used anywhere else (45–52M
   tokens), dropped the embedding and output rows of every token that never occurred, and let
   the model predict only kept tokens.
 - **Heads.** Each query head is scored by the output energy it writes through the attention
@@ -313,7 +315,7 @@ Quality kept (WikiText-2 perplexity in brackets; the original's is under the mod
 
 The signal is what finds the junk: at half the weights, substill's cut beats magnitude on
 every one of the fourteen models, by 4 points on Mistral-7B and OLMoE up to 66 on Qwen2.5-7B,
-and in the 2:4 pattern by 3 to 65 points. The refit adds 1 to 10 points on eleven of them; on
+and in the 2:4 pattern by 3 to 66 points. The refit adds 1 to 10 points on eleven of them; on
 OLMo-2-7B, Gemma-2-9B and Phi-4-mini the score alone did as well or slightly better. Qwen2.5-7B's free cut is only 8% because it reads 97.6% at 17%,
 though it keeps 95% at 43%: benchmark noise of about ±1.5 points decides that column.
 
@@ -330,7 +332,7 @@ Then we took a third of Llama-3.2-1B away seven ways and distilled each one iden
 | Vocabulary + heads + MLP units | 33% | 52% | 75% | 18.35* | 51 min |
 | MLP units | 33% | 54% | 67% | 18.10 | 46 min |
 | Heads + MLP units | 33% | 46% | 65% | 20.30 | 46 min |
-| Whole layers | 35% | 20% | 54% | 30.50 | 44 min |
+| Whole layers | 34% | 20% | 54% | 30.50 | 44 min |
 
 \*Over kept targets. The original's perplexity is 9.50.
 
