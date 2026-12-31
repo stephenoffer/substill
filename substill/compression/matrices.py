@@ -419,6 +419,7 @@ class watch:
             if row0 % mat.rows or rows % mat.rows:  # part of a block: not this matrix's product
                 return
             g0, blocks = row0 // mat.rows, rows // mat.rows
+            mat.lead = tuple(x.shape[:-1])  # the rows' order, for _real_rows
             x = x.reshape(-1, mat.cols)[None].expand(blocks, -1, -1)
             on_call(i, g0, x, y, lambda g: g.reshape(-1, blocks, mat.rows).transpose(0, 1))
 

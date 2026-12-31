@@ -625,3 +625,16 @@ def test_the_layers_the_model_calls_its_embeddings_are_left_alone():
     report = quantize_student(model, bits=4, group_size=4)
     assert isinstance(model.body, QuantizedLinear) and report.replaced == 1
     assert report.skipped == ["stem.0", "readout"]
+
+
+def test_profiling_from_a_one_shot_stream_is_refused_up_front():
+    """distill(profile=None) profiles the loader to its end before training: an endless stream
+    never finishes, and a finite one leaves training nothing."""
+
+    def stream():
+        while True:
+            yield from batches()
+
+    teacher, student, _ = teacher_and_student()
+    with pytest.raises(ValueError, match="pass profile="):
+        substill.distill(teacher, student, stream(), total_steps=3)

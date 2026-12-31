@@ -238,7 +238,8 @@
   - `profile()`'s variance rank compared a CPU threshold against sums on the model's device,
     which fails on CUDA; `SVDAnalyzer`'s median did the same.
   - `distill` and `correct_teacher` take an endless iterator; a finite one-shot iterator gets
-    a clear error when its second pass comes up empty.
+    a clear error when its second pass comes up empty. `distill(profile=None)` refuses a
+    one-shot iterator up front, since it profiles the loader to its end first.
   - `prune` reads the padding mask in the right order for a linear layer inside a
     `batch_first=False` module.
   - `TeacherProfile.save` accepts `nn.Parameter` values, which the loader reads.

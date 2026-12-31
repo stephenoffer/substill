@@ -308,3 +308,23 @@ def test_padding_follows_a_sequence_first_linear_input():
     xb = torch.randn(2, 5, 4)  # batch first: the mask's own order
     flat, _, _ = _extract_linear(mat, (xb,), {}, lin(xb))
     assert torch.equal(_real_rows(mat, flat, mask), mask.reshape(-1).bool())
+
+
+def test_padding_follows_a_sequence_first_layer_under_watch():
+    """The same through watch: a plain nn.Linear is watched through F.linear, not a module hook,
+    and must record its input's order too."""
+    from substill.compression.matrices import _real_rows, find, watch
+
+    torch.manual_seed(0)
+    mask = torch.tensor([[1, 1, 1, 0, 0], [1, 1, 1, 1, 1]])
+    layer = torch.nn.TransformerEncoderLayer(8, 2, dim_feedforward=16, dropout=0.0)
+    mats = [m for m in find(layer) if m.name.startswith("linear1")]
+    kept = []
+
+    def on_call(i, g0, x, y, rows_of):
+        kept.append(_real_rows(mats[i], x, mask))
+
+    layer.train()  # the fused inference path skips the Python linears
+    with watch(mats, on_call), torch.no_grad():
+        layer(torch.randn(5, 2, 8), src_key_padding_mask=(mask == 0))
+    assert kept and torch.equal(kept[0], mask.T.reshape(-1).bool())

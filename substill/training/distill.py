@@ -97,9 +97,11 @@ def distill(
     ----------
     train_loader
         Any re-iterable of batches (dicts with ``input_ids``, optionally ``attention_mask``
-        and ``labels``), or an iterator that never ends. It is cycled until ``total_steps``
-        steps have run, so a finite one-shot iterator (``iter(batches)``, a generator) raises
-        ``ValueError`` when its second pass comes up empty.
+        and ``labels``), or, when ``profile`` is given, an iterator that never ends. It is
+        cycled until ``total_steps`` steps have run, so a finite one-shot iterator
+        (``iter(batches)``, a generator) raises ``ValueError`` when its second pass comes up
+        empty. With ``profile=None`` it is profiled to its end first, so a one-shot iterator
+        is refused up front.
     profile
         The teacher profile from :func:`substill.profile`; computed from ``train_loader``
         when omitted.
@@ -189,6 +191,12 @@ def distill(
             f"is not one."
         )
     # Check options before any slow work: teacher correction and profiling come first.
+    if profile is None and isinstance(train_loader, Iterator):
+        raise ValueError(
+            "distill(profile=None) profiles train_loader to its end before training, which a "
+            "one-shot iterator can't feed twice (an endless one never ends); pass "
+            "profile=substill.profile(teacher, calib_batches) or a re-iterable train_loader"
+        )
     kd_loss(generative_kd)
     if loss_objective is not None:
         check_choice("loss_objective", loss_objective, Objective)
