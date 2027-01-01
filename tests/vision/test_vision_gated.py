@@ -177,3 +177,29 @@ def test_a_resnet_without_bottlenecks_is_an_error_not_a_silent_copy():
     basic = resnet18(num_classes=10)
     with pytest.raises(ValueError, match="Bottleneck"):
         build_resnet_student(basic, {}, width_ratio=0.5)
+
+
+def test_gating_trains_a_bf16_teachers_copy_as_fp32_would(monkeypatch):
+    """Phase 1 stepped a bf16 copy in place: at its lr no batch-norm gain moved in 20 steps."""
+    import copy
+
+    from substill.vision import gated
+
+    copies, real = [], gated.install_channel_gates
+
+    def spy(model, **kwargs):
+        copies.append((model, model.bn1.weight.detach().float().clone()))
+        return real(model, **kwargs)
+
+    monkeypatch.setattr(gated, "install_channel_gates", spy)
+    bf16 = _tiny().to(torch.bfloat16)
+    x = [torch.randn(4, 3, 32, 32).bfloat16() for _ in range(2)]
+    y = [torch.randint(0, 10, (4,)) for _ in range(2)]
+    for teacher, dtype in ((bf16, torch.bfloat16), (copy.deepcopy(bf16).float(), torch.float32)):
+        train = [(a.to(dtype), b) for a, b in zip(x, y, strict=True)]
+        distill_gated_then_harden(
+            teacher, train, width_ratio=0.5, gate_steps=20, finetune_steps=1, device="cpu"
+        )
+    (half, start), (full, _) = copies
+    moved = (half.bn1.weight.detach().float() - start).norm()
+    assert 0.5 < moved / (full.bn1.weight.detach() - start).norm() < 2  # was 0

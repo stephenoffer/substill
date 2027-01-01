@@ -239,8 +239,9 @@
   - `prune()` and `prune_refit` no longer abort on an Apple GPU with torch 2.2 when the weight
     is a transposed view, as GPT-2's `Conv1D` weights are: MPS slicing of the non-contiguous
     working copy failed a Metal assertion.
-  - `distill`, `qad_finetune` and `vision.distill_classifier` train a bf16 or fp16 student
-    through float32 master copies of its weights (`substill.util.precision.Float32Masters`,
+  - `distill`, `qad_finetune`, `vision.distill_classifier` and the gate phase of
+    `vision.distill_gated_then_harden` train a bf16 or fp16 student through float32 master
+    copies of its weights (`substill.util.precision.Float32Masters`,
     which `correct_teacher` now shares), written back after every step. They stepped the
     half-precision weights in place: at `distill`'s default rate no norm gain moved and about
     half of weights near 0.02 didn't. The student keeps its dtype and runs in it; the copies

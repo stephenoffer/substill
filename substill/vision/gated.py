@@ -33,6 +33,7 @@ from torch import Tensor
 
 from ..losses.generative_kd import kd_loss
 from ..util.device import resolve_device
+from ..util.precision import Float32Masters
 from .resnet import (
     _bottlenecks,
     build_resnet_student,
@@ -191,8 +192,12 @@ def _gate_then_harden(
     gate_params = [p for g in gated.values() for p in (g.g1, g.g2)]
     gate_ids = {id(p) for p in gate_params}
     weight_params = [p for p in gstudent.parameters() if id(p) not in gate_ids]
+    masters = Float32Masters(weight_params)  # a half-precision teacher's copy steps float32
     opt = torch.optim.AdamW(
-        [{"params": weight_params, "lr": lr}, {"params": gate_params, "lr": gate_lr}],
+        [
+            {"params": masters.params(weight_params), "lr": lr},
+            {"params": gate_params, "lr": gate_lr},
+        ],
         weight_decay=0.0,
     )
     step = 0
@@ -208,7 +213,9 @@ def _gate_then_harden(
             loss = kd + budget_weight * _budget_loss(gated, width_ratio)
             opt.zero_grad()
             loss.backward()
+            masters.take_grads()
             opt.step()
+            masters.write_back()
             step += 1
         if step == start:
             raise ValueError("train_loader yielded no batches")
