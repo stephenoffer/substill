@@ -889,16 +889,23 @@ def part_j(record, seeds, steps=2000, batch=4):
     """distill with a bfloat16 student: float32 master copies against AdamW in place.
 
     llama-160m (float32) teaches the student `substill.build_student` makes from a profile of
-    the first 16 training batches, at distill's defaults (AdamW at 5e-5, warm-up then cosine),
-    4 x 128 tokens per update, 2,000 updates, three seeds. The arms share the start, data
-    order and schedule: the student in float32; cast to bfloat16 and trained through
-    distill's float32 master copies; and cast to bfloat16 with an AdamW over its own weights
-    passed in, which steps them in place, as distill did before the copies. Reported: test
-    perplexity (rows 2304-2559), validation perplexity (2048-2303) and the share of the
-    student's weights that changed.
+    the first 16 training batches, at distill's defaults (AdamW at 5e-5, warm-up then cosine)
+    except the feature loss, which is the Gram distance throughout: the default schedule's
+    Procrustes stage whitens and rotates each of the 84 branches every step, too slow for
+    2,000 steps in a job, and the feature loss is not what the arms differ in. 4 x 128 tokens
+    per update, 2,000 updates, three seeds. The arms share the start, data order and
+    schedule: the student in float32; cast to bfloat16 and trained through distill's float32
+    master copies; and cast to bfloat16 with an AdamW over its own weights passed in, which
+    steps them in place, as distill did before the copies. Reported: test perplexity (rows
+    2304-2559), validation perplexity (2048-2303) and the share of the student's weights
+    that changed.
     """
+    import logging
+
     from substill.training.distill import _warmup_cosine
 
+    logging.basicConfig(level=logging.WARNING, format="[%(asctime)s] %(message)s")
+    logging.getLogger("substill").setLevel(logging.INFO)  # distill's progress every 250 steps
     teacher = read(Path("data/llama")).to(DEV).eval()
     x_val, _ = reserved(CACHE, Path("data"), 2048, 256)
     x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
@@ -906,7 +913,9 @@ def part_j(record, seeds, steps=2000, batch=4):
     for seed in seeds:
         rows = training_rows(seed, batch * steps)
         loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+        tic = time.monotonic()
         profile = substill.profile(teacher, loader[:16])
+        print("bf16_student profile seconds", round(time.monotonic() - tic), flush=True)
         start = substill.build_student(teacher, profile).cpu()
         for arm in ("fp32", "bf16_masters", "bf16_in_place"):
             key = f"{arm}/seed{seed}"
@@ -923,7 +932,14 @@ def part_j(record, seeds, steps=2000, batch=4):
             torch.manual_seed(seed)
             tic = time.monotonic()
             result = substill.distill(
-                teacher, student, loader, profile=profile, total_steps=steps, **kwargs
+                teacher,
+                student,
+                loader,
+                profile=profile,
+                total_steps=steps,
+                loss_objective="gram",
+                log_every=250,
+                **kwargs,
             )
             seconds = time.monotonic() - tic
             pairs = zip(student.parameters(), init, strict=True)
