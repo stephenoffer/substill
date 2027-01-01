@@ -239,9 +239,17 @@
   - `prune()` and `prune_refit` no longer abort on an Apple GPU with torch 2.2 when the weight
     is a transposed view, as GPT-2's `Conv1D` weights are: MPS slicing of the non-contiguous
     working copy failed a Metal assertion.
-  - `distill` warns when its own AdamW would train bf16 or fp16 student weights: at its
-    default learning rate the updates fall below their resolution, so norm gains and many
-    weights never move.
+  - `distill`, `qad_finetune` and `vision.distill_classifier` train a bf16 or fp16 student
+    through float32 master copies of its weights (`substill.util.precision.Float32Masters`,
+    which `correct_teacher` now shares), written back after every step. They stepped the
+    half-precision weights in place: at `distill`'s default rate no norm gain moved and about
+    half of weights near 0.02 didn't. The student keeps its dtype and runs in it; the copies
+    and their AdamW state take 12 bytes per half-precision weight during training. Periodic
+    re-absorption reloads the copies it rotates. A caller's own optimizer that steps
+    half-precision weights warns.
+  - `qad_finetune` cycles its loader until `steps` batches have run, as `distill` and
+    `correct_teacher` do; it stopped at the loader's end, so `distill(qad_steps=500)` on a
+    four-batch list ran four steps.
   - Grams and refits stay in full float32 precision under autocast or TF32, and RMSNorm
     variants normalize in float32, so float16 no longer overflows to zeros.
   - `score_directions` leaves the teacher's `requires_grad` flags and gradients alone.

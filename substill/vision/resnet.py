@@ -35,6 +35,7 @@ from torch import Tensor
 from ..compression.absorbed_init import absorbed_linear_init
 from ..losses.generative_kd import KDLoss, kd_loss
 from ..util.device import eval_mode, resolve_device
+from ..util.precision import Float32Masters
 
 logger = logging.getLogger(__name__)
 
@@ -297,7 +298,10 @@ def distill_classifier(
     teacher.eval()
     student.train()
     kd_fn = kd_loss(generative_kd)
-    opt = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=lr)
+    trainable = [p for p in student.parameters() if p.requires_grad]
+    masters = Float32Masters(trainable)  # a half-precision student steps float32 copies
+    params = masters.params(trainable)
+    opt = torch.optim.AdamW(params, lr=lr)
     # Losses stay on the device until the loop ends: reading each one back is a sync per step.
     kd_seen: list[Tensor] = []
     ce_seen: list[Tensor] = []
@@ -321,8 +325,10 @@ def distill_classifier(
             loss = kd + ce_weight * ce
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
+            masters.take_grads()
+            torch.nn.utils.clip_grad_norm_(params, 1.0)
             opt.step()
+            masters.write_back()
             kd_seen.append(kd.detach())
             ce_seen.append(ce.detach())
             if log_every and step % log_every == 0:

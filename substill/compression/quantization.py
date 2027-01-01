@@ -29,6 +29,7 @@ unquantized teacher and quantized student should have close outputs.
 
 from __future__ import annotations
 
+import itertools
 import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -42,6 +43,7 @@ from torch.nn import functional as F
 from ..losses.generative_kd import skew_kl
 from ..util.batches import attention_mask_of, logits_of, run, to_device
 from ..util.device import resolve_device
+from ..util.precision import Float32Masters
 from ..util.validation import check_choice
 
 Scheme = Literal["absmax", "awq"]
@@ -351,21 +353,30 @@ def qad_finetune(
     With ``QuantizedLinear`` keeping an fp32 ``fp_weight`` Parameter and
     fake-quantizing on every forward, gradients land on ``fp_weight``
     directly — so this loop transparently updates the bulk of the quantized
-    weights along with bias / embeddings / LN.
+    weights along with bias / embeddings / LN. Half-precision weights are stepped through
+    float32 master copies (see :class:`~substill.util.precision.Float32Masters`).
+
+    ``loader`` is cycled until ``steps`` batches have run, as :func:`substill.distill` cycles
+    it, so a short loader still gets ``steps`` updates; the count run is returned.
+
+    Raises:
+        ValueError: If ``loader`` yields no batches, or runs out after one pass (a finite
+            one-shot iterator).
     """
+    from ..training.distill import _cycle  # distill imports this module, so not at the top
+
     trainable = [p for p in student.parameters() if p.requires_grad]
     if not trainable:
         return {"final_loss": float("nan")}
-    opt = torch.optim.AdamW(trainable, lr=lr)
     device = resolve_device(teacher, device)  # None: where the teacher already is
     resolve_device(student, device)
+    masters = Float32Masters(trainable)  # after the move: the copies live with the weights
+    opt = torch.optim.AdamW(masters.params(trainable), lr=lr)
     teacher.eval()
     student.train()
     last: float = float("nan")
     seen = 0
-    for batch in loader:
-        if seen >= steps:
-            break
+    for batch in itertools.islice(_cycle(loader, "loader"), max(0, steps)):
         seen += 1
         batch = to_device(batch, device)
         with torch.no_grad():
@@ -375,7 +386,9 @@ def qad_finetune(
         loss = skew_kl(s_logits, t_logits, alpha=skew_alpha, mask=attention_mask_of(batch))
         opt.zero_grad()
         loss.backward()
+        masters.take_grads()
         opt.step()
+        masters.write_back()
         last = float(loss.detach().item())
     return {"final_loss": last, "steps": seen}
 

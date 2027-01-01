@@ -21,6 +21,7 @@ import torch.nn as nn
 
 from ..util.batches import labels_of, logits_of, run, shift_ce, to_device
 from ..util.device import resolve_device
+from ..util.precision import Float32Masters
 from ..util.zero_rows import freeze_zero_embedding_rows
 
 
@@ -66,9 +67,8 @@ def correct_teacher(
         raise ValueError(f"{type(teacher).__name__} has no floating-point parameters to correct")
     for p in frozen:
         p.requires_grad_(True)
-    half = (torch.float16, torch.bfloat16)
-    masters = {p: p.detach().float().requires_grad_(True) for p in trainable if p.dtype in half}
-    params = [masters.get(p, p) for p in trainable]
+    masters = Float32Masters(trainable)
+    params = masters.params(trainable)
     zero_rows_hook = None
     try:
         zero_rows_hook = freeze_zero_embedding_rows(teacher)
@@ -77,16 +77,12 @@ def correct_teacher(
         opt.zero_grad()
 
         def update() -> None:
-            for p, master in masters.items():
-                master.grad = None if p.grad is None else p.grad.float()
-                p.grad = None
+            masters.take_grads()
             if clip_grad is not None:
                 torch.nn.utils.clip_grad_norm_(params, clip_grad)
             opt.step()
             opt.zero_grad()
-            with torch.no_grad():
-                for p, master in masters.items():
-                    p.copy_(master)
+            masters.write_back()
 
         initial_loss = float("nan")
         last_loss = float("nan")

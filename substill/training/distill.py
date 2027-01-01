@@ -45,10 +45,11 @@ from ..util.batches import (
     to_device,
 )
 from ..util.device import eval_mode, resolve_device
+from ..util.precision import HALF, Float32Masters
 from ..util.validation import check_choice
 from ..util.zero_rows import freeze_zero_embedding_rows
 from .onpolicy import _SAMPLING_ERRORS, ReplayBuffer, RolloutBatch, _rollouts
-from .reabsorb import reabsorb_gpt2
+from .reabsorb import _reset_optim_state, reabsorb_gpt2
 from .teacher_correction import correct_teacher
 
 logger = logging.getLogger(__name__)
@@ -144,13 +145,15 @@ def distill(
         Quantize the student after training, then fine-tune it for ``qad_steps`` steps.
     total_steps, lr, grad_clip
         Training length, AdamW learning rate (warm-up, then cosine decay) and gradient-norm
-        clip (``None`` or 0 disables it). The AdamW updates the student's weights in their own
-        dtype, so train a float32 student: at ``lr=5e-5`` an update is below bfloat16's
-        resolution for every norm gain and about half of weights near 0.02, which then never
-        move. A student with bf16 or fp16 weights to train warns.
+        clip (``None`` or 0 disables it). A bf16 or fp16 student runs in its own dtype, and
+        AdamW steps float32 master copies of its weights, written back after every step: at
+        ``lr=5e-5`` an update is below bfloat16's resolution for every norm gain and about
+        half of weights near 0.02, so stepped in place they would never move. The copies and
+        their AdamW state take 12 bytes per half-precision weight while this runs.
     optimizer, scheduler
         Your own optimizer, used as is, and optionally a ``LambdaLR`` over it that is stepped
-        after every optimizer step; without one, no learning-rate schedule is added. The
+        after every optimizer step; without one, no learning-rate schedule is added. One that
+        steps bf16 or fp16 weights itself warns (see ``lr``). The
         feature loss builds its projectors on the first forward; they are then added to this
         optimizer as a new parameter group at ``lr``, with the optimizer's other defaults, and
         follow the scheduler's first lambda.
@@ -201,8 +204,8 @@ def distill(
             "profile=substill.profile(teacher, calib_batches) or a re-iterable train_loader"
         )
     kd_loss(generative_kd)
-    if optimizer is None:
-        _warn_half_precision(student, lr)
+    if optimizer is not None:
+        _warn_half_precision(optimizer)
     if loss_objective is not None:
         check_choice("loss_objective", loss_objective, Objective)
     if total_steps < 0:
@@ -256,9 +259,14 @@ def distill(
             schedule=schedule,
         ).to(device)
 
+        # A half-precision student steps float32 copies of its weights; a caller's optimizer
+        # steps what it was given.
+        masters = Float32Masters(
+            [p for p in student.parameters() if p.requires_grad] if optimizer is None else []
+        )
         if optimizer is None:
             optimizer, scheduler = _adamw_warmup_cosine(
-                [p for p in student.parameters() if p.requires_grad]
+                masters.params(p for p in student.parameters() if p.requires_grad)
                 + [p for p in loss_fn.parameters() if p.requires_grad],
                 lr,
                 total_steps,
@@ -346,9 +354,10 @@ def distill(
 
             optimizer.zero_grad()
             total.backward()
+            masters.take_grads()
             # With clipping off, an infinite bound measures the norm and leaves the gradient as is.
             grad_norm = torch.nn.utils.clip_grad_norm_(
-                [p for p in student.parameters() if p.requires_grad]
+                masters.params(p for p in student.parameters() if p.requires_grad)
                 + [p for p in loss_fn.parameters() if p.requires_grad],
                 grad_clip if grad_clip is not None and grad_clip > 0.0 else math.inf,
             )
@@ -358,6 +367,7 @@ def distill(
                     f"gradient norm is {float(grad_norm)}; no update was applied at this step"
                 )
             optimizer.step()
+            masters.write_back()
             if scheduler is not None:
                 scheduler.step()
 
@@ -436,6 +446,8 @@ def distill(
                     new_profile = reabsorb_gpt2(
                         teacher, student, student_profile, calib, optimizer=optimizer, device=device
                     )
+                    for master in masters.reload():  # rotated weights: restart their AdamW
+                        _reset_optim_state(optimizer, master)
                     loss_fn.refresh_from_profile(new_profile)
                     profile = student_profile = new_profile
                     logger.info("re-absorbed the student at step %d", step)
@@ -566,17 +578,15 @@ def _step_losses(
     return task, sub, kd
 
 
-def _warn_half_precision(student: nn.Module, lr: float) -> None:
-    """Warn when AdamW would update bf16 or fp16 weights in place, below their resolution."""
-    half = {p.dtype for p in student.parameters() if p.requires_grad}
-    half &= {torch.float16, torch.bfloat16}
+def _warn_half_precision(optimizer: torch.optim.Optimizer) -> None:
+    """Warn when the caller's optimizer steps bf16 or fp16 weights in place."""
+    half = {p.dtype for g in optimizer.param_groups for p in g["params"]} & set(HALF)
     if half:
         warnings.warn(
-            f"the student has {'/'.join(sorted(str(d)[6:] for d in half))} weights to train, "
-            f"and distill's AdamW updates them in that dtype: at lr={lr:g} most updates are "
-            f"below its resolution, so norm gains and many weights would not move. Train a "
-            f"float32 student (student.float()) and cast it after, or pass an optimizer that "
-            f"keeps float32 master weights.",
+            f"the optimizer passed to distill steps {'/'.join(sorted(str(d)[6:] for d in half))} "
+            f"weights in place: at a distillation learning rate most updates are below their "
+            f"resolution, so norm gains and many weights would not move. Pass optimizer=None, "
+            f"and distill steps float32 copies of them, or train a float32 student.",
             UserWarning,
             stacklevel=3,
         )

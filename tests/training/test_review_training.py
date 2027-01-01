@@ -48,20 +48,118 @@ def teacher_and_student(make=tiny_llama, *, zero_row=False):
     return teacher, student, profile
 
 
-def test_distill_warns_before_training_half_precision_weights_with_its_own_adamw():
-    """At distill's lr an AdamW step is below bf16's resolution for norm gains and many weights."""
+def _agreement(bf16, fp32, init):
+    """Share of weights where the bf16 run lands on the fp32 run's value, and update sizes."""
+    after, ref = bf16.state_dict(), fp32.state_dict()
+    bf = torch.bfloat16  # a quantized layer keeps its fp_weight in float32 either way
+    same = sum(int((after[k].to(bf) == ref[k].to(bf)).sum()) for k in init)
+    size = [
+        sum(float((m[k].float() - init[k].float()).square().sum()) for k in init) ** 0.5
+        for m in (after, ref)
+    ]
+    return same / sum(v.numel() for v in init.values()), size[0] / size[1]
+
+
+def test_distill_trains_a_bf16_student_as_far_as_fp32_would():
+    """AdamW stepped bf16 weights in place: at lr=5e-5, 23% landed where fp32 did, now 96%."""
+    import copy
+
+    teacher, student, profile = teacher_and_student()
+    bf16 = student.to(torch.bfloat16)
+    fp32 = copy.deepcopy(bf16).float()  # the same start
+    init = {k: v.clone() for k, v in bf16.state_dict().items()}
+    for model in (bf16, fp32):
+        substill.distill(teacher, model, batches(), profile=profile, total_steps=20)
+    assert next(bf16.parameters()).dtype == torch.bfloat16
+    same, size = _agreement(bf16, fp32, init)
+    assert same > 0.9 and abs(size - 1) < 0.05
+    assert all(p.grad is None for p in bf16.parameters())
+
+
+def test_distill_keeps_the_rotation_re_absorption_writes_into_a_bf16_student(monkeypatch):
+    """Stale float32 copies would write the pre-rotation weights back on the next step."""
+    from substill.training import distill as distill_module
+
+    teacher, student, profile = teacher_and_student(tiny_gpt2)
+    student.to(torch.bfloat16)
+    weight = student.transformer.h[0].mlp.c_fc.weight  # what re-absorption rotates here
+    seen, real = [], distill_module.reabsorb_gpt2
+
+    def spy(*args, **kwargs):
+        before = weight.detach().float()
+        out = real(*args, **kwargs)
+        seen.append((before, weight.detach().float()))
+        return out
+
+    monkeypatch.setattr(distill_module, "reabsorb_gpt2", spy)
+    # Training rows unlike the profile's, so the refreshed basis differs from the old one.
+    substill.distill(
+        teacher, student, batches(8)[4:], profile=profile, total_steps=4, reabsorb_every_steps=1
+    )
+    (before, rotated), *_ = seen
+    end = weight.detach().float()
+    assert (rotated - before).norm() > 0.5 * before.norm()
+    assert (end - rotated).norm() < 0.01 * (end - before).norm()
+
+
+def test_distill_warns_when_the_callers_optimizer_steps_bf16_weights():
     teacher, student, profile = teacher_and_student()
     student.to(torch.bfloat16)
-    with pytest.warns(UserWarning, match="bfloat16 weights to train"):
-        substill.distill(teacher, student, batches(1), profile=profile, total_steps=0)
     own = torch.optim.AdamW(student.parameters())  # the caller's choice, used as is
-    for kwargs in ({"optimizer": own}, {}):
-        if not kwargs:
-            student.float()
+    with pytest.warns(UserWarning, match="steps bfloat16 weights in place"):
+        substill.distill(
+            teacher, student, batches(1), profile=profile, total_steps=0, optimizer=own
+        )
+    student.float()
+    for kwargs in ({"optimizer": torch.optim.AdamW(student.parameters())}, {}):
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             substill.distill(teacher, student, batches(1), profile=profile, total_steps=0, **kwargs)
-        assert not [w for w in seen if "weights to train" in str(w.message)]
+        assert not [w for w in seen if "in place" in str(w.message)]
+
+
+def test_qad_runs_its_steps_and_moves_bf16_weights_as_fp32_would():
+    """It read its loader once, so four batches gave four of twenty steps; and it stepped bf16
+    weights in place, where at lr=5e-6 half the moves fp32 makes never happened."""
+    import copy
+
+    from substill.compression.quantization import qad_finetune, quantize_student
+
+    teacher = tiny_llama()
+    bf16 = copy.deepcopy(teacher).to(torch.bfloat16)
+    quantize_student(bf16, bits=8, group_size=16)
+    fp32 = copy.deepcopy(bf16).float()
+    half = [k for k, v in bf16.state_dict().items() if v.dtype == torch.bfloat16]
+    init = {k: bf16.state_dict()[k].clone() for k in half}
+    for model in (bf16, fp32):
+        assert qad_finetune(model, teacher, batches(), steps=20)["steps"] == 20
+    after, ref = bf16.state_dict(), fp32.state_dict()
+    moved = sum(int((after[k] != init[k]).sum()) for k in half)
+    ref_moved = sum(int((ref[k].to(torch.bfloat16) != init[k]).sum()) for k in half)
+    assert ref_moved > 0 and moved > 0.8 * ref_moved
+
+
+def test_the_classifier_loop_trains_bf16_weights_as_fp32_would():
+    """It stepped bf16 weights in place: at lr=1e-3 no LayerNorm gain near 1 moved."""
+    import copy
+
+    from substill.vision import distill_classifier
+
+    class ToBf16(torch.nn.Module):  # the teacher and the data stay float32
+        def forward(self, x):
+            return x.bfloat16()
+
+    torch.manual_seed(0)
+    nn = torch.nn
+    net = nn.Sequential(nn.Linear(8, 16), nn.LayerNorm(16), nn.Linear(16, 3))
+    bf16 = nn.Sequential(ToBf16(), copy.deepcopy(net).to(torch.bfloat16))
+    fp32 = nn.Sequential(nn.Identity(), copy.deepcopy(bf16[1]).float())
+    gain = bf16[1][1].weight.detach().float()
+    data = [(torch.randn(16, 8), torch.randint(0, 3, (16,))) for _ in range(4)]
+    for student in (bf16, fp32):
+        distill_classifier(net, student, data, total_steps=40, lr=1e-3)
+    moved = (bf16[1][1].weight.detach().float() - gain).norm()
+    assert 0.8 < moved / (fp32[1][1].weight.detach() - gain).norm() < 1.2  # was 0
 
 
 # -- distill gives the caller's models back as it found them ------------------------------

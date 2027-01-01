@@ -885,6 +885,68 @@ def part_i(record, seeds, lrs, steps=2000, batch=4):
                 torch.cuda.empty_cache()
 
 
+def part_j(record, seeds, steps=2000, batch=4):
+    """distill with a bfloat16 student: float32 master copies against AdamW in place.
+
+    llama-160m (float32) teaches the student `substill.build_student` makes from a profile of
+    the first 16 training batches, at distill's defaults (AdamW at 5e-5, warm-up then cosine),
+    4 x 128 tokens per update, 2,000 updates, three seeds. The arms share the start, data
+    order and schedule: the student in float32; cast to bfloat16 and trained through
+    distill's float32 master copies; and cast to bfloat16 with an AdamW over its own weights
+    passed in, which steps them in place, as distill did before the copies. Reported: test
+    perplexity (rows 2304-2559), validation perplexity (2048-2303) and the share of the
+    student's weights that changed.
+    """
+    from substill.training.distill import _warmup_cosine
+
+    teacher = read(Path("data/llama")).to(DEV).eval()
+    x_val, _ = reserved(CACHE, Path("data"), 2048, 256)
+    x_test, _ = reserved(CACHE, Path("data"), 2304, 256)
+    runs = record.setdefault("bf16_student", {})
+    for seed in seeds:
+        rows = training_rows(seed, batch * steps)
+        loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(steps)]
+        profile = substill.profile(teacher, loader[:16])
+        start = substill.build_student(teacher, profile).cpu()
+        for arm in ("fp32", "bf16_masters", "bf16_in_place"):
+            key = f"{arm}/seed{seed}"
+            if key in runs:
+                continue
+            student = copy.deepcopy(start).to(
+                DEV, torch.float32 if arm == "fp32" else torch.bfloat16
+            )
+            kwargs = {}
+            if arm == "bf16_in_place":
+                opt = torch.optim.AdamW(student.parameters(), lr=5e-5)
+                kwargs = {"optimizer": opt, "scheduler": _warmup_cosine(opt, steps)}
+            init = [p.detach().clone() for p in student.parameters()]
+            torch.manual_seed(seed)
+            tic = time.monotonic()
+            result = substill.distill(
+                teacher, student, loader, profile=profile, total_steps=steps, **kwargs
+            )
+            seconds = time.monotonic() - tic
+            pairs = zip(student.parameters(), init, strict=True)
+            changed = sum(int((p.detach() != q).sum()) for p, q in pairs)
+            student.eval()
+            val, val_rows = test_ppl(student, x_val)
+            ppl, per_row = test_ppl(student, x_test)
+            runs[key] = {
+                "val_ppl": val,
+                "val_rows": val_rows,
+                "ppl": ppl,
+                "rows": per_row,
+                "parameters": sum(q.numel() for q in init),
+                "changed": changed / sum(q.numel() for q in init),
+                "losses": [h["total_loss"] for h in result.history if "total_loss" in h][::50],
+                "seconds": seconds,
+            }
+            print("bf16_student", key, round(val, 3), round(ppl, 3), round(seconds), flush=True)
+            save(OUT, record)
+            del result, student, init
+            torch.cuda.empty_cache()
+
+
 DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
 
 
@@ -943,7 +1005,7 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=list("abcdefghi"), default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=list("abcdefghij"), default=["a", "b"])
     parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
@@ -985,6 +1047,8 @@ def main():
         part_h(record, args.seeds, args.model)
     if "i" in args.parts:
         part_i(record, args.seeds, args.sweep_lrs)
+    if "j" in args.parts:
+        part_j(record, args.seeds)
 
 
 if __name__ == "__main__":
