@@ -230,7 +230,18 @@
     `ActivationCaptureEngine` leaves no hook behind after a bad layer name.
   - `profile()`, the MLP refits, the paired refit, unit exchange, LRD's statistics and the
     projector fold run on an Apple GPU: they cast MPS tensors to float64 before moving them,
-    which MPS refuses.
+    which MPS refuses. So do route synthesis (`route_spectrum`, `synthesize_routes`,
+    `euler_adjoint_metric`), the prefix fit (`sparse_gain`, `fit_prefix`) and the GPT-2
+    residual bases (`residual_basis` with `pca` or `gn`, `grassmann_logit_basis`,
+    `relative_logit_error`) and closed-form absorption. Factors and bases come back on the
+    input's device; float64 statistics (the Euler metric, the prefix gain and coefficients)
+    on the CPU. `RouteSpectrum` gained a `device` field.
+  - `prune()` and `prune_refit` no longer abort on an Apple GPU with torch 2.2 when the weight
+    is a transposed view, as GPT-2's `Conv1D` weights are: MPS slicing of the non-contiguous
+    working copy failed a Metal assertion.
+  - `distill` warns when its own AdamW would train bf16 or fp16 student weights: at its
+    default learning rate the updates fall below their resolution, so norm gains and many
+    weights never move.
   - Grams and refits stay in full float32 precision under autocast or TF32, and RMSNorm
     variants normalize in float32, so float16 no longer overflows to zeros.
   - `score_directions` leaves the teacher's `requires_grad` flags and gradients alone.

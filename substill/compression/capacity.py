@@ -14,6 +14,8 @@ import torch
 from torch import Tensor, nn
 from torch.nn import functional as F
 
+from ..util.device import to_float64
+
 
 @dataclass(frozen=True)
 class RouteBudget:
@@ -95,6 +97,7 @@ class RouteSpectrum:
     right: Tensor
     dtype: torch.dtype
     euclidean: bool
+    device: torch.device
 
     @torch.no_grad()
     def factor(self, rank: int) -> SharedQuery:
@@ -109,7 +112,8 @@ class RouteSpectrum:
             compressed = R @ self.right[:rank]
         u, s, vh = torch.linalg.svd(compressed, full_matrices=False)
         scale = s.sqrt()
-        return SharedQuery((scale[:, None] * vh).to(self.dtype), ((A @ u) * scale).to(self.dtype))
+        first, second = scale[:, None] * vh, (A @ u) * scale
+        return SharedQuery(*(f.to(self.dtype).to(self.device) for f in (first, second)))
 
 
 def allocate_ranks(spectra: list[RouteSpectrum], budget: int, *, floor: int = 1) -> list[int]:
@@ -146,7 +150,11 @@ def route_spectrum(
 
     C is a PSD input moment with relative ridge. The optional G must be
     strictly positive definite, e.g. a damped second moment of gradients
-    of the desired final output with respect to pre-rotation queries.
+    of the desired final output with respect to pre-rotation queries. G may
+    live on the weight's device or where its float64 sums do (the CPU for
+    an Apple GPU, as :func:`euler_adjoint_metric` returns it). The spectrum
+    is computed in float64 there; :meth:`RouteSpectrum.factor` returns the
+    factors in the weight's dtype on the weight's device.
     """
     if (
         weight.ndim != 2
@@ -157,7 +165,7 @@ def route_spectrum(
         or not all(t.is_floating_point() and torch.isfinite(t).all() for t in (weight, moment))
     ):
         raise ValueError("invalid weight, moment or ridge")
-    w, C = weight.double(), moment.double()
+    w, C = to_float64(weight), to_float64(moment)
     if not torch.allclose(C, C.T, atol=1e-8, rtol=1e-5):
         raise ValueError("asymmetric moment")
     C = (C + C.T) / 2
@@ -169,13 +177,14 @@ def route_spectrum(
         g = output_metric
         if (
             g.shape != (w.size(0), w.size(0))
-            or g.device != w.device
+            or g.device not in (weight.device, w.device)
             or not g.is_floating_point()
             or not torch.isfinite(g).all()
             or not torch.allclose(g, g.T, rtol=1e-5, atol=1e-10)
         ):
             raise ValueError("invalid output metric")
-        root, info = torch.linalg.cholesky_ex((g.double() + g.T.double()) / 2)
+        g = to_float64(g, w.device)
+        root, info = torch.linalg.cholesky_ex((g + g.T) / 2)
         if info.item():
             raise ValueError("output metric must be positive definite")
         root = root.T
@@ -185,7 +194,8 @@ def route_spectrum(
     n = min(w.shape)
     P = U.flip(1)[:, :n]
     left = P if root is None else torch.linalg.solve_triangular(root, P, upper=True)
-    return RouteSpectrum(e.flip(0)[:n].clamp_min(0), left, P.T @ w, weight.dtype, root is None)
+    energy = e.flip(0)[:n].clamp_min(0)
+    return RouteSpectrum(energy, left, P.T @ w, weight.dtype, root is None, weight.device)
 
 
 @torch.no_grad()
@@ -227,8 +237,9 @@ def euler_adjoint_metric(
     ``g = dt * J_y^T a``. For probes with identity covariance the expected sum is the
     Gauss-Newton metric ``J^T J`` of the final state; probes scaled by ``W^(1/2)`` give
     ``J^T W J``. Each module must run exactly once per step. Rows over all leading axes
-    count separately. Returns one FP64 ``[out, out]`` matrix per module and the adjoint at
-    ``states[0]``, which equals the gradient of ``<probe, x_final>`` there.
+    count separately. Returns one FP64 ``[out, out]`` matrix per module (on the CPU for an
+    Apple GPU, which has no float64) and the adjoint at ``states[0]``, which equals the
+    gradient of ``<probe, x_final>`` there.
     """
     if not states or probe.shape != states[-1].shape:
         raise ValueError("need states and a probe shaped like the final state")
@@ -249,6 +260,6 @@ def euler_adjoint_metric(
         dx, *grads = torch.autograd.grad(v, [x, *outs], grad_outputs=dt * adj)
         adj = adj + dx
         for i, g in enumerate(grads):
-            g = g.flatten(0, -2).double()
+            g = to_float64(g.flatten(0, -2))
             sums[i] = g.T @ g if sums[i] is None else sums[i].addmm_(g.T, g)
     return sums, adj

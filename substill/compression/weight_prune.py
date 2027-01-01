@@ -209,10 +209,16 @@ def prune_refit(
     elif sparsity == 0:
         return weight.detach().clone()
     dev = weight.device
-    W0 = weight.detach().to(dev, torch.float32).reshape(-1, *weight.shape[-2:])
+    # Contiguous copies: a transposed weight (GPT-2's Conv1D) sliced and updated in place
+    # aborts on an Apple GPU (torch 2.2's MPS slicing of non-contiguous views).
+    W0 = weight.detach().to(dev, torch.float32).reshape(-1, *weight.shape[-2:]).contiguous()
     W = W0.clone()
     cuts = cols - kept_per_row(sparsity, cols)
-    H = gram.to(dev, torch.float32).reshape(-1, cols, cols).clone()
+    H = (
+        gram.to(dev, torch.float32)
+        .reshape(-1, cols, cols)
+        .clone(memory_format=torch.contiguous_format)
+    )
     energy = H.diagonal(dim1=-2, dim2=-1).clone()
     # Inputs that never fire: their weights write nothing, and once H has no off-diagonal
     # entries for them their removal moves no other weight.

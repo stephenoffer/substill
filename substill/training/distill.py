@@ -144,7 +144,10 @@ def distill(
         Quantize the student after training, then fine-tune it for ``qad_steps`` steps.
     total_steps, lr, grad_clip
         Training length, AdamW learning rate (warm-up, then cosine decay) and gradient-norm
-        clip (``None`` or 0 disables it).
+        clip (``None`` or 0 disables it). The AdamW updates the student's weights in their own
+        dtype, so train a float32 student: at ``lr=5e-5`` an update is below bfloat16's
+        resolution for every norm gain and about half of weights near 0.02, which then never
+        move. A student with bf16 or fp16 weights to train warns.
     optimizer, scheduler
         Your own optimizer, used as is, and optionally a ``LambdaLR`` over it that is stepped
         after every optimizer step; without one, no learning-rate schedule is added. The
@@ -198,6 +201,8 @@ def distill(
             "profile=substill.profile(teacher, calib_batches) or a re-iterable train_loader"
         )
     kd_loss(generative_kd)
+    if optimizer is None:
+        _warn_half_precision(student, lr)
     if loss_objective is not None:
         check_choice("loss_objective", loss_objective, Objective)
     if total_steps < 0:
@@ -559,6 +564,22 @@ def _step_losses(
         mask=attention_mask_of(batch),
     )
     return task, sub, kd
+
+
+def _warn_half_precision(student: nn.Module, lr: float) -> None:
+    """Warn when AdamW would update bf16 or fp16 weights in place, below their resolution."""
+    half = {p.dtype for p in student.parameters() if p.requires_grad}
+    half &= {torch.float16, torch.bfloat16}
+    if half:
+        warnings.warn(
+            f"the student has {'/'.join(sorted(str(d)[6:] for d in half))} weights to train, "
+            f"and distill's AdamW updates them in that dtype: at lr={lr:g} most updates are "
+            f"below its resolution, so norm gains and many weights would not move. Train a "
+            f"float32 student (student.float()) and cast it after, or pass an optimizer that "
+            f"keeps float32 master weights.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _adamw_warmup_cosine(params, lr: float, total_steps: int):

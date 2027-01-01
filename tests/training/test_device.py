@@ -125,3 +125,70 @@ def test_grams_and_ranks_take_apple_gpu_tensors():
     assert g.dtype == torch.float64 and torch.allclose(g, (a.cpu().T @ a.cpu()).double(), atol=1e-5)
     eig = torch.tensor([4.0, 2.0, 1.0, 0.5], device="mps")
     assert _variance_rank(eig, 0.9) == _variance_rank(eig.cpu(), 0.9)
+
+
+def test_the_float64_solvers_take_apple_gpu_tensors():
+    """Route synthesis, the prefix fit and the GPT-2 bases cast Apple GPU inputs to float64."""
+    from substill.compression import capacity, prefix
+    from substill.compression import seq_absorb as sa
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs an Apple GPU")
+    try:
+        w = torch.randn(6, 8, device="mps")
+    except RuntimeError:
+        pytest.skip("this MPS build can't run kernels here")
+    torch.manual_seed(0)
+    x, a = torch.randn(64, 8), torch.randn(32, 6)
+    moment, metric = x.T @ x / 64, a.T @ a / 32 + torch.eye(6)
+    for g in (None, metric, metric.to("mps")):
+        on_gpu = capacity.synthesize_routes(w, moment.to("mps"), 3, output_metric=g)
+        ref = None if g is None else metric
+        on_cpu = capacity.synthesize_routes(w.cpu(), moment, 3, output_metric=ref)
+        assert on_gpu.weight.device.type == "mps"
+        assert torch.allclose(on_gpu(x.to("mps")).cpu(), on_cpu(x), atol=1e-4)
+
+    lin = nn.Linear(4, 4)
+    states, probe = [torch.randn(3, 4) for _ in range(3)], torch.randn(3, 4)
+    (ref,), _ = capacity.euler_adjoint_metric(lambda k, s: lin(s), states, probe, [lin], dt=0.1)
+    lin.to("mps")
+    (got,), _ = capacity.euler_adjoint_metric(
+        lambda k, s: lin(s), [s.to("mps") for s in states], probe.to("mps"), [lin], dt=0.1
+    )
+    assert got.dtype == torch.float64 and torch.allclose(got, ref, atol=1e-5)
+
+    q, p, f = torch.rand(5, 3) * 0.2, torch.rand(5, 3) * 0.2, torch.randn(5, 3, 2)
+    got = prefix.fit_prefix(f.to("mps"), q.to("mps"), p.to("mps"))
+    assert got.dtype == torch.float64 and torch.allclose(got, prefix.fit_prefix(f, q, p), atol=1e-5)
+
+    h = torch.randn(200, 16)
+    s, m = h.T @ h / 200, torch.eye(16) + 0.1 * torch.ones(16, 16)
+    for method in ("pca", "gn"):
+        basis = sa.residual_basis(s.to("mps"), 4, method=method, M=m.to("mps"))
+        ref = sa.residual_basis(s, 4, method=method, M=m)
+        assert basis.device.type == "mps"
+        assert torch.allclose((basis @ basis.T).cpu(), ref @ ref.T, atol=1e-4)  # same subspace
+    v = sa.grassmann_logit_basis(s.to("mps"), m.to("mps"), 4, steps=3)
+    assert v.device.type == "mps"
+    err = sa.relative_logit_error(s.to("mps"), m.to("mps"), v)
+    assert abs(err - sa.relative_logit_error(s, m, v.cpu())) < 1e-6
+    wt, b = sa._ridge(h[:, :4].to("mps"), h[:, 4:7].to("mps"), 1e-3)
+    wr, br = sa._ridge(h[:, :4], h[:, 4:7], 1e-3)
+    assert wt.device.type == "mps" and torch.allclose(wt.cpu(), wr, atol=1e-5)
+    assert torch.allclose(b.cpu(), br, atol=1e-5)
+
+
+def test_pruning_takes_a_transposed_apple_gpu_weight():
+    """GPT-2 stores (in, out); pruning its transposed view aborted in MPS's slicing of it."""
+    from substill.compression.weight_prune import prune_refit
+
+    if not torch.backends.mps.is_available():
+        pytest.skip("needs an Apple GPU")
+    try:
+        stored = torch.randn(32, 8, device="mps")
+    except RuntimeError:
+        pytest.skip("this MPS build can't run kernels here")
+    x = torch.randn(256, 32)
+    gram = x.T @ x
+    got = prune_refit(stored.T, gram.to("mps"), 0.5)
+    assert torch.equal(got.cpu(), prune_refit(stored.cpu().T, gram, 0.5))

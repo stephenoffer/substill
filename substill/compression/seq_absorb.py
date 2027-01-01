@@ -249,19 +249,20 @@ def residual_basis(
 
     S = 0.5 * (S + S.T)
     if method == "pca":
-        evals, evecs = torch.linalg.eigh(S.double())
-        return evecs[:, torch.argsort(evals, descending=True)[:k]].float().contiguous()
+        evals, evecs = torch.linalg.eigh(to_float64(S))
+        return evecs[:, torch.argsort(evals, descending=True)[:k]].float().to(S.device).contiguous()
 
     if method == "gn":
         A = M
         if A is None:
             raise ValueError("method='gn' requires the metric M")
-        A = 0.5 * (A.double() + A.double().T)
+        A = to_float64(A)
+        A = 0.5 * (A + A.T)
         A = A + ridge * A.diagonal().mean() * torch.eye(d, dtype=A.dtype, device=A.device)
         ea, Ua = torch.linalg.eigh(A)
         ea = ea.clamp_min(1e-12)
         A_half = Ua @ torch.diag(ea.sqrt()) @ Ua.T
-        C = A_half @ S.double() @ A_half
+        C = A_half @ to_float64(S, A.device) @ A_half
         C = 0.5 * (C + C.T)
         ec, Uc = torch.linalg.eigh(C)
         top = torch.argsort(ec, descending=True)[:k]
@@ -270,7 +271,7 @@ def residual_basis(
         A_inv_half = Ua @ torch.diag(ea.rsqrt()) @ Ua.T
         V = A_inv_half @ Uc[:, top]
         Q, _ = torch.linalg.qr(V)
-        return Q.float().contiguous()
+        return Q.float().to(S.device).contiguous()
 
     raise ValueError(f"unknown basis method: {method!r}")
 
@@ -302,12 +303,13 @@ def grassmann_logit_basis(
     one distillation cares about. On GPT-2 the same optimization is pointless
     (0.0012 -> 0.0009): the tied head leaves PCA already near-optimal.
     """
-    dev = S.device
-    S64, M64 = S.double(), M.double()
+    S64 = to_float64(S)  # on the CPU for an Apple GPU, which has no float64
+    dev = S64.device
+    M64 = to_float64(M, dev)
     den = torch.trace(M64 @ S64).clamp_min(1e-12)
     eye = torch.eye(S.shape[0], dtype=torch.float64, device=dev)
     V0 = init if init is not None else residual_basis(S, k, method="pca")
-    V = V0.to(dev).double().clone().requires_grad_(True)
+    V = to_float64(V0, dev).clone().requires_grad_(True)
     opt = torch.optim.Adam([V], lr=lr)
 
     def logit_error(V):
@@ -327,7 +329,7 @@ def grassmann_logit_basis(
         with torch.no_grad():
             Q, _ = torch.linalg.qr(V)
             V.copy_(Q)
-    return best_V.float().contiguous()
+    return best_V.float().to(S.device).contiguous()
 
 
 def relative_logit_error(S: Tensor, M: Tensor, V: Tensor) -> float:
@@ -336,8 +338,9 @@ def relative_logit_error(S: Tensor, M: Tensor, V: Tensor) -> float:
     Computes ``tr(M (I-P) S (I-P)) / tr(M S)`` -- the quantity
     :func:`grassmann_logit_basis` minimizes.
     """
-    S64, M64, V64 = S.double(), M.double(), V.double()
-    P = torch.eye(S.shape[0], dtype=torch.float64, device=S.device) - V64 @ V64.T
+    S64 = to_float64(S)
+    M64, V64 = to_float64(M, S64.device), to_float64(V, S64.device)
+    P = torch.eye(S.shape[0], dtype=torch.float64, device=S64.device) - V64 @ V64.T
     return float(torch.trace(M64 @ P @ S64 @ P) / torch.trace(M64 @ S64).clamp_min(1e-12))
 
 
@@ -918,13 +921,13 @@ def _ridge(X: Tensor, Y: Tensor, lam: float) -> tuple[Tensor, Tensor]:
     ``(W, b)``.
     """
     N, din = X.shape
-    Xb = torch.cat([X, X.new_ones(N, 1)], 1).double()
+    Xb = to_float64(torch.cat([X, X.new_ones(N, 1)], 1))
     A = Xb.T @ Xb
     A[:din, :din] += (
         lam * torch.eye(din, dtype=A.dtype, device=A.device) * A.diagonal()[:din].mean()
     )
-    S = torch.linalg.solve(A, Xb.T @ Y.double())
-    return S[:-1].float(), S[-1].float()
+    S = torch.linalg.solve(A, Xb.T @ to_float64(Y, Xb.device)).float().to(X.device)
+    return S[:-1], S[-1]
 
 
 @torch.no_grad()

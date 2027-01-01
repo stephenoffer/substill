@@ -306,21 +306,8 @@ def _gpt2_absorb(teacher, student, profile):
     s_hidden = int(student.config.n_embd)
     V_r = _residual_basis(profile, t_hidden, s_hidden)
 
-    # Embeddings + position table.
-    with torch.no_grad():
-        W_emb_t = teacher.transformer.wte.weight.detach()
-        Vr_e = V_r.to(device=W_emb_t.device, dtype=W_emb_t.dtype)
-        student.transformer.wte.weight.data.copy_(
-            (W_emb_t @ Vr_e)
-            .to(student.transformer.wte.weight.dtype)
-            .to(student.transformer.wte.weight.device)
-        )
-        W_pos_t = teacher.transformer.wpe.weight.detach()
-        student.transformer.wpe.weight.data.copy_(
-            (W_pos_t @ Vr_e)
-            .to(student.transformer.wpe.weight.dtype)
-            .to(student.transformer.wpe.weight.device)
-        )
+    _project_rows(teacher.transformer.wte, student.transformer.wte, V_r)
+    _project_rows(teacher.transformer.wpe, student.transformer.wpe, V_r)
 
     # Per-block absorption via the shared iterator.
     for _name, t_mod, s_mod, V_in, V_out in gpt2_absorb_targets(teacher, student, profile):
@@ -364,6 +351,17 @@ def _col_basis(profile, branch_name: str, cols_needed: int) -> Tensor:
 
 
 @torch.no_grad()
+def _project_rows(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
+    """Write ``src.weight @ V_r`` into ``dst.weight``.
+
+    For an embedding or head, whose rows are residual-stream vectors, restricted to the
+    student's basis.
+    """
+    w, out = src.weight.detach(), dst.weight
+    out.data.copy_((w @ V_r.to(w.device, w.dtype)).to(out.dtype).to(out.device))
+
+
+@torch.no_grad()
 def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
     """Project a teacher norm's diagonal scale (and bias, if any) into the student.
 
@@ -385,7 +383,8 @@ def _copy_layernorm(src: nn.Module, dst: nn.Module, V_r: Tensor) -> None:
 # -- Llama -------------------------------------------------------------
 
 
-def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
+def _llama_student(teacher, student_cfg: StudentConfig):
+    """An untrained student of the teacher's class, sized by ``student_cfg``."""
     hidden, heads = int(student_cfg.hidden_size), int(student_cfg.num_attention_heads)
     kv, head_dim = (
         int(student_cfg.num_key_value_heads),
@@ -425,22 +424,16 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
             stacklevel=3,
         )
         student = build(fit, fit // group)
-    t_cfg, s_cfg = teacher.config, student.config
+    return student
 
+
+def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bool):
+    student = _llama_student(teacher, student_cfg)
     if not absorbed_init:
         return student
-
-    t_hidden, s_hidden = int(t_cfg.hidden_size), int(s_cfg.hidden_size)
-    V_r = _residual_basis(profile, t_hidden, s_hidden)
-
-    with torch.no_grad():
-        emb_t = teacher.model.embed_tokens.weight.detach()
-        Vr = V_r.to(emb_t.device, emb_t.dtype)
-        student.model.embed_tokens.weight.data.copy_(
-            (emb_t @ Vr)
-            .to(student.model.embed_tokens.weight.dtype)
-            .to(student.model.embed_tokens.weight.device)
-        )
+    t_cfg, s_cfg = teacher.config, student.config
+    V_r = _residual_basis(profile, int(t_cfg.hidden_size), int(s_cfg.hidden_size))
+    _project_rows(teacher.model.embed_tokens, student.model.embed_tokens, V_r)
 
     for _name, t_mod, s_mod, V_in, V_out in llama_absorb_targets(teacher, student, profile):
         absorbed_linear_init(t_mod, s_mod, V_in=V_in, V_out=V_out)
@@ -466,14 +459,8 @@ def _build_llama(teacher, profile, student_cfg: StudentConfig, absorbed_init: bo
 
     _copy_layernorm(teacher.model.norm, student.model.norm, V_r)
 
-    # lm_head (on a tied student this writes the embedding again, with the same values)
-    with torch.no_grad():
-        W_lm = teacher.lm_head.weight.detach()
-        Vr_lm = V_r.to(device=W_lm.device, dtype=W_lm.dtype)
-        student.lm_head.weight.data.copy_(
-            (W_lm @ Vr_lm).to(student.lm_head.weight.dtype).to(student.lm_head.weight.device)
-        )
-
+    # On a tied student this writes the embedding again, with the same values.
+    _project_rows(teacher.lm_head, student.lm_head, V_r)
     return student
 
 

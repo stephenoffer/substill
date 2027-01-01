@@ -15,6 +15,8 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
+from ..util.device import to_float64
+
 
 def preserve_prefix_mass(log_base: Tensor, mask: Tensor, shift: Tensor) -> Tensor:
     """Redistribute only the probability mass already on the active IDs.
@@ -185,13 +187,14 @@ def sparse_gain(base: Tensor, target: Tensor, shift: Tensor) -> Tensor:
 
     Supply probabilities for distinct edited IDs. Mask padding with zeros.
     The target can be a soft teacher or a one-hot next-token label. Inputs
-    must be finite and have at least one dimension.
+    must be finite and have at least one dimension. The gain is float64, on
+    the CPU for inputs on an Apple GPU, which has no float64.
     """
     if not (base.shape == target.shape == shift.shape and base.numel() and base.ndim):
         raise ValueError("expected aligned nonempty arrays")
     if not all(x.is_floating_point() and torch.isfinite(x).all() for x in (base, target, shift)):
         raise ValueError("inputs must be finite floating point")
-    q, p, b = base.double(), target.double(), shift.double()
+    q, p, b = (to_float64(x) for x in (base, target, shift))
     if any((x < 0).any() or (x.sum(-1) > 1 + 1e-5).any() for x in (q, p)):
         raise ValueError("invalid probabilities or duplicated IDs")
     log_other = (1 - q.sum(-1)).clamp_min(0).log()
@@ -217,6 +220,8 @@ def fit_prefix(
     covariance and a backtracking Newton solve in double precision.
     With preserve_mass, solve the conditional problem weighted by target
     subset probability and use the same switch when applying the shifts.
+    The coefficients are float64, on the CPU for inputs on an Apple GPU;
+    applying them moves them to the design's device and dtype.
     """
     if (
         features.shape[:-1] != base.shape
@@ -231,9 +236,9 @@ def fit_prefix(
     ):
         raise ValueError("invalid design or optimization settings")
     sparse_gain(base, target, torch.zeros_like(base))
-    X = features.double().reshape(-1, base.size(-1), features.size(-1))
-    q = base.double().reshape(-1, base.size(-1))
-    p = target.double().reshape_as(q)
+    X = to_float64(features).reshape(-1, base.size(-1), features.size(-1))
+    q = to_float64(base).reshape(-1, base.size(-1))
+    p = to_float64(target).reshape_as(q)
     n = len(X)
     log_q = q.log()
     log_other = (1 - q.sum(1)).clamp_min(0).log()

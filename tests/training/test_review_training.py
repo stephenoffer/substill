@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import pytest
 import torch
 from torch.optim.optimizer import register_optimizer_step_pre_hook
@@ -44,6 +46,22 @@ def teacher_and_student(make=tiny_llama, *, zero_row=False):
     profile = substill.profile(teacher, batches(2))
     student = substill.build_student(teacher, profile, arch_multiplier=0.5)
     return teacher, student, profile
+
+
+def test_distill_warns_before_training_half_precision_weights_with_its_own_adamw():
+    """At distill's lr an AdamW step is below bf16's resolution for norm gains and many weights."""
+    teacher, student, profile = teacher_and_student()
+    student.to(torch.bfloat16)
+    with pytest.warns(UserWarning, match="bfloat16 weights to train"):
+        substill.distill(teacher, student, batches(1), profile=profile, total_steps=0)
+    own = torch.optim.AdamW(student.parameters())  # the caller's choice, used as is
+    for kwargs in ({"optimizer": own}, {}):
+        if not kwargs:
+            student.float()
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            substill.distill(teacher, student, batches(1), profile=profile, total_steps=0, **kwargs)
+        assert not [w for w in seen if "weights to train" in str(w.message)]
 
 
 # -- distill gives the caller's models back as it found them ------------------------------

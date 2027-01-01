@@ -154,6 +154,26 @@ def _branch_rank_by_kind(
     raise ValueError(f"unknown reducer: {reducer!r}")
 
 
+def _teacher_dims(config) -> tuple[int, int, int, int, int]:
+    """``(hidden, intermediate, heads, kv_heads, layers)`` under Llama or GPT-2 field names.
+
+    A config without ``num_key_value_heads`` (GPT-2) has a kv head per query head, and one
+    without an intermediate size has four times the hidden size.
+    """
+
+    def field(name: str, gpt2_name: str, default: int) -> int:
+        return int(getattr(config, name, 0) or getattr(config, gpt2_name, 0) or default)
+
+    hidden, heads = field("hidden_size", "n_embd", 0), field("num_attention_heads", "n_head", 1)
+    return (
+        hidden,
+        field("intermediate_size", "n_inner", 4 * hidden),
+        heads,
+        int(getattr(config, "num_key_value_heads", None) or heads),
+        field("num_hidden_layers", "n_layer", 1),
+    )
+
+
 def profile_to_student_config(
     profile: TeacherProfile,
     *,
@@ -254,21 +274,9 @@ def profile_to_student_config(
         preserve_head_dim = False
         _warn_on_uneven_ranks(branches, rank_map)
 
-    t_hidden = int(getattr(teacher_config, "hidden_size", 0)) or int(
-        getattr(teacher_config, "n_embd", 0)
-    )
-    t_interm = int(getattr(teacher_config, "intermediate_size", 0)) or int(
-        getattr(teacher_config, "n_inner", 0) or 4 * t_hidden
-    )
-    t_heads = int(getattr(teacher_config, "num_attention_heads", 0)) or int(
-        getattr(teacher_config, "n_head", 1)
-    )
+    t_hidden, t_interm, t_heads, t_kv_heads, t_layers = _teacher_dims(teacher_config)
     # A config without the field (GPT-2) has no grouped-query attention to keep.
     gqa = getattr(teacher_config, "num_key_value_heads", None) is not None
-    t_kv_heads = int(getattr(teacher_config, "num_key_value_heads", None) or t_heads)
-    t_layers = int(getattr(teacher_config, "num_hidden_layers", 0)) or int(
-        getattr(teacher_config, "n_layer", 1)
-    )
     if t_hidden < 1:
         raise ValueError("teacher config missing hidden_size / n_embd")
     if t_kv_heads < 1 or t_heads % t_kv_heads:
@@ -284,15 +292,14 @@ def profile_to_student_config(
         # residual coordinates are whole teacher heads. See `preserve_head_dim`.
         head_multiple = t_head_dim if preserve_head_dim else max(1, t_heads)
 
+    def rank(kind: str) -> int:  # the kind's largest rank; 0 for a kind the profile lacks
+        return _branch_rank_by_kind(branches, kind, reducer="max", rank_map=rank_map) or 0
+
     # Residual rank drives hidden_size if we have a residual branch in
-    # the profile; otherwise use the max Q/K/V/O rank as a proxy.
+    # the profile; otherwise use the max Q/O/down rank as a proxy.
     resid = _branch_rank_by_kind(branches, "block.residual", reducer="max", rank_map=rank_map)
     if resid is None:
-        resid = max(
-            _branch_rank_by_kind(branches, "attn.q", reducer="max", rank_map=rank_map) or 0,
-            _branch_rank_by_kind(branches, "attn.o", reducer="max", rank_map=rank_map) or 0,
-            _branch_rank_by_kind(branches, "ffn.down", reducer="max", rank_map=rank_map) or 0,
-        )
+        resid = max(rank("attn.q"), rank("attn.o"), rank("ffn.down"))
     if resid <= 0:
         resid = t_hidden  # unable to determine → keep teacher size
     _round = _round_nearest if preserve_head_dim else _round_up
@@ -303,9 +310,7 @@ def profile_to_student_config(
     hidden_size = max(hidden_size, min(min_hidden, t_hidden))
 
     # Intermediate driven by FFN branches.
-    ffn_up = _branch_rank_by_kind(branches, "ffn.up", reducer="max", rank_map=rank_map)
-    ffn_gate = _branch_rank_by_kind(branches, "ffn.gate", reducer="max", rank_map=rank_map)
-    ffn_max = max(ffn_up or 0, ffn_gate or 0)
+    ffn_max = max(rank("ffn.up"), rank("ffn.gate"))
     if ffn_max <= 0:
         ffn_max = t_interm
     intermediate_size = min(
@@ -335,10 +340,7 @@ def profile_to_student_config(
     # they were never trained against.
     if gqa:
         kv_heads = min(t_kv_heads, num_heads // group)
-        kv_max = max(
-            _branch_rank_by_kind(branches, "attn.k", reducer="max", rank_map=rank_map) or 0,
-            _branch_rank_by_kind(branches, "attn.v", reducer="max", rank_map=rank_map) or 0,
-        )
+        kv_max = max(rank("attn.k"), rank("attn.v"))
         if kv_max > 0:
             kv_heads = min(kv_heads, int(round(kv_max * arch_multiplier / head_dim)))
         kv_heads = max(1, kv_heads)
@@ -377,19 +379,7 @@ def plan_progressive_stages(
     more intermediate configs between teacher and target. Otherwise
     returns ``[target]``.
     """
-    t_hidden = int(getattr(teacher_config, "hidden_size", 0)) or int(
-        getattr(teacher_config, "n_embd", 0)
-    )
-    t_interm = int(getattr(teacher_config, "intermediate_size", 0)) or int(
-        getattr(teacher_config, "n_inner", 0) or 4 * t_hidden
-    )
-    t_heads = int(getattr(teacher_config, "num_attention_heads", 0)) or int(
-        getattr(teacher_config, "n_head", 1)
-    )
-    t_kv = int(getattr(teacher_config, "num_key_value_heads", t_heads) or t_heads)
-    t_layers = int(getattr(teacher_config, "num_hidden_layers", 0)) or int(
-        getattr(teacher_config, "n_layer", 1)
-    )
+    t_hidden, t_interm, t_heads, t_kv, t_layers = _teacher_dims(teacher_config)
 
     if target.hidden_size <= 0:
         return [target]
