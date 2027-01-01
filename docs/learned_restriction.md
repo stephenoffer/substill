@@ -6,6 +6,9 @@ embeddings) → 384-hidden / 6-head / 1536-intermediate student, **3.07×** comp
 WikiText-2, seq 128, batch 4, lr 1e-3, forward KL, A10G. Teacher val PPL 28.66. Every
 number is n=3 seeds, mean ± sd. Reproduce with `scripts/analysis/lrb.py`; the module is
 `substill/compression/restricted.py`, pinned by `tests/compression/test_restricted.py`.
+**Result files:** the per-seed outputs of the runs here were not kept in the repository,
+except the vision study's (§7), so their numbers can be rerun with the commands in §8 but
+not checked against a stored file. Later reruns quoted here name their files in `docs/results/`.
 
 **Library API.** The method is exposed as the recommended public entry point.
 `substill.learned_restriction_distill(teacher, train_loader, config=substill.LRDConfig.for_ratio(teacher, 0.5, steps=2000))`
@@ -455,7 +458,7 @@ ResNet50 → 0.5-width bottlenecks (~2.3×, 10.35M params), CIFAR-10, teacher to
 **Rerun (Dec 2026)** after channel scoring moved after BatchNorm and ReLU. The 0.7908 teacher
 checkpoint was gone, so this trains a new one (8 epochs, top1 0.8880) and reruns every arm
 against it, plus the old pre-BatchNorm scoring as a control, n=2
-(`runs/resnet_kd_select_teacher888_s01.json`):
+(`docs/results/resnet_kd_select_teacher888_s01.json`):
 
 | arm | top1 |
 |---|---|

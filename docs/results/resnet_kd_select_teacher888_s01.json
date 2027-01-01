@@ -1,0 +1,87 @@
+{
+  "teacher_top1": 0.888,
+  "width_ratio": 0.5,
+  "args": {
+    "data_root": "/mnt/local_storage/cifar10",
+    "teacher_ckpt": "/mnt/local_storage/teacher.pt",
+    "width_ratio": 0.5,
+    "steps": 2000,
+    "gate_steps": 800,
+    "lr": 0.001,
+    "gate_lr": 0.05,
+    "budget_weight": 30.0,
+    "batch_size": 128,
+    "temperature": 4.0,
+    "calib_batches": 8,
+    "seeds": [
+      0,
+      1
+    ],
+    "arms": [
+      "random",
+      "variance_head",
+      "variance",
+      "kd_select"
+    ],
+    "output": "/mnt/local_storage/rn50.json",
+    "device": "cuda"
+  },
+  "rows": [
+    {
+      "arm": "random",
+      "seed": 0,
+      "params": 10345674,
+      "final_top1": 0.8388,
+      "secs": 127.65719485282898
+    },
+    {
+      "arm": "random",
+      "seed": 1,
+      "params": 10345674,
+      "final_top1": 0.8431,
+      "secs": 127.29009413719177
+    },
+    {
+      "arm": "variance_head",
+      "seed": 0,
+      "params": 10345674,
+      "final_top1": 0.862,
+      "secs": 127.67411971092224
+    },
+    {
+      "arm": "variance_head",
+      "seed": 1,
+      "params": 10345674,
+      "final_top1": 0.8548,
+      "secs": 127.47860336303711
+    },
+    {
+      "arm": "variance",
+      "seed": 0,
+      "params": 10345674,
+      "final_top1": 0.8669,
+      "secs": 127.48114705085754
+    },
+    {
+      "arm": "variance",
+      "seed": 1,
+      "params": 10345674,
+      "final_top1": 0.854,
+      "secs": 127.54289054870605
+    },
+    {
+      "arm": "kd_select",
+      "seed": 0,
+      "params": 10345674,
+      "final_top1": 0.8364,
+      "secs": 138.59030032157898
+    },
+    {
+      "arm": "kd_select",
+      "seed": 1,
+      "params": 10345674,
+      "final_top1": 0.83,
+      "secs": 138.57622909545898
+    }
+  ]
+}

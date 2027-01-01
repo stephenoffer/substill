@@ -1,0 +1,115 @@
+{
+  "teacher_ppl": 50.86311340580676,
+  "teacher_params": 124439808,
+  "args": {
+    "teacher": "gpt2",
+    "seq_len": 128,
+    "batch_size": 4,
+    "calib_batches": 16,
+    "eval_batches": 32,
+    "steps": 2000,
+    "lr": 0.001,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "random_init": false,
+    "output": "/mnt/local_storage/axis576.json",
+    "device": "cuda",
+    "seed": 2,
+    "list": false
+  },
+  "rows": [
+    {
+      "d": 640,
+      "L": 6,
+      "absorbed": true,
+      "seed": 0,
+      "params": 62362240,
+      "init_ppl": 3645.298436407167,
+      "final_ppl": 87.47207802436402,
+      "seconds": 66.49730730056763
+    },
+    {
+      "d": 640,
+      "L": 6,
+      "absorbed": true,
+      "seed": 1,
+      "params": 62362240,
+      "init_ppl": 3645.298436407167,
+      "final_ppl": 87.28633327336443,
+      "seconds": 66.47450494766235
+    },
+    {
+      "d": 640,
+      "L": 6,
+      "absorbed": true,
+      "seed": 2,
+      "params": 62362240,
+      "init_ppl": 3645.298436407167,
+      "final_ppl": 85.79958521610018,
+      "seconds": 66.75796270370483
+    },
+    {
+      "d": 576,
+      "L": 8,
+      "absorbed": true,
+      "seed": 0,
+      "params": 61449408,
+      "init_ppl": 2565.9450418786105,
+      "final_ppl": 88.34748072000971,
+      "seconds": 69.70305562019348
+    },
+    {
+      "d": 576,
+      "L": 8,
+      "absorbed": true,
+      "seed": 1,
+      "params": 61449408,
+      "init_ppl": 2565.9450418786105,
+      "final_ppl": 87.74330352487334,
+      "seconds": 69.73601484298706
+    },
+    {
+      "d": 576,
+      "L": 8,
+      "absorbed": true,
+      "seed": 2,
+      "params": 61449408,
+      "init_ppl": 2565.9450418786105,
+      "final_ppl": 87.04655316015726,
+      "seconds": 69.72131538391113
+    },
+    {
+      "d": 512,
+      "L": 11,
+      "absorbed": true,
+      "seed": 0,
+      "params": 60933120,
+      "init_ppl": 4047.7054327182,
+      "final_ppl": 90.13017149575069,
+      "seconds": 73.25456118583679
+    },
+    {
+      "d": 512,
+      "L": 11,
+      "absorbed": true,
+      "seed": 1,
+      "params": 60933120,
+      "init_ppl": 4047.7054327182,
+      "final_ppl": 89.92938435773785,
+      "seconds": 72.83087992668152
+    },
+    {
+      "d": 512,
+      "L": 11,
+      "absorbed": true,
+      "seed": 2,
+      "params": 60933120,
+      "init_ppl": 4047.7054327182,
+      "final_ppl": 88.1553245189824,
+      "seconds": 73.15457224845886
+    }
+  ]
+}

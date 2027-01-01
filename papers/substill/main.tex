@@ -707,10 +707,7 @@ seed. At equal time on one GPU, LRD won every seed and budget pair, by more as t
 training. To isolate what learning it is worth, LRD is compared with the same training run with
 $V$ frozen at its starting basis, so the two differ only in whether $V$ turns. Each arm chose its
 learning rate on held-out rows, by a rule fixed before the runs, and both are scored on separate
-test rows. Training $V$ lowers perplexity on every seed, in the same time (\cref{fig:svd}). An
-earlier comparison against fixed activation-PCA and AIR-style subspaces trained with plain
-distillation found LRD further ahead, but it also differed in LRD's consistency loss and
-optimizer.
+test rows. Training $V$ lowers perplexity on every seed, in the same time (\cref{fig:svd}).
 
 \begin{table}[t]
   \centering

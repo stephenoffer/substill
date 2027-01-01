@@ -12,7 +12,12 @@ otherwise, the arms are compared at matched steps on identical data. The scripts
   ([capacity audit, section 5](capacity_audit.md));
 - the pre-audit tables (pooled covariance, including the scale and compression-ratio tables):
   `scripts/analysis/lrb.py` and `scripts/analysis/llama_basis.py`;
-- the vision table: `scripts/vision/resnet_kd_select.py`.
+- the vision table: `scripts/vision/resnet_kd_select.py`, results in
+  `docs/results/resnet_kd_select_teacher888_s01.json`.
+
+The n=6 comparison and the pre-audit tables have no result files: they ran before results
+were kept in the repository, so they can be rerun with those scripts but not checked against
+stored runs. Every other table names its results file, here or on the page it links to.
 
 The full study, with every control and ablation, is the
 [LRD write-up](learned_restriction.md); the honesty audit behind the "best prior" column is

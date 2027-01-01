@@ -37,10 +37,10 @@ point the same way at every layer, handing ``V`` dense per-layer gradient early 
 handing off to pure KD. Combined with a small ``V``-LR floor (``v_floor``), it both lowers
 PPL and sharply stabilizes the run.
 
-Measured on ``JackFram/llama-160m`` (WikiText-2, 3.07x), LRD beats the same student with a
-frozen basis by 5.0% PPL (71.25 against 75.00, n=6) at the earlier default learning rate, and
-by 2.7% with both learning rates tuned. See ``docs/learned_restriction.md`` for the full study
-and ``docs/capacity_audit.md`` for the current numbers.
+Measured on ``JackFram/llama-160m`` (WikiText-2, 3.07x) at today's defaults, LRD reaches 2.35%
+lower perplexity [2.04, 2.66] than the same run with ``V`` frozen (70.20 against 71.89, three
+seeds), each arm's learning rate chosen on held-out rows. See ``docs/capacity_audit.md`` for that
+run and ``docs/learned_restriction.md`` for the full study.
 
 Recommended one-call entry point::
 

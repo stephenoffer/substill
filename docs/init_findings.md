@@ -6,6 +6,9 @@ batch 4, A10G. Every arm shares the student architecture (`n_embd=324`,
 `n_inner=1068`, 12 layers, 12 heads), the optimizer (AdamW, weight-decay 0.01,
 grad-clip 1.0), the schedule (10% linear warmup → cosine), the data order, and the
 seed. Teacher validation PPL **50.86**. Reproduce with `scripts/analysis/bench.py`.
+The `runs/*.json` files named below were the runs' local outputs and are not in the
+repository, except `docs/results/axis576_wholeheads_s012.json`; the other numbers can be rerun
+with the scripts named, not checked against a stored file.
 
 This document exists because several conclusions in `docs/archive/cpsd.md` and `README.md`
 were reached under a configuration that silently differed from the one they
@@ -534,7 +537,7 @@ into, not in the matrices taken in isolation.
 
 **Confirmed by rerunning the rung with whole heads.** `build_narrow_gpt2` now keeps the
 teacher's head width whenever `k` is a multiple of it, so `d=576` gets 9 heads of 64 instead
-of 12 of 48. Same script, n=3, 2000 steps, lr=1e-3 (`runs/axis576_wholeheads_s012.json`):
+of 12 of 48. Same script, n=3, 2000 steps, lr=1e-3 (`docs/results/axis576_wholeheads_s012.json`):
 
 | rung | heads × head_dim | final PPL |
 |---|---|---|
