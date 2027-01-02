@@ -963,6 +963,61 @@ def part_j(record, seeds, steps=2000, batch=4):
             torch.cuda.empty_cache()
 
 
+def part_k(record, seed=0, batch=4, warm=5, timed=30):
+    """Seconds per distill step on llama-160m, by projector parametrization and feature loss.
+
+    The part-j student and data. F_ASDLoss's projectors are `orthogonal()` layers, which for
+    non-square weights default to a Householder product whose backward issues tens of
+    thousands of small operations per projector; each variant swaps the map the loss module
+    uses. Timed after ``warm`` steps, over ``timed`` steps, synchronized.
+    """
+    import functools
+
+    from torch.nn.utils.parametrizations import orthogonal
+
+    from substill.losses import subspace
+    from substill.training import distill as distill_module
+
+    teacher = read(Path("data/llama")).to(DEV).eval()
+    rows = training_rows(seed, batch * (warm + timed))
+    loader = [{"input_ids": rows[batch * i : batch * (i + 1)]} for i in range(warm + timed)]
+    profile = substill.profile(teacher, loader[:16])
+    start = substill.build_student(teacher, profile).cpu()
+    maps = {
+        "householder": orthogonal,
+        "cayley": functools.partial(orthogonal, orthogonal_map="cayley"),
+        "matrix_exp": functools.partial(orthogonal, orthogonal_map="matrix_exp"),
+        "unconstrained": lambda layer: layer,
+    }
+    out = record.setdefault("distill_step_seconds", {})
+    real = distill_module._step_losses
+    for name, objective in [(m, "gram") for m in maps] + [("householder", "procrustes")]:
+        key = f"{name}/{objective}"
+        times = []
+
+        def timed_step(*args, _times=times, **kwargs):  # after each step's forward
+            losses = real(*args, **kwargs)
+            torch.cuda.synchronize()
+            _times.append(time.monotonic())
+            return losses
+
+        n = warm + (timed if objective == "gram" else 10)
+        sched = subspace.Schedule(stages=[subspace.ScheduleStage(0.0, 1.0, {objective: 1.0})])
+        student = copy.deepcopy(start).to(DEV)
+        subspace.orthogonal, distill_module._step_losses = maps[name], timed_step
+        try:
+            substill.distill(
+                teacher, student, loader[:n], profile=profile, total_steps=n, schedule=sched
+            )
+        finally:
+            subspace.orthogonal, distill_module._step_losses = orthogonal, real
+        out[key] = (times[-1] - times[warm - 1]) / (len(times) - warm)
+        print("distill_step_seconds", key, round(out[key], 3), flush=True)
+        save(OUT, record)
+        del student
+        torch.cuda.empty_cache()
+
+
 DANUBE = ("h2oai/h2o-danube3-4b-base", "6bdf2f1e317143c998b88d9e9d72facc621a863f")
 
 
@@ -1021,7 +1076,7 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=list("abcdefghij"), default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=list("abcdefghijk"), default=["a", "b"])
     parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
@@ -1065,6 +1120,8 @@ def main():
         part_i(record, args.seeds, args.sweep_lrs)
     if "j" in args.parts:
         part_j(record, args.seeds)
+    if "k" in args.parts:
+        part_k(record)
 
 
 if __name__ == "__main__":
