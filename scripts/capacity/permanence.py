@@ -885,23 +885,34 @@ def part_i(record, seeds, lrs, steps=2000, batch=4):
                 torch.cuda.empty_cache()
 
 
-def part_j(record, seeds, steps=2000, batch=4):
+PART_J_ARMS = ("fp32", "bf16_masters", "bf16_in_place")
+
+
+def part_j(record, seeds, arms=PART_J_ARMS, steps=2000, batch=4):
     """distill with a bfloat16 student: float32 master copies against AdamW in place.
 
     llama-160m (float32) teaches the student `substill.build_student` makes from a profile of
     the first 16 training batches, at distill's defaults (AdamW at 5e-5, warm-up then cosine)
-    except the feature loss, which is the Gram distance throughout: the default schedule's
-    Procrustes stage whitens and rotates each of the 84 branches every step, too slow for
-    2,000 steps in a job, and the feature loss is not what the arms differ in. 4 x 128 tokens
-    per update, 2,000 updates, three seeds. The arms share the start, data order and
-    schedule: the student in float32; cast to bfloat16 and trained through distill's float32
-    master copies; and cast to bfloat16 with an AdamW over its own weights passed in, which
-    steps them in place, as distill did before the copies. Reported: test perplexity (rows
-    2304-2559), validation perplexity (2048-2303) and the share of the student's weights
-    that changed.
+    except the feature loss, which is the Gram distance throughout. It was chosen on the
+    belief that the default schedule's Procrustes stage made 2,000-step runs too slow; part k
+    then showed that the projectors' Householder parametrization costs nearly all of a
+    step's 3.8 s on an L4, and the Procrustes stage about 0.5 s. The arms differ only in how
+    the student's weights are stepped, so the comparison holds. 4 x 128 tokens per update,
+    2,000 updates. The arms share the start, data order and schedule: fp32, the student in
+    float32; bf16_masters, cast to bfloat16 and trained through distill's float32 master
+    copies; bf16_in_place, cast to bfloat16 with an AdamW over its own weights passed in,
+    which steps them in place, as distill did before the copies; and fp32_cayley (part l),
+    the fp32 arm with the feature loss's projectors on the Cayley map instead of the
+    Householder product, about 12 times faster a step (part k). Reported: test perplexity
+    (rows 2304-2559), validation perplexity (2048-2303) and the share of the student's
+    weights that changed.
     """
+    import functools
     import logging
 
+    from torch.nn.utils.parametrizations import orthogonal
+
+    from substill.losses import subspace
     from substill.training.distill import _warmup_cosine
 
     logging.basicConfig(level=logging.WARNING, format="[%(asctime)s] %(message)s")
@@ -917,30 +928,34 @@ def part_j(record, seeds, steps=2000, batch=4):
         profile = substill.profile(teacher, loader[:16])
         print("bf16_student profile seconds", round(time.monotonic() - tic), flush=True)
         start = substill.build_student(teacher, profile).cpu()
-        for arm in ("fp32", "bf16_masters", "bf16_in_place"):
+        for arm in arms:
             key = f"{arm}/seed{seed}"
             if key in runs:
                 continue
-            student = copy.deepcopy(start).to(
-                DEV, torch.float32 if arm == "fp32" else torch.bfloat16
-            )
+            dtype = torch.bfloat16 if arm.startswith("bf16") else torch.float32
+            student = copy.deepcopy(start).to(DEV, dtype)
             kwargs = {}
             if arm == "bf16_in_place":
                 opt = torch.optim.AdamW(student.parameters(), lr=5e-5)
                 kwargs = {"optimizer": opt, "scheduler": _warmup_cosine(opt, steps)}
             init = [p.detach().clone() for p in student.parameters()]
             torch.manual_seed(seed)
+            if arm == "fp32_cayley":
+                subspace.orthogonal = functools.partial(orthogonal, orthogonal_map="cayley")
             tic = time.monotonic()
-            result = substill.distill(
-                teacher,
-                student,
-                loader,
-                profile=profile,
-                total_steps=steps,
-                loss_objective="gram",
-                log_every=250,
-                **kwargs,
-            )
+            try:
+                result = substill.distill(
+                    teacher,
+                    student,
+                    loader,
+                    profile=profile,
+                    total_steps=steps,
+                    loss_objective="gram",
+                    log_every=250,
+                    **kwargs,
+                )
+            finally:
+                subspace.orthogonal = orthogonal
             seconds = time.monotonic() - tic
             pairs = zip(student.parameters(), init, strict=True)
             changed = sum(int((p.detach() != q).sum()) for p, q in pairs)
@@ -1076,7 +1091,7 @@ def part_c(record, budgets, seed):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="*", default=SEEDS)
-    parser.add_argument("--parts", nargs="+", choices=list("abcdefghijk"), default=["a", "b"])
+    parser.add_argument("--parts", nargs="+", choices=list("abcdefghijkl"), default=["a", "b"])
     parser.add_argument("--sweep-lrs", type=float, nargs="+", default=[1e-3, 3e-4, 1e-4])
     parser.add_argument("--budgets", type=int, nargs="+", default=BUDGETS)
     parser.add_argument(
@@ -1122,6 +1137,8 @@ def main():
         part_j(record, args.seeds)
     if "k" in args.parts:
         part_k(record)
+    if "l" in args.parts:
+        part_j(record, args.seeds, arms=("fp32_cayley",))
 
 
 if __name__ == "__main__":
